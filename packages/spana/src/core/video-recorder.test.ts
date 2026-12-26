@@ -95,7 +95,9 @@ describe("video-recorder", () => {
     const tmp = mkdtempSync(join(tmpdir(), "spana-vid-test-"));
     try {
       const mock = createMockCdp();
+      const flowStart = Date.now() - 350;
       const handle = await startCdpScreencastRecorder(mock.cdp, {
+        flowStart,
         flowName: "checkout flow",
         platform: "web",
         exportMp4: false,
@@ -103,7 +105,9 @@ describe("video-recorder", () => {
 
       expect(mock.commands.some((c) => c.method === "Page.startScreencast")).toBe(true);
 
+      const earliestOffset = Date.now() - flowStart;
       mock.emit("Page.screencastFrame", { sessionId: 101, data: TINY_PNG_BASE64 });
+      const latestOffset = Date.now() - flowStart;
       mock.emit("Page.screencastFrame", { sessionId: 102, data: TINY_PNG_BASE64 });
 
       const acks = mock.commands.filter((c) => c.method === "Page.screencastFrameAck");
@@ -138,6 +142,15 @@ describe("video-recorder", () => {
       if (!isRecord(rawTrace)) throw new Error("Expected playback trace object");
       expect(rawTrace["version"]).toBe(1);
       expect(rawTrace["frames"]).toHaveLength(2);
+      const frames: readonly unknown[] = Array.isArray(rawTrace["frames"])
+        ? rawTrace["frames"]
+        : [];
+      const first = frames[0];
+      if (!isRecord(first) || typeof first["timestampMs"] !== "number") {
+        throw new Error("Expected first frame with a timestamp");
+      }
+      expect(first["timestampMs"]).toBeGreaterThanOrEqual(earliestOffset);
+      expect(first["timestampMs"]).toBeLessThanOrEqual(latestOffset);
       const rawSteps: readonly unknown[] = Array.isArray(rawTrace["steps"])
         ? rawTrace["steps"]
         : [];
