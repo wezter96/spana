@@ -1,3 +1,4 @@
+import { createCdpApp } from "../drivers/cdp-embed.js";
 import { test, expect } from "bun:test";
 import { readFileSync } from "node:fs";
 import { launchDirectCdpBrowser } from "../drivers/cdp-browser-launch.js";
@@ -7,9 +8,11 @@ import { runEffectPromise } from "../effect/runtime.js";
 test.skipIf(process.platform !== "linux")("managed pipe launches without a port", async () => {
   const browser = await launchDirectCdpBrowser({ pipe: true });
   try {
+    const embedded = await createCdpApp({ browser });
+    await embedded.close();
     expect(browser.httpEndpoint).toBe("");
     expect(browser.pid).toBeDefined();
-    const args = readFileSync(`/proc/${browser.pid}/cmdline`, "utf8").split("\0");
+    const args = readFileSync(`/proc/${browser.pid}/cmdline`, "utf8").split(/[\s\0]+/u);
     expect(args).toContain("--remote-debugging-pipe");
     expect(args.some((arg) => arg.startsWith("--remote-debugging-port"))).toBe(false);
   } finally {

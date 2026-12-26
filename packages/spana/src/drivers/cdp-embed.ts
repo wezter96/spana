@@ -168,9 +168,12 @@ async function createEmbeddedCdpDriver<R extends string>(
   options: CreateCdpAppOptions<R>,
   ownedBrowser?: DirectCdpBrowserHandle,
 ): Promise<RawDriverService> {
+  const mux =
+    !options.cdpUrl && typeof options.browser === "object" ? options.browser.pipeMux : undefined;
   try {
     return await runEffectPromise(
       createLightweightCdpDriver({
+        ...(mux ? { createWebSocket: () => mux.createVirtualSocket() } : {}),
         cdpUrl,
         baseUrl,
         engineLabel: "cdp",
