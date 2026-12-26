@@ -57,14 +57,15 @@ export async function checkReplayEnd(
   read: () => Promise<ReplayState>,
   before: ReplayState,
   expected: readonly string[],
+  verificationMs = 0,
 ): Promise<void> {
   if (!expected.length) return;
   const changes = new Set(expected);
   const matches = async () => changedControls(before, await read()).some((id) => changes.has(id));
   // One bounded poll, even when navigation replaces the document between probes.
-  await runEffectPromise(waitForTruthy(() => Effect.promise(matches), { timeout: 1500 })).catch(
-    () => {
-      throw new Error("Replay did not produce a recorded control change");
-    },
-  );
+  // Allow the observed verification latency plus scheduling headroom in the same poll.
+  const timeout = verificationMs + 1500;
+  await runEffectPromise(waitForTruthy(() => Effect.promise(matches), { timeout })).catch(() => {
+    throw new Error("Replay did not produce a recorded control change");
+  });
 }

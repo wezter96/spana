@@ -15,6 +15,10 @@ function isReplayCacheEntry(value: unknown): value is ReplayCacheEntry {
     value["schemaVersion"] === 1 &&
     Array.isArray(value["actions"]) &&
     (value["startRoute"] === undefined || typeof value["startRoute"] === "string") &&
+    (value["verificationMs"] === undefined ||
+      (typeof value["verificationMs"] === "number" &&
+        Number.isFinite(value["verificationMs"]) &&
+        value["verificationMs"] >= 0)) &&
     (value["changedControls"] === undefined ||
       (Array.isArray(value["changedControls"]) &&
         value["changedControls"].every((id: unknown) => typeof id === "string"))) &&
@@ -54,6 +58,8 @@ export interface ReplayCacheEntry {
   verifiedBy: string;
   startRoute?: string;
   changedControls?: string[];
+  /** Elapsed time from live execution to a verified screen. */
+  verificationMs?: number;
 }
 
 /**
@@ -267,6 +273,7 @@ export class ReplaySession {
 
   private pendingWrites: Array<{
     entry: ReplayCacheEntry;
+    completedAt: number;
     readChanges: () => Promise<string[]>;
     outcomeIndex: number;
     wasExisting: boolean;
@@ -308,7 +315,8 @@ export class ReplaySession {
         }
         await replayActionsSequentially(this.app, actions);
         actionsCompleted = true;
-        if (before) await checkReplayEnd(read, before, cached.changedControls ?? []);
+        if (before)
+          await checkReplayEnd(read, before, cached.changedControls ?? [], cached.verificationMs);
         const outcome: ReplayStepOutcome = {
           goal,
           key,
@@ -388,9 +396,11 @@ export class ReplaySession {
     const idx = this.outcomes.push(outcome) - 1;
 
     if (before && result.cacheable !== false && result.actions.length > 0) {
+      const completedAt = performance.now();
       const after = await readReplayState(this.app, normalize);
       this.pendingWrites.push({
         wasExisting,
+        completedAt,
         readChanges: async () =>
           changedControls(before, await readReplayState(this.app, normalize)),
         outcomeIndex: idx,
@@ -417,7 +427,10 @@ export class ReplaySession {
     const last = this.pendingWrites.at(-1);
     if (last && last.outcomeIndex === this.outcomes.length - 1) {
       const changes = await last.readChanges();
-      if (changes.length) last.entry.changedControls = changes;
+      if (changes.length) {
+        last.entry.changedControls = changes;
+        last.entry.verificationMs = Math.ceil(performance.now() - last.completedAt);
+      }
     }
     this.markVerified(check);
   }
