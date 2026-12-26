@@ -991,11 +991,17 @@ const hookSchema = z.custom<(...args: unknown[]) => Promise<void>>(
 function optionalFields<T extends z.ZodObject>(schema: T) {
   return z.preprocess((input) => {
     if (!isRecord(input)) return input;
-    const entries = Object.entries(input);
-    const present = entries.filter(
-      ([key, value]) => value !== undefined || !Object.hasOwn(schema.shape, key),
-    );
-    return entries.length === present.length ? input : Object.fromEntries(present);
+    // Like Zod, read declared keys directly (including prototype getters) and
+    // check all enumerable keys for unknown options, even when unset.
+    const entries: [string, unknown][] = [];
+    for (const key of Object.keys(schema.shape)) {
+      const value = input[key];
+      if (value !== undefined) entries.push([key, value]);
+    }
+    for (const key in input) {
+      if (!Object.hasOwn(schema.shape, key)) entries.push([key, undefined]);
+    }
+    return Object.fromEntries(entries);
   }, schema);
 }
 
