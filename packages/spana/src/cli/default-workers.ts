@@ -3,20 +3,20 @@ import type { Platform } from "../schemas/selector.js";
 
 export interface DefaultWorkersInput {
   /** `--workers` from the CLI. */
-  cliWorkers?: number;
+  cliWorkers?: number | undefined;
   /** `defaults.workers` from the config. */
-  configWorkers?: number;
+  configWorkers?: number | undefined;
   /** Effective target platforms (`--platform`, `config.platforms`, and every project's platform). */
   platforms: readonly Platform[];
   /** `"local"`, `"appium"`, ... (only local web runs get an automatic worker count). */
   executionMode: string;
   /** `execution.web.headless` after `--headed` is applied (default true). */
-  headless?: boolean;
-  watch?: boolean;
-  debugOnFailure?: boolean;
-  device?: string;
-  devices?: readonly string[];
-  listOnly?: boolean;
+  headless?: boolean | undefined;
+  watch?: boolean | undefined;
+  debugOnFailure?: boolean | undefined;
+  device?: string | undefined;
+  devices?: readonly string[] | undefined;
+  listOnly?: boolean | undefined;
   /** Set inside a child of a multi-process pool: the parent already chose `--workers`. */
   isWorkerProcess?: boolean;
   /** Logical CPUs (defaults to `os.availableParallelism()`). */
@@ -58,7 +58,10 @@ export function resolveDefaultWorkers(input: DefaultWorkersInput): number | unde
  * Never start more workers than there are flows: each web worker opens its own context and page,
  * so a 1-flow run with the default worker count (half the cores) opened 16 pages for nothing.
  */
-export function capWorkersAtFlows<T extends { workers?: number }>(opts: T, flowCount: number): T {
+export function capWorkersAtFlows<T extends { workers?: number | undefined }>(
+  opts: T,
+  flowCount: number,
+): T {
   return opts.workers && opts.workers > flowCount
     ? { ...opts, workers: Math.max(1, flowCount) }
     : opts;

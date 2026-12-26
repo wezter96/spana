@@ -1,3 +1,4 @@
+import { ifDefined } from "../core/compact.js";
 import { execFileSync } from "node:child_process";
 import { Effect } from "effect";
 import { isRecord } from "../core/type-guards.js";
@@ -124,8 +125,12 @@ function extractApsAlert(payload: PushPayload): { title?: string; body?: string 
   if (typeof alert === "string") return { body: alert };
   if (!isRecord(alert)) return {};
   return {
-    title: typeof alert["title"] === "string" ? alert["title"] : undefined,
-    body: typeof alert["body"] === "string" ? alert["body"] : undefined,
+    ...ifDefined(typeof alert["title"] === "string" ? alert["title"] : undefined, (value) => ({
+      title: value,
+    })),
+    ...ifDefined(typeof alert["body"] === "string" ? alert["body"] : undefined, (value) => ({
+      body: value,
+    })),
   };
 }
 

@@ -25,15 +25,17 @@ export interface FlowResult {
   platform: string;
   status: "passed" | "failed" | "skipped";
   durationMs: number;
-  error?: { message: string };
-  attachments?: Attachment[];
-  steps?: Array<{
-    command: string;
-    status: "passed" | "failed";
-    durationMs: number;
-    error?: string;
-    attachments?: Attachment[];
-  }>;
+  error?: { message: string } | undefined;
+  attachments?: Attachment[] | undefined;
+  steps?:
+    | Array<{
+        command: string;
+        status: "passed" | "failed";
+        durationMs: number;
+        error?: string | undefined;
+        attachments?: Attachment[] | undefined;
+      }>
+    | undefined;
 }
 
 type Platform = "web" | "android" | "ios";
@@ -115,9 +117,9 @@ interface RunProgressProps {
   isRunning: boolean;
   onSelectResult?: (result: FlowResult) => void;
   onRemoveResult?: (index: number) => void;
-  onClearResults?: () => void;
-  selectedResult?: FlowResult;
-  progress?: Record<string, { done: number; total: number }>;
+  onClearResults?: (() => void) | undefined;
+  selectedResult?: FlowResult | undefined;
+  progress?: Record<string, { done: number; total: number }> | undefined;
 }
 
 function StatusIcon({ status }: { status: FlowResult["status"] | "running" }) {
@@ -323,7 +325,7 @@ interface RunProgressHeaderProps {
   passed: number;
   failed: number;
   skipped: number;
-  onClearResults?: () => void;
+  onClearResults?: (() => void) | undefined;
 }
 
 function RunProgressHeader({
@@ -467,7 +469,7 @@ interface RunResultRowProps {
   isSelected: boolean;
   isRunning: boolean;
   onToggle: () => void;
-  onRemove?: (index: number) => void;
+  onRemove?: ((index: number) => void) | undefined;
 }
 
 function RunResultRow({

@@ -1,3 +1,4 @@
+import { ifDefined } from "../core/compact.js";
 import { assertWasmReplay, type WasmReplayExpectation } from "./wasm-replay.js";
 import { runEffectPromise } from "../effect/runtime.js";
 import { AsyncLocalStorage } from "node:async_hooks";
@@ -34,7 +35,7 @@ export interface FlowContext {
   /** Remaining flow deadline timestamp (ms since epoch) used as default timeout for `toPass()` / `expect.poll()`. */
   flowDeadlineMs?: number;
   /** Explicit default timeout for `toPass()` / `expect.poll()`. */
-  toPassTimeout?: number;
+  toPassTimeout?: number | undefined;
   recordSoftFailure?: (error: unknown) => void;
 }
 
@@ -878,11 +879,11 @@ export function createPromiseExpect<T extends string = string, R extends string 
       return runStep("expect.toPassAccessibilityAudit", selector, () =>
         runEffectPromise(
           coord.assertAccessibilityAudit(ctx.platform, {
-            severity: options?.severity,
-            rules: options?.rules,
-            disableRules: options?.disableRules,
-            tags: options?.tags,
-            targetSelector: targetCss || undefined,
+            ...ifDefined(options?.severity, (defined) => ({ severity: defined })),
+            ...ifDefined(options?.rules, (defined) => ({ rules: defined })),
+            ...ifDefined(options?.disableRules, (defined) => ({ disableRules: defined })),
+            ...ifDefined(options?.tags, (defined) => ({ tags: defined })),
+            ...ifDefined(targetCss || undefined, (defined) => ({ targetSelector: defined })),
             includeSelectors: includeCss,
             excludeSelectors: excludeCss,
           }),
@@ -959,7 +960,7 @@ export function createPromiseExpect<T extends string = string, R extends string 
                   name: e.name ?? "WebAssembly.RuntimeError",
                   message: e.message,
                   source: "main" as const,
-                  stack: e.stack,
+                  ...ifDefined(e.stack, (defined) => ({ stack: defined })),
                   timestamp: Date.now(),
                 },
               ]
@@ -1082,7 +1083,9 @@ export function createPromiseExpect<T extends string = string, R extends string 
       recordStep(`expect.toMatchSnapshot(${JSON.stringify(name)})`, async () => {
         assertDataSnapshot(actual, name, {
           ...opts,
-          updateBaselines: opts?.updateBaselines ?? ctx.updateBaselines,
+          ...ifDefined(opts?.updateBaselines ?? ctx.updateBaselines, (defined) => ({
+            updateBaselines: defined,
+          })),
         });
       }),
   });

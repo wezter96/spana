@@ -43,7 +43,7 @@ const flatten = (e: Element): Element[] => [e, ...optionalItems(e.children).flat
 
 const selector = fc.oneof(
   fc.record({ testID: fc.constantFrom("a", "b", "c") }),
-  fc.record({ text, exact: fc.option(fc.boolean(), { nil: undefined }) }),
+  fc.record({ text, exact: fc.boolean() }, { requiredKeys: ["text"] }),
   fc.record({ accessibilityLabel: fc.constantFrom("x", "y") }),
   text,
 );

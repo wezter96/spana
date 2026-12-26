@@ -7,7 +7,7 @@ import type { TestResult } from "../core/engine.js";
 import type { ShardOptions } from "../core/runner.js";
 import type { SchedulingConfig, UnitClaim } from "../core/scheduling.js";
 import { unitClaim } from "../core/scheduling.js";
-import { ifTruthy, optionalItems, whenObj } from "../core/compact.js";
+import { ifDefined, ifTruthy, optionalItems, whenObj } from "../core/compact.js";
 import { createRemoteWorkUnitClaimer } from "../core/worker-pool.js";
 import type { ProvConfig } from "../schemas/config.js";
 import type { Platform } from "../schemas/selector.js";
@@ -17,44 +17,44 @@ import { resolveDefaultWorkers } from "./default-workers.js";
 
 export interface TestCommandOptions {
   platforms: Platform[];
-  tags?: string[];
-  grep?: string;
-  grepInvert?: string;
+  tags?: string[] | undefined;
+  grep?: string | undefined;
+  grepInvert?: string | undefined;
   passWithNoTests?: boolean;
-  reporter?: string;
-  configPath?: string;
-  flowPath?: string;
+  reporter?: string | undefined;
+  configPath?: string | undefined;
+  flowPath?: string | undefined;
   /** Multiple positional flow file/directory paths passed on CLI. */
-  flowPaths?: string[];
-  retries?: number;
-  device?: string;
-  driver?: "local" | "appium";
-  appiumUrl?: string;
+  flowPaths?: string[] | undefined;
+  retries?: number | undefined;
+  device?: string | undefined;
+  driver?: "local" | "appium" | undefined;
+  appiumUrl?: string | undefined;
   appiumAutoStart?: boolean;
-  capsPath?: string;
-  capsJson?: string;
+  capsPath?: string | undefined;
+  capsJson?: string | undefined;
   noProviderReporting?: boolean;
   validateConfigOnly?: boolean;
-  shard?: ShardOptions;
+  shard?: ShardOptions | undefined;
   /** Portable JSON timings file or directory of shard timing files for balanced `--shard` & longest-first scheduling. */
-  timingsFile?: string;
+  timingsFile?: string | undefined;
   /** Write/merge observed per-flow durations into a portable JSON manifest after run completion. */
-  writeTimingsFile?: string;
-  bail?: number;
+  writeTimingsFile?: string | undefined;
+  bail?: number | undefined;
   debugOnFailure?: boolean;
   quiet?: boolean;
   parallel?: boolean;
-  workers?: number;
+  workers?: number | undefined;
   /** Number of isolated OS processes sharing a dynamic longest-first queue (`--processes M`). */
-  processes?: number;
+  processes?: number | undefined;
   /** Override web browser target (`chromium` | `firefox` | `webkit` | `safari`). */
-  browser?: "chromium" | "firefox" | "webkit" | "safari";
-  devices?: string[];
+  browser?: "chromium" | "firefox" | "webkit" | "safari" | undefined;
+  devices?: string[] | undefined;
   verbose?: boolean;
   lastFailed?: boolean;
   changed?: boolean;
   /** Git base ref for pluggable CI test filters (e.g. `origin/main`). */
-  changedSince?: string;
+  changedSince?: string | undefined;
   /** Enforce deterministic replay cache without invoking LLM executors. */
   strictCache?: boolean;
   /** Ignore replay recordings and run agent steps live (`--no-cache`); still records after verification. */
@@ -77,7 +77,7 @@ export interface TestCommandOptions {
   /** Override `execution.resultCache.enabled` (`--result-cache` / `--no-result-cache`). */
   resultCache?: boolean;
   /** Named projects to run (expands transitive `dependencies`). */
-  projects?: string[];
+  projects?: string[] | undefined;
   /** Dry-run: list matching flows without launching browsers/devices. */
   listOnly?: boolean;
   /** Emit JSON output for `spana list`. */
@@ -390,11 +390,15 @@ async function loadExecutionConfig(
 ): Promise<{ ok: true; config: ProvConfig; configPath?: string } | { ok: false; success: false }> {
   try {
     const loaded = await loadConfig({
-      configPath: opts.configPath,
+      ...ifDefined(opts.configPath, (defined) => ({ configPath: defined })),
       cwd: workDir,
       allowMissing: true,
     });
-    return { ok: true, config: loaded.config, configPath: loaded.configPath };
+    return {
+      ok: true,
+      config: loaded.config,
+      ...ifDefined(loaded.configPath, (defined) => ({ configPath: defined })),
+    };
   } catch (error) {
     console.log(Predicate.isError(error) ? error.message : String(error));
     return { ok: false, success: false };
@@ -427,7 +431,13 @@ export async function resolveExecutionContext(
 
   return {
     ok: true,
-    context: { config, configPath: loaded.configPath, configDir, executionMode, resolveFromConfig },
+    context: {
+      config,
+      ...ifDefined(loaded.configPath, (defined) => ({ configPath: defined })),
+      configDir,
+      executionMode,
+      resolveFromConfig,
+    },
   };
 }
 

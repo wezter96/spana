@@ -1,3 +1,4 @@
+import { ifDefined } from "../../core/compact.js";
 import { startIproxy } from "../../device/ios.js";
 import { execFileSync, spawn, type ChildProcess } from "node:child_process";
 import { existsSync, readdirSync } from "node:fs";
@@ -285,7 +286,7 @@ async function tryReuseWarmWda(
   options: WDASetupOptions,
 ): Promise<WDASetupResult | null> {
   const existing = await getHealthyWarmDaemon("wda", udid, {
-    stateFile: options.daemonStateFile,
+    ...ifDefined(options.daemonStateFile, (defined) => ({ stateFile: defined })),
   });
   if (!existing) return null;
   console.log(`Reusing warm WebDriverAgent daemon on ${existing.host}:${existing.port}`);
@@ -293,7 +294,7 @@ async function tryReuseWarmWda(
     host: existing.host,
     port: existing.port,
     reusedWarmDaemon: true,
-    warmSessionId: existing.sessionId,
+    ...ifDefined(existing.sessionId, (defined) => ({ warmSessionId: defined })),
     cleanup: () => {
       // Intentionally keep warm daemon running across runs
     },
@@ -321,7 +322,7 @@ function registerWarmWdaIfRequested(params: {
   port: number;
   pid: number | undefined;
   derivedDataPath: string;
-  daemonStateFile?: string;
+  daemonStateFile?: string | undefined;
 }): void {
   if (!params.warm) return;
   registerWarmDaemon(
@@ -330,8 +331,10 @@ function registerWarmWdaIfRequested(params: {
       deviceId: params.deviceId,
       host: params.host,
       port: params.port,
-      pid: params.pid,
-      xctestrunPath: findXctestrunFile(params.derivedDataPath) ?? undefined,
+      ...ifDefined(params.pid, (value) => ({ pid: value })),
+      ...ifDefined(findXctestrunFile(params.derivedDataPath) ?? undefined, (value) => ({
+        xctestrunPath: value,
+      })),
       startedAt: new Date().toISOString(),
     },
     params.daemonStateFile,

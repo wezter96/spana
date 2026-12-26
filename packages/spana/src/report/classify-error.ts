@@ -1,4 +1,4 @@
-import { ifTruthy } from "../core/compact.js";
+import { ifDefined, ifTruthy } from "../core/compact.js";
 import type { FailureCategory, FlowError } from "./types.js";
 import { extractCodeFrame } from "./code-frame.js";
 import { asOptNumber, asOptString, isRecord } from "../core/type-guards.js";
@@ -8,15 +8,15 @@ const FIBER_FAILURE_CAUSE_SYMBOL = Symbol.for("effect/Runtime/FiberFailure/Cause
 
 interface TaggedLike {
   readonly [TAG_KEY]?: string;
-  readonly message?: string;
-  readonly selectorText?: string;
-  readonly timeoutMs?: number;
-  readonly expected?: string;
-  readonly actual?: string;
-  readonly deviceId?: string;
-  readonly appId?: string;
-  readonly command?: string;
-  readonly platform?: string;
+  readonly message?: string | undefined;
+  readonly selectorText?: string | undefined;
+  readonly timeoutMs?: number | undefined;
+  readonly expected?: string | undefined;
+  readonly actual?: string | undefined;
+  readonly deviceId?: string | undefined;
+  readonly appId?: string | undefined;
+  readonly command?: string | undefined;
+  readonly platform?: string | undefined;
 }
 
 interface CategorizationResult {
@@ -46,16 +46,16 @@ function readSelectorText(obj: object): string | undefined {
 function toTaggedLike(obj: object): TaggedLike {
   if (!isRecord(obj)) return {};
   return {
-    [TAG_KEY]: asOptString(obj[TAG_KEY]),
-    message: asOptString(obj["message"]),
-    selectorText: readSelectorText(obj),
-    timeoutMs: asOptNumber(obj["timeoutMs"]),
-    expected: asOptString(obj["expected"]),
-    actual: asOptString(obj["actual"]),
-    deviceId: asOptString(obj["deviceId"]),
-    appId: asOptString(obj["appId"]),
-    command: asOptString(obj["command"]),
-    platform: asOptString(obj["platform"]),
+    ...ifDefined(asOptString(obj[TAG_KEY]), (tag) => ({ [TAG_KEY]: tag })),
+    ...ifDefined(asOptString(obj["message"]), (defined) => ({ message: defined })),
+    ...ifDefined(readSelectorText(obj), (defined) => ({ selectorText: defined })),
+    ...ifDefined(asOptNumber(obj["timeoutMs"]), (defined) => ({ timeoutMs: defined })),
+    ...ifDefined(asOptString(obj["expected"]), (defined) => ({ expected: defined })),
+    ...ifDefined(asOptString(obj["actual"]), (defined) => ({ actual: defined })),
+    ...ifDefined(asOptString(obj["deviceId"]), (defined) => ({ deviceId: defined })),
+    ...ifDefined(asOptString(obj["appId"]), (defined) => ({ appId: defined })),
+    ...ifDefined(asOptString(obj["command"]), (defined) => ({ command: defined })),
+    ...ifDefined(asOptString(obj["platform"]), (defined) => ({ platform: defined })),
   };
 }
 
@@ -438,9 +438,9 @@ export function classifyError(
     extractCodeFrame(opts?.fallbackStack, opts?.flowFilePath);
   return {
     message: tagged.message ?? error.message,
-    stack: error.stack,
+    ...ifDefined(error.stack, (value) => ({ stack: value })),
     category,
-    suggestion,
+    ...ifDefined(suggestion, (value) => ({ suggestion: value })),
     ...ifTruthy(extracted, (val) => ({ location: val.location, codeFrame: val.frame })),
   };
 }

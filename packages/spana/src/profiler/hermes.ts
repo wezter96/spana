@@ -1,3 +1,4 @@
+import { ifDefined } from "../core/compact.js";
 import { ignoreBestEffortFailure } from "../core/rejections.js";
 import { asOptNumber, asOptString, isRecord } from "../core/type-guards.js";
 import type {
@@ -115,7 +116,7 @@ function summarizeCpuProfile(profile: unknown, top = 10): CpuMetrics {
     if (id === undefined) continue;
     nodes.set(id, {
       functionName: asOptString(node["callFrame"]["functionName"]) || "(anonymous)",
-      url: asOptString(node["callFrame"]["url"]) || undefined,
+      ...ifDefined(asOptString(node["callFrame"]["url"]) || undefined, (value) => ({ url: value })),
     });
   }
   const samples: unknown[] = Array.isArray(profile["samples"]) ? profile["samples"] : [];
@@ -195,8 +196,10 @@ export function createHermesProfiler(options: HermesProfilerOptions = {}): Profi
           startedAtMs,
           durationMs,
           cpu,
-          memory: jsHeapMb === undefined ? undefined : { jsHeapMb },
-          warnings: warnings.length > 0 ? warnings : undefined,
+          ...ifDefined(jsHeapMb, (heap) => ({ memory: { jsHeapMb: heap } })),
+          ...ifDefined(warnings.length > 0 ? warnings : undefined, (defined) => ({
+            warnings: defined,
+          })),
         };
       } finally {
         c.close();

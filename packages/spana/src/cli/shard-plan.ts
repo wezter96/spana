@@ -1,3 +1,4 @@
+import { ifDefined } from "../core/compact.js";
 import { createHash } from "node:crypto";
 import type { ShardOptions } from "../core/runner.js";
 import { planShards } from "../core/runner.js";
@@ -22,7 +23,7 @@ export async function selectShardFlows<T>(
   shard: ShardOptions,
   options: {
     getName: (item: T) => string;
-    timingsFile?: string;
+    timingsFile?: string | undefined;
     getGroup?: (item: T) => string | undefined;
     getIdentity?: (item: T) => string;
   },
@@ -32,7 +33,7 @@ export async function selectShardFlows<T>(
   const partitions = planShards(items, shard, {
     durationHintsMs: hints,
     getName: options.getName,
-    getGroup: options.getGroup,
+    ...ifDefined(options.getGroup, (defined) => ({ getGroup: defined })),
   });
   const selected = partitions[shard.current - 1] ?? [];
   const plan = partitions.map((partition) => partition.map(options.getIdentity ?? options.getName));

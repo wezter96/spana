@@ -184,7 +184,7 @@ export interface BidiBrowserDriverOptions extends DirectBidiFirefoxLaunchOptions
   /** Custom JS expression evaluated on the live page during `hydrated` resets. */
   hydratedResetScript?: string;
   /** Command timeout in ms (default: 15_000). */
-  evaluateTimeout?: number;
+  evaluateTimeout?: number | undefined;
   /** Navigation timeout in ms (default: 30_000). */
   navigationTimeout?: number;
   /** Custom WebSocket factory (for tests or alternate transports). */
@@ -682,8 +682,12 @@ function extractFirstContextId(treeRes: BidiJsonObject): { contextId?: string; u
   const first = contexts[0];
   if (!isRecord(first)) return {};
   return {
-    contextId: typeof first["context"] === "string" ? first["context"] : undefined,
-    url: typeof first["url"] === "string" ? first["url"] : undefined,
+    ...ifDefined(typeof first["context"] === "string" ? first["context"] : undefined, (value) => ({
+      contextId: value,
+    })),
+    ...ifDefined(typeof first["url"] === "string" ? first["url"] : undefined, (value) => ({
+      url: value,
+    })),
   };
 }
 

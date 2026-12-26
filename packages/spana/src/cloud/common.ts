@@ -110,8 +110,8 @@ export async function uploadMultipartJson(options: {
   auth: string;
   fileField: string;
   filePath: string;
-  fileName?: string;
-  fields?: Record<string, string>;
+  fileName?: string | undefined;
+  fields?: Record<string, string> | undefined;
 }): Promise<Schema.JsonObject> {
   const body = new FormData();
   const bytes = await readFile(options.filePath);

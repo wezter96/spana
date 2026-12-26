@@ -7,9 +7,9 @@ export type ScreenshotCompareMode = "pixel" | "layout-tolerant";
 
 export interface CompareOptions {
   /** Per-pixel sensitivity 0-1, default 0.2 */
-  threshold?: number;
+  threshold?: number | undefined;
   /** Max fraction of differing pixels allowed, default 0.01 */
-  maxDiffPixelRatio?: number;
+  maxDiffPixelRatio?: number | undefined;
   /**
    * Comparison mode:
    * - `"pixel"` (default): standard pixel-by-pixel diff.
@@ -17,7 +17,7 @@ export interface CompareOptions {
    *   and downsamples into 4×4 structural luminance blocks so minor cross-OS font rendering
    *   shifts don't flake while real layout/content changes fail deterministically.
    */
-  mode?: ScreenshotCompareMode;
+  mode?: ScreenshotCompareMode | undefined;
 }
 
 export interface CompareResult {
@@ -27,7 +27,7 @@ export interface CompareResult {
   /** PNG buffer of diff visualization (only on mismatch) */
   diffImage?: Buffer;
   sizeMismatch?: boolean;
-  mode?: ScreenshotCompareMode;
+  mode?: ScreenshotCompareMode | undefined;
 }
 
 type RgbaTuple = [number, number, number, number];
@@ -315,8 +315,8 @@ export async function applyMask(
 }
 
 export interface VisualOptions extends CompareOptions {
-  mask?: Array<{ x: number; y: number; width: number; height: number }>;
-  maskColor?: string;
+  mask?: Array<{ x: number; y: number; width: number; height: number }> | undefined;
+  maskColor?: string | undefined;
 }
 
 export interface VisualResult extends CompareResult {

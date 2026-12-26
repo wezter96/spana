@@ -1,6 +1,6 @@
 import { Option, Predicate, Schema } from "effect";
 import { uncheckedCast } from "../core/unchecked-generic.js";
-import { ifTruthy } from "../core/compact.js";
+import { ifDefined, ifTruthy } from "../core/compact.js";
 import { appendFileSync } from "node:fs";
 import type { Selector } from "../schemas/selector.js";
 import {
@@ -298,11 +298,11 @@ export interface CdpDomChannelOptions {
   /** Optional target filter (matches URL or title substring/RegExp) */
   targetFilter?: string | RegExp;
   /** Command timeout in ms. Default: 10_000. */
-  timeoutMs?: number;
+  timeoutMs?: number | undefined;
   /** Injectable fetch for testing */
-  fetchFn?: typeof fetch;
+  fetchFn?: typeof fetch | undefined;
   /** Injectable WebSocket factory for testing */
-  createWebSocket?: WebSocketFactory;
+  createWebSocket?: WebSocketFactory | undefined;
 }
 
 interface CancellableEventWait<T> {
@@ -399,11 +399,13 @@ function parseCdpTargetList(data: Schema.Json): CdpTargetDescriptor[] | null {
     if (id === undefined) continue;
     targets.push({
       id,
-      type: asOptString(item["type"]),
-      title: asOptString(item["title"]),
-      url: asOptString(item["url"]),
-      description: asOptString(item["description"]),
-      webSocketDebuggerUrl: asOptString(item["webSocketDebuggerUrl"]),
+      ...ifDefined(asOptString(item["type"]), (value) => ({ type: value })),
+      ...ifDefined(asOptString(item["title"]), (value) => ({ title: value })),
+      ...ifDefined(asOptString(item["url"]), (value) => ({ url: value })),
+      ...ifDefined(asOptString(item["description"]), (value) => ({ description: value })),
+      ...ifDefined(asOptString(item["webSocketDebuggerUrl"]), (value) => ({
+        webSocketDebuggerUrl: value,
+      })),
     });
   }
   return targets;
@@ -698,7 +700,13 @@ export class CdpWebSocketMultiplexer {
     }
 
     const globalId = this.nextGlobalId++;
-    this.inFlight.set(globalId, { client, localId, method, sessionId, browserContextId });
+    this.inFlight.set(globalId, {
+      client,
+      localId,
+      method,
+      ...ifDefined(sessionId, (value) => ({ sessionId: value })),
+      ...ifDefined(browserContextId, (value) => ({ browserContextId: value })),
+    });
     parsed["id"] = globalId;
     const serialized = JSON.stringify(parsed);
 
@@ -805,7 +813,7 @@ function flattenCdpFrameTree(
     if (frame && frameId) {
       out.push({
         id: frameId,
-        parentId: frame.parentId ?? parentId,
+        ...ifDefined(frame.parentId ?? parentId, (value) => ({ parentId: value })),
         url: frame.url ?? "",
         name: frame.name ?? "",
       });
@@ -1121,8 +1129,8 @@ export class CdpDomChannel implements DomChannel {
   readonly kind = "cdp" as const;
 
   private readonly endpointUrl: string;
-  private readonly explicitWsUrl?: string;
-  private readonly targetFilter?: string | RegExp;
+  private readonly explicitWsUrl: string | undefined;
+  private readonly targetFilter: string | RegExp | undefined;
   private readonly timeoutMs: number;
   private readonly fetchFn: typeof fetch;
   private readonly createWebSocket: WebSocketFactory;
@@ -1154,7 +1162,7 @@ export class CdpDomChannel implements DomChannel {
    * the first time costs the 2 `DOM.describeNode` round trips.
    */
   private iframeFrameIds = new Map<string, string>();
-  private frameOffsetResolver?: CdpFrameOffsetResolver;
+  private frameOffsetResolver: CdpFrameOffsetResolver | undefined;
   /** In-flight requests and open push channels (`<sessionId>:<requestId>`) seen over `Network.*` events. */
   private inflightRequests = new Map<string, string | undefined>();
   /** Open EventSource/WebSocket keys; true once the stream delivered a message (1.22). */

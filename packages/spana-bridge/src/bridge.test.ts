@@ -224,7 +224,6 @@ describe("spana-bridge client", () => {
     const env = createFakeEnv();
     const bridge = initSpanaBridge({
       reconnectDelayMs: 0,
-      WebSocketImpl: undefined,
       env: { window: env.fakeWin, document: env.fakeDoc },
     });
 
@@ -252,7 +251,6 @@ describe("spana-bridge client", () => {
     const env = createFakeEnv();
     const bridge = initSpanaBridge({
       reconnectDelayMs: 0,
-      WebSocketImpl: undefined,
       env: { window: env.fakeWin, document: env.fakeDoc },
     });
 
@@ -295,7 +293,6 @@ describe("Capacitor & Electron spana-bridge wrappers", () => {
     const handle = expectNotNull(
       initCapacitorSpanaBridge({
         reconnectDelayMs: 0,
-        WebSocketImpl: undefined,
         env: { window: env.fakeWin, document: env.fakeDoc },
         preferences: {
           set: async ({ key, value }) => {
@@ -329,7 +326,6 @@ describe("Capacitor & Electron spana-bridge wrappers", () => {
         enabled: true,
         port: 9445,
         reconnectDelayMs: 0,
-        WebSocketImpl: undefined,
         env: { window: env.fakeWin, document: env.fakeDoc },
         contextBridge: {
           exposeInMainWorld: (key, api) => {
@@ -391,7 +387,6 @@ describe("Capacitor & Electron spana-bridge wrappers", () => {
 
     const bridge = initSpanaBridge({
       reconnectDelayMs: 0,
-      WebSocketImpl: undefined,
       env: { window: env.fakeWin, document: env.fakeDoc },
     });
 

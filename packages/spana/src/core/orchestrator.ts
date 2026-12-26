@@ -1,5 +1,5 @@
 import { Predicate } from "effect";
-import { ifTruthy } from "./compact.js";
+import { ifDefined, ifTruthy } from "./compact.js";
 import type { RawDriverService } from "../drivers/raw-driver.js";
 import type { FlowDefinition } from "../api/flow.js";
 import { reconcileSuiteAfterAllCounts } from "../api/suite.js";
@@ -40,7 +40,7 @@ export interface OrchestrateOptions {
   retryDelay?: number;
   bail?: number;
   /** Run platforms concurrently instead of serially. Default: false. */
-  parallelPlatforms?: boolean;
+  parallelPlatforms?: boolean | undefined;
   /** Optional prior per-flow durations (ms) to schedule longest flows first in parallel mode. */
   durationHintsMs?: Record<string, number>;
   /** Optional dynamic cross-process flow claimer (for `spana test --workers N --processes M`). */
@@ -48,19 +48,19 @@ export interface OrchestrateOptions {
   /** Optional dynamic cross-process work-unit claimer preserving indivisible serial groups across `--processes M`. */
   claimNextWorkUnit?: (finished?: FlowDefinition[]) => Promise<FlowDefinition[] | null>;
   /** Give back a claimed unit's locks when a worker stops without claiming again. */
-  releaseWorkUnit?: (unit: FlowDefinition[]) => Promise<void>;
+  releaseWorkUnit?: ((unit: FlowDefinition[]) => Promise<void>) | undefined;
   /** Exclusive flows / locks by tag (`config.scheduling`). */
-  scheduling?: SchedulingConfig;
+  scheduling?: SchedulingConfig | undefined;
   /** The run's shared locks (projects that run at the same time). */
-  scheduleLocks?: ScheduleLocks;
+  scheduleLocks?: ScheduleLocks | undefined;
   /** Extra claim on every unit (a project's `workers` cap). */
-  extraClaim?: Pick<UnitClaim, "slots">;
+  extraClaim?: Pick<UnitClaim, "slots"> | undefined;
   /** Project name, for `hooks.beforeWorker` / `afterWorker`. */
-  project?: string;
+  project?: string | undefined;
   /** Called before each flow starts executing. */
-  onFlowStart?: (name: string, platform: Platform, workerName?: string) => void;
+  onFlowStart?: ((name: string, platform: Platform, workerName?: string) => void) | undefined;
   /** Called after each flow finishes (pass, fail, or skip). */
-  onResult?: (result: TestResult) => void;
+  onResult?: ((result: TestResult) => void) | undefined;
 }
 
 export interface OrchestratorResult {
@@ -182,9 +182,9 @@ function buildHookContext(
     undefined,
     {
       platform,
-      storybook: engineConfig.storybook,
-      launchOptions: engineConfig.launchOptions,
-      visualRegression: engineConfig.visualRegression,
+      ...ifDefined(engineConfig.storybook, (defined) => ({ storybook: defined })),
+      ...ifDefined(engineConfig.launchOptions, (defined) => ({ launchOptions: defined })),
+      ...ifDefined(engineConfig.visualRegression, (defined) => ({ visualRegression: defined })),
     },
   );
   const expect = createPromiseExpect(
@@ -650,7 +650,9 @@ export async function orchestrate(
     skipped: allResults.filter((r) => r.status === "skipped").length,
     flaky: allResults.filter((r) => r.flaky).length,
     bailedOut,
-    bailLimit: bail,
-    workerStats: allWorkerStats.size > 0 ? allWorkerStats : undefined,
+    ...ifDefined(bail, (defined) => ({ bailLimit: defined })),
+    ...ifDefined(allWorkerStats.size > 0 ? allWorkerStats : undefined, (defined) => ({
+      workerStats: defined,
+    })),
   };
 }

@@ -1,3 +1,4 @@
+import { ifDefined } from "../core/compact.js";
 import { Predicate } from "effect";
 import { mkdir, writeFile } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
@@ -165,7 +166,10 @@ function createBuiltinReporter(
   const factory = factories[reporterKind];
   if (factory) return factory();
   const effectiveWebEngine = resolveConsoleWebEngine(deps.config, deps.opts.quiet);
-  return createConsoleReporter({ quiet: deps.opts.quiet, webEngine: effectiveWebEngine });
+  return createConsoleReporter({
+    ...ifDefined(deps.opts.quiet, (defined) => ({ quiet: defined })),
+    webEngine: effectiveWebEngine,
+  });
 }
 
 async function loadSingleReporter(

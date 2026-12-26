@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { createPromiseApp } from "../api/app.js";
 import { createPromiseExpect } from "../api/expect.js";
-import { ifTruthy, ifTruthyItems, whenItems, whenObj } from "../core/compact.js";
+import { ifDefined, ifTruthy, ifTruthyItems, whenItems, whenObj } from "../core/compact.js";
 import type { TestResult } from "../core/engine.js";
 import { buildOrderedWorkUnits } from "../core/parallel.js";
 import {
@@ -54,23 +54,23 @@ interface WorkerCliArgsInput {
   projectName?: string;
   platforms: Platform[];
   workerCount: number;
-  browser?: string;
-  configPath?: string;
-  tags?: string[];
-  grep?: string;
-  grepInvert?: string;
-  changedSince?: string;
-  retries?: number;
-  jsCoverage?: boolean;
-  recordImpact?: boolean;
-  trace?: boolean;
-  filmstrip?: boolean;
-  profile?: boolean;
-  headed?: boolean;
-  bail?: number;
-  strictCache?: boolean;
-  noCache?: boolean;
-  cacheDir?: string;
+  browser?: string | undefined;
+  configPath?: string | undefined;
+  tags?: string[] | undefined;
+  grep?: string | undefined;
+  grepInvert?: string | undefined;
+  changedSince?: string | undefined;
+  retries?: number | undefined;
+  jsCoverage?: boolean | undefined;
+  recordImpact?: boolean | undefined;
+  trace?: boolean | undefined;
+  filmstrip?: boolean | undefined;
+  profile?: boolean | undefined;
+  headed?: boolean | undefined;
+  bail?: number | undefined;
+  strictCache?: boolean | undefined;
+  noCache?: boolean | undefined;
+  cacheDir?: string | undefined;
 }
 
 function buildWorkerFilterArgs(input: WorkerCliArgsInput): string[] {
@@ -168,8 +168,6 @@ function createParentHookContextManager(
     }
     if (!parentHookRuntime) {
       return {
-        app: undefined,
-        expect: undefined,
         platform: hookPlatform,
         workerIndex: 0,
         parallelIndex: 0,
@@ -183,9 +181,9 @@ function createParentHookContextManager(
       undefined,
       {
         platform: hookPlatform,
-        storybook: hookEngineCfg.storybook,
-        launchOptions: hookEngineCfg.launchOptions,
-        visualRegression: hookEngineCfg.visualRegression,
+        ...ifDefined(hookEngineCfg.storybook, (defined) => ({ storybook: defined })),
+        ...ifDefined(hookEngineCfg.launchOptions, (defined) => ({ launchOptions: defined })),
+        ...ifDefined(hookEngineCfg.visualRegression, (defined) => ({ visualRegression: defined })),
       },
     );
     const hookExpect = createPromiseExpect(
@@ -334,14 +332,14 @@ async function mergeShardArtifactsAndRewriteResults(
             hash: f.hash,
             deduped: f.deduped,
             ...ifTruthy(f.tapPoint, (v) => ({ tapPoint: v })),
-            ...whenObj(nextDiff, { visualDiff: nextDiff }),
+            ...ifTruthy(nextDiff, (visualDiff) => ({ visualDiff })),
           };
         })
       : undefined;
     rewritten.push({
       ...r,
-      ...whenObj(nextAttachments, { attachments: nextAttachments }),
-      ...whenObj(nextStepFrames, { stepFrames: nextStepFrames }),
+      ...ifTruthy(nextAttachments, (attachments) => ({ attachments })),
+      ...ifTruthy(nextStepFrames, (stepFrames) => ({ stepFrames })),
     });
   }
   return rewritten;
@@ -407,7 +405,7 @@ function notifyMultiProcessReporters(
       skipped: poolResult.skipped,
       flaky: poolResult.flaky,
       durationMs: poolResult.totalDurationMs,
-      platformDurations,
+      ...ifDefined(platformDurations, (value) => ({ platformDurations: value })),
       results: redactedResults,
       platforms,
     });
@@ -442,8 +440,8 @@ interface MultiProcessAttemptParams {
   configDir: string;
   outputDir: string;
   reporterNames: string;
-  resolvedTimingsFile?: string;
-  resolvedWriteTimingsFile?: string;
+  resolvedTimingsFile?: string | undefined;
+  resolvedWriteTimingsFile?: string | undefined;
   resolveFromConfig: (p: string) => string;
   runStartedAt: number;
 }
@@ -617,8 +615,8 @@ async function executeMultiProcessRun(
     if (config.artifacts?.stepFrames?.enabled) {
       const { writeSuiteFilmstrip } = await import("../core/step-filmstrip.js");
       const written = await writeSuiteFilmstrip(redactedResults, outputDir, {
-        appLabel: config.artifacts.stepFrames.appLabel,
-        exportMp4: config.artifacts.stepFrames.exportMp4,
+        ...ifDefined(config.artifacts.stepFrames.appLabel, (defined) => ({ appLabel: defined })),
+        ...ifDefined(config.artifacts.stepFrames.exportMp4, (defined) => ({ exportMp4: defined })),
       });
       if (written) {
         console.log(

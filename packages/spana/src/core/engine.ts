@@ -1,7 +1,7 @@
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { Effect, Option, Predicate, Schema } from "effect";
-import { ifTruthy, optionalItems } from "./compact.js";
+import { ifDefined, ifTruthy, optionalItems } from "./compact.js";
 import type { WebPerfSnapshot } from "../diagnostics/web-perf.js";
 import { runEffectPromise } from "../effect/runtime.js";
 import type { RawDriverService, LaunchOptions } from "../drivers/raw-driver.js";
@@ -145,7 +145,7 @@ function buildPlaybackStepMarkers(steps: StepResult[]): PlaybackStepMarker[] {
       startedAtMs,
       durationMs: step.durationMs,
       status: step.status,
-      error: step.error,
+      ...ifDefined(step.error, (defined) => ({ error: defined })),
       ...ifTruthy(tapPoint, (v) => ({ tapPoint: v })),
     };
   });
@@ -194,30 +194,30 @@ export interface EngineConfig {
   /** Underlying driver/engine label for reports (e.g. `"android-agent"`, `"uiautomator2"`, `"wda"`). */
   driverType?: string;
   coordinatorConfig: CoordinatorConfig;
-  autoLaunch?: boolean;
+  autoLaunch?: boolean | undefined;
   /** Skip the auto-launch when the app is already in the foreground (`apps.android.reuseRunningApp`). */
   reuseRunningApp?: boolean;
   /** Capture a WebPerfSnapshot at the end of web flows (`spana test --profile`). */
   profiling?: boolean;
   flowTimeout?: number;
   /** Default timeout for `expect(fn).toPass()` / `expect.poll()`. Defaults to remaining flow timeout. */
-  toPassTimeout?: number;
+  toPassTimeout?: number | undefined;
   /** Zero-based unique worker index across all workers/processes. */
   workerIndex?: number;
   /** Zero-based slot index within active parallel workers (`0..workers-1`). */
   parallelIndex?: number;
-  artifactConfig?: ArtifactConfig;
-  launchOptions?: LaunchOptions;
+  artifactConfig?: ArtifactConfig | undefined;
+  launchOptions?: LaunchOptions | undefined;
   hooks?: ProvConfig["hooks"];
-  debugOnFailure?: boolean;
-  updateBaselines?: boolean;
-  storybook?: StorybookConfig;
+  debugOnFailure?: boolean | undefined;
+  updateBaselines?: boolean | undefined;
+  storybook?: StorybookConfig | undefined;
   visualRegression?: ProvConfig["visualRegression"];
   replayCache?: ProvConfig["replayCache"];
   strictCache?: boolean;
   /** Record / replay this flow's backend calls (web). See `execution.web.networkCassette`. */
-  networkCassette?: NetworkCassetteConfig;
-  agent?: AgentProviderConfig;
+  networkCassette?: NetworkCassetteConfig | undefined;
+  agent?: AgentProviderConfig | undefined;
 }
 
 type EngineFlowContext = FlowContext & {
@@ -284,8 +284,10 @@ function mergeFlowCoordinatorConfig(
       timeout: flowDefaults.waitTimeout ?? coordinatorConfig.defaults?.timeout,
       pollInterval: flowDefaults.pollInterval ?? coordinatorConfig.defaults?.pollInterval,
       settleTimeout: flowDefaults.settleTimeout ?? coordinatorConfig.defaults?.settleTimeout,
-      initialPollInterval:
+      ...ifDefined(
         flowDefaults.initialPollInterval ?? coordinatorConfig.defaults?.initialPollInterval,
+        (defined) => ({ initialPollInterval: defined }),
+      ),
     },
     waitForIdleTimeout: flowDefaults.waitForIdleTimeout ?? coordinatorConfig.waitForIdleTimeout,
     typingDelay: flowDefaults.typingDelay ?? coordinatorConfig.typingDelay,
@@ -421,13 +423,13 @@ function setupFlowSession(
 
   const app = createPromiseApp(driver, effectiveAppId, mergedCoordinatorConfig, stepRecorder, {
     platform,
-    storybook: config.storybook,
-    launchOptions,
-    flowBaseUrl: flow.config.baseUrl,
+    ...ifDefined(config.storybook, (defined) => ({ storybook: defined })),
+    ...ifDefined(launchOptions, (launch) => ({ launchOptions: launch })),
+    ...ifDefined(flow.config.baseUrl, (flowBaseUrl) => ({ flowBaseUrl })),
     onRegisterCleanup: (fn) => extraCleanups.push(fn),
     onActiveDriver: setActiveDriver,
     flowContext: flowMeta,
-    visualRegression: config.visualRegression,
+    ...ifDefined(config.visualRegression, (visualRegression) => ({ visualRegression })),
   });
   const expect = createPromiseExpect(
     driver,
@@ -437,9 +439,11 @@ function setupFlowSession(
     config.visualRegression,
   );
   const replayCache: ActiveReplayCache = {
-    mode: config.strictCache ? "strict" : config.replayCache?.mode,
-    dir: config.replayCache?.dir,
-    provider: config.agent,
+    ...ifDefined(config.strictCache ? "strict" : config.replayCache?.mode, (value) => ({
+      mode: value,
+    })),
+    ...ifDefined(config.replayCache?.dir, (value) => ({ dir: value })),
+    ...ifDefined(config.agent, (value) => ({ provider: value })),
   };
   // Built on first `ctx.agent` access, so flows without agent steps pay nothing.
   let agent: FlowAgent | undefined;
@@ -453,7 +457,9 @@ function setupFlowSession(
       provider: replayCache.provider,
     }));
 
-  const flowTimer = new FlowTimer({ sourcePath: flow.sourcePath });
+  const flowTimer = new FlowTimer({
+    ...ifDefined(flow.sourcePath, (defined) => ({ sourcePath: defined })),
+  });
   const flowAbort = new AbortController();
   const sessionManager = new SessionManager();
   const sessions = createFlowSessions(sessionManager, flowMeta);
@@ -480,7 +486,7 @@ function setupFlowSession(
     platform,
     coordinatorConfig: mergedCoordinatorConfig,
     recorder: stepRecorder,
-    flowBaseUrl: flow.config.baseUrl,
+    ...ifDefined(flow.config.baseUrl, (value) => ({ flowBaseUrl: value })),
     onActiveDriver: setActiveDriver,
   });
 
@@ -540,7 +546,7 @@ function buildBaseFlowFields(
     platform: rt.platform,
     durationMs,
     steps,
-    scenarioSteps: rt.flowCtx["__scenarioSteps"],
+    ...ifDefined(rt.flowCtx["__scenarioSteps"], (value) => ({ scenarioSteps: value })),
     ...ifTruthy(rt.flow.config.tags, (val) => ({ tags: val })),
     ...ifTruthy(rt.flow.config.annotations, (val) => ({ annotations: val })),
   };
@@ -558,7 +564,7 @@ async function captureImpactSources(
     : undefined;
   const files = await executedSourceFiles(toCoverageEntries(entries), impactScriptCache, {
     ...ifTruthy(appOrigin, (val) => ({ appOrigins: [val] })),
-    ignoreScripts: rt.artifactConfig.impactIgnoreScripts,
+    ...ifDefined(rt.artifactConfig.impactIgnoreScripts, (defined) => ({ ignoreScripts: defined })),
   });
   const impactPath = join(dir, "impact-sources.json");
   writeFileSync(impactPath, JSON.stringify({ files }), "utf8");
@@ -668,8 +674,8 @@ function appendRecordingAttachments(
     platform: rt.platform,
     durationMs,
     steps,
-    viewport,
-    videoPath: stopRes?.videoPath,
+    ...ifDefined(viewport, (value) => ({ viewport: value })),
+    ...ifDefined(stopRes?.videoPath, (value) => ({ videoPath: value })),
   });
   if (fallbackTrace) {
     const playbackPath = join(outputDir, `${fileStem}-playback.json`);
@@ -786,8 +792,10 @@ async function buildEarlyFailureResult(rt: FlowRuntime, error: Error): Promise<T
     ...buildBaseFlowFields(rt, steps, durationMs),
     status: "failed",
     error: classifyError(error, {
-      flowFilePath: rt.flow.sourcePath,
-      fallbackStack: rt.stepRecorder.getLastFailureStack?.(),
+      ...ifDefined(rt.flow.sourcePath, (defined) => ({ flowFilePath: defined })),
+      ...ifDefined(rt.stepRecorder.getLastFailureStack?.(), (defined) => ({
+        fallbackStack: defined,
+      })),
     }),
     attachments,
   };
@@ -837,10 +845,12 @@ function buildViewportOverrideOp(rt: FlowRuntime): Promise<void> | undefined {
     rt.driver.setViewport({
       width,
       height,
-      deviceScaleFactor: vp?.deviceScaleFactor ?? rt.flow.config.deviceScaleFactor,
-      mobile,
-      isMobile,
-      hasTouch: vp?.hasTouch ?? rt.flow.config.hasTouch,
+      ...ifDefined(vp?.deviceScaleFactor ?? rt.flow.config.deviceScaleFactor, (value) => ({
+        deviceScaleFactor: value,
+      })),
+      ...ifDefined(mobile, (value) => ({ mobile: value })),
+      ...ifDefined(isMobile, (value) => ({ isMobile: value })),
+      ...ifDefined(vp?.hasTouch ?? rt.flow.config.hasTouch, (value) => ({ hasTouch: value })),
     }),
   );
 }
@@ -1128,14 +1138,16 @@ async function finalizeFailedFlowResult(
       : error;
   await captureFlowDiagnostics(rt, "failed", attachments, steps, durationMs, {
     message: flowError.message,
-    stack: flowError.stack,
+    ...ifDefined(flowError.stack, (defined) => ({ stack: defined })),
   });
   const stepFrames = rt.stepRecorder.flushStepFrames ? await rt.stepRecorder.flushStepFrames() : [];
   rt.flowTimer.add("artifactsMs", performance.now() - failArtifactsStarted);
 
   const classifiedError = classifyError(flowError, {
-    flowFilePath: rt.flow.sourcePath,
-    fallbackStack: rt.stepRecorder.getLastFailureStack?.(),
+    ...ifDefined(rt.flow.sourcePath, (defined) => ({ flowFilePath: defined })),
+    ...ifDefined(rt.stepRecorder.getLastFailureStack?.(), (defined) => ({
+      fallbackStack: defined,
+    })),
   });
   const result: TestResult = {
     ...buildBaseFlowFields(rt, steps, durationMs),

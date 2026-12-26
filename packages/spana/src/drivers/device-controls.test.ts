@@ -35,7 +35,7 @@ test("Android device controls target the selected emulator and application", asy
 });
 
 test("iOS device controls send simulator-scoped permissions, biometrics, location and push", async () => {
-  const calls: { cmd: string; args: string[]; input?: string }[] = [];
+  const calls: { cmd: string; args: string[]; input?: string | undefined }[] = [];
   const ios = iosSimulatorControls("device-id", (cmd, args, input) => {
     calls.push({ cmd, args, input });
     return "";

@@ -1,3 +1,4 @@
+import { ifDefined } from "../../core/compact.js";
 import { execFile, spawn, type ChildProcess } from "node:child_process";
 import {
   existsSync,
@@ -40,45 +41,45 @@ export interface ONegativeDriverOptions {
   /** Target platform: `"linux"`, `"macos"`, `"ios"`, or `"android"`. */
   platform: ONegativePlatform;
   /** Compiled binary path (Linux executable, macOS `.app` bundle or binary). */
-  appPath?: string;
+  appPath?: string | undefined;
   /** App bundle ID (macOS/iOS) or package name (Android). */
   appId?: string;
   /** Extra CLI args passed when launching the binary. */
-  args?: string[];
+  args?: string[] | undefined;
   /** Working directory for launch. */
-  cwd?: string;
+  cwd?: string | undefined;
   /** Extra environment variables for launch. */
-  env?: Record<string, string>;
+  env?: Record<string, string> | undefined;
   /** Attach host (default `"127.0.0.1"`). */
-  remoteHost?: string;
+  remoteHost?: string | undefined;
   /** Explicit test socket port (`ONEG_TEST`). When omitted, allocates a free port. */
-  remotePort?: number;
+  remotePort?: number | undefined;
   /** Explicit test socket token (min 16 chars). Auto-generated when omitted. */
-  remoteToken?: string;
+  remoteToken?: string | undefined;
   /** Persistent or isolated `ONEG_DIR` data directory. Defaults to a disposable temp dir. */
-  dataDir?: string;
+  dataDir?: string | undefined;
   /** Default idle/reset timeout in ms (default 10000). */
-  idleTimeoutMs?: number;
+  idleTimeoutMs?: number | undefined;
   /** Keep the running app alive across flows and call protocol `reset` in `beginFlow` (default true). */
-  reuseRunningApp?: boolean;
+  reuseRunningApp?: boolean | undefined;
   /** Run headless on Linux via shared `Xvfb` (default true). */
-  headless?: boolean;
+  headless?: boolean | undefined;
   /** Control shared `Xvfb`: `"auto"` (default), `true`, or `false`. */
-  xvfb?: boolean | "auto";
+  xvfb?: boolean | "auto" | undefined;
   /** Window / Xvfb viewport dimensions (default 1280x820). */
-  viewport?: { width: number; height: number };
+  viewport?: { width: number; height: number } | undefined;
   /** Explicit Android device serial (`adb -s`). */
-  androidSerial?: string;
+  androidSerial?: string | undefined;
   /** Explicit iOS Simulator UDID. */
-  iosUdid?: string;
+  iosUdid?: string | undefined;
   /** Launch & `hello` timeout in ms (default 20000). */
   launchTimeoutMs?: number;
   /** Start O-negative's `pictures` frame metering immediately after connect/reset. */
   enableProfiling?: boolean;
   /** Keep the O-negative binary alive across CLI runs via daemon registry (cuts ~2.35s launch to <30ms). */
-  warmApp?: boolean;
+  warmApp?: boolean | undefined;
   /** Optional isolation scope key for warm O-negative daemons (defaults to appPath/appId). */
-  warmAppScope?: string;
+  warmAppScope?: string | undefined;
 }
 
 function parseOnegEnvSpec(raw: string | undefined): { port: number; token: string } | null {
@@ -517,7 +518,7 @@ export function createONegativeDriver(
           pid: child.pid,
           authToken: activeToken,
           ...(activeDisplay ? { display: activeDisplay } : {}),
-          bundleId: options.appPath ?? options.appId,
+          ...ifDefined(options.appPath ?? options.appId, (value) => ({ bundleId: value })),
           startedAt: new Date().toISOString(),
         });
       }
@@ -731,7 +732,10 @@ export function createONegativeDriver(
       setAccessibilitySight: (sight) =>
         onegEffect("sight", async () => {
           const c = await requireClient();
-          await c.sight(sight);
+          await c.sight({
+            ...ifDefined(sight.contrast, (contrast) => ({ contrast })),
+            ...ifDefined(sight.bold, (bold) => ({ bold })),
+          });
         }),
 
       takeScreenshot: onegEffect("shot", capturePng),

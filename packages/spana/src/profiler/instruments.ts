@@ -1,3 +1,4 @@
+import { ifDefined } from "../core/compact.js";
 import { execFile, spawn } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -105,9 +106,9 @@ function readXctraceRows(xml: string): Map<string, XmlValue[][]> {
   const finish = (el: OpenElement) => {
     const value: XmlValue = {
       tag: el.tag,
-      name: el.name,
+      ...ifDefined(el.name, (defined) => ({ name: defined })),
       text: el.text.trim(),
-      leaf: el.leaf,
+      ...ifDefined(el.leaf, (defined) => ({ leaf: defined })),
     };
     if (el.id) byId.set(el.id, value);
     const parent = stack.at(-1);
@@ -152,10 +153,10 @@ function readXctraceRows(xml: string): Map<string, XmlValue[][]> {
     const ref = attrs["ref"] === undefined ? undefined : byId.get(attrs["ref"]);
     const el: OpenElement = {
       tag,
-      id: attrs["id"],
-      name: attrs["name"] ?? ref?.name,
+      ...ifDefined(attrs["id"], (defined) => ({ id: defined })),
+      ...ifDefined(attrs["name"] ?? ref?.name, (defined) => ({ name: defined })),
       text: ref?.text ?? "",
-      leaf: ref?.leaf,
+      ...ifDefined(ref?.leaf, (defined) => ({ leaf: defined })),
     };
     if (selfClosing) finish(el);
     else stack.push(el);
@@ -332,7 +333,9 @@ export function createIosProfiler(options: IosProfilerOptions): Profiler {
         durationMs,
         rawTracePath: tracePath,
         ...summary,
-        warnings: warnings.length > 0 ? warnings : undefined,
+        ...ifDefined(warnings.length > 0 ? warnings : undefined, (defined) => ({
+          warnings: defined,
+        })),
       };
     },
   };

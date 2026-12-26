@@ -27,7 +27,7 @@ type WasmExportValue = WasmExports[string];
 
 export interface WasmDriverOptions {
   /** Path to a compiled `.wasm` binary (or pass raw `wasmBytes`). */
-  modulePath?: string;
+  modulePath?: string | undefined;
   /** Raw `.wasm` bytes for in-memory testing without touching disk. */
   wasmBytes?: Uint8Array;
   /** Execution runtime: `"in-process"` (default WebAssembly.instantiate), `"wasi"` (`node:wasi`), or `"wasmtime"` CLI. */
@@ -250,7 +250,7 @@ interface RecordedWasmError {
 }
 
 function toBrowserJsError(name: string, message: string, stack?: string): RecordedWasmError {
-  return { name, message, stack };
+  return { name, message, ...ifDefined(stack, (value) => ({ stack: value })) };
 }
 
 function captureChildOutput(err: object, consoleLogs: BrowserConsoleLog[]): void {
@@ -298,7 +298,7 @@ export function createWasmDriver(
           name: jsError.name,
           message: jsError.message,
           source: "wasm",
-          stack: jsError.stack,
+          ...ifDefined(jsError.stack, (value) => ({ stack: value })),
           timestamp: Date.now(),
         });
       }
@@ -452,7 +452,7 @@ export function createWasmDriver(
       const encoder = new TextEncoder();
       return {
         exports,
-        memory,
+        ...ifDefined(memory, (value) => ({ memory: value })),
         readUtf8(ptr: number, byteLength: number): string {
           if (!memory) throw new Error("WASM module does not export linear memory");
           return decoder.decode(new Uint8Array(memory.buffer, ptr, byteLength));
@@ -491,8 +491,8 @@ export function createWasmDriver(
             ? [
                 {
                   id: 1,
-                  name: options.modulePath,
-                  sizeBytes: lastBytes?.byteLength,
+                  ...ifDefined(options.modulePath, (defined) => ({ name: defined })),
+                  ...ifDefined(lastBytes?.byteLength, (defined) => ({ sizeBytes: defined })),
                   instantiateMs,
                   memoryBytes: bytes,
                   memoryPages: Math.round(bytes / 65536),

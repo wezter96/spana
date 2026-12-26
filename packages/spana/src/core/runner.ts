@@ -9,10 +9,10 @@ import type { Platform } from "../schemas/selector.js";
 import type { FlowResult } from "../report/types.js";
 
 export interface DiscoverOptions {
-  tags?: string[];
-  grep?: string | RegExp;
-  grepInvert?: string | RegExp;
-  platforms?: Platform[];
+  tags?: string[] | undefined;
+  grep?: string | RegExp | undefined;
+  grepInvert?: string | RegExp | undefined;
+  platforms?: Platform[] | undefined;
   /** Glob patterns for step definition files (relative to flowDir). */
   stepFiles?: string[];
 }

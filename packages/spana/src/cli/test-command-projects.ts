@@ -113,10 +113,11 @@ function buildProjectConfig(
   project: ProjectConfig,
   resolveFromConfig: (p: string) => string,
 ): ProvConfig {
+  const base = { ...config };
+  delete base.projects;
+  delete base.webServer;
   return {
-    ...config,
-    projects: undefined,
-    webServer: undefined,
+    ...base,
     apps: {
       ...config.apps,
       ...ifTruthy(project.baseUrl, (v) => ({ web: { ...config.apps?.web, url: v } })),
@@ -307,7 +308,10 @@ async function tryRunProjectMultiProcess(
   );
   const queueServer = await startSharedFlowQueueServer(
     orderedProjUnits.map((u) => u.map((f) => f.name)),
-    { claimOf: queueClaimOf(matched, ctx.config.scheduling), locks: params.scheduleLocks },
+    {
+      claimOf: queueClaimOf(matched, ctx.config.scheduling),
+      ...ifDefined(params.scheduleLocks, (defined) => ({ locks: defined })),
+    },
   );
   const runTag = `${Date.now()}-${Math.floor(Math.random() * 10_000)}`;
   const baseWarmScope =
@@ -352,7 +356,7 @@ async function tryRunProjectMultiProcess(
         return {
           command: process.execPath,
           args,
-          cwd: ctx.opts.cwd ? resolve(ctx.opts.cwd) : undefined,
+          ...ifTruthy(ctx.opts.cwd, (dir) => ({ cwd: resolve(dir) })),
           env: {
             SPANA_WORKER_PROCESS: "1",
             SPANA_QUEUE_URL: queueServer.url,
@@ -431,7 +435,7 @@ async function executeProjectInProcess(params: {
   scopedProjConfig: ProvConfig;
   scopedOpts: TestCommandOptions;
   effectiveProjWorkers: number | undefined;
-  scheduleLocks?: ScheduleLocks;
+  scheduleLocks?: ScheduleLocks | undefined;
 }): Promise<boolean> {
   const { ctx, project, matched, projPlatforms, projConfig, scopedProjConfig, scopedOpts } = params;
   console.log(`\n[project:${project.name}] Running ${matched.length} flow(s)...`);
@@ -462,9 +466,9 @@ async function executeProjectInProcess(params: {
     );
     const orchResult = await orchestrate(matched, platformConfigs, {
       retries: ctx.opts.retries ?? projConfig.defaults?.retries ?? 0,
-      bail: ctx.opts.bail,
+      ...ifDefined(ctx.opts.bail, (defined) => ({ bail: defined })),
       durationHintsMs: await readProjectDurationHints(ctx),
-      claimNextWorkUnit: remoteQueue?.claim,
+      ...ifDefined(remoteQueue?.claim, (defined) => ({ claimNextWorkUnit: defined })),
       releaseWorkUnit: remoteQueue?.release,
       scheduling: ctx.config.scheduling,
       scheduleLocks: params.scheduleLocks,
@@ -527,7 +531,7 @@ async function executeProject(
     scopedOpts,
     effectiveProjWorkers,
     isDepOrTd,
-    scheduleLocks,
+    ...ifDefined(scheduleLocks, (value) => ({ scheduleLocks: value })),
   });
   if (mpOutcome !== null) return mpOutcome;
 
@@ -657,7 +661,7 @@ async function createProjectRunnerContext(
   return {
     opts,
     config,
-    configPath,
+    ...ifDefined(configPath, (defined) => ({ configPath: defined })),
     executionMode,
     resolveFromConfig,
     projRedactor,
@@ -696,7 +700,7 @@ async function finalizeProjectsRun(
       skipped: projSummary.skipped,
       flaky: projSummary.flaky,
       durationMs: projDurationMs,
-      platformDurations,
+      ...ifDefined(platformDurations, (value) => ({ platformDurations: value })),
       results: ctx.allProjectResults,
       platforms: platformsList,
     });

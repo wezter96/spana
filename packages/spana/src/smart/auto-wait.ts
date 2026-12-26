@@ -1,3 +1,4 @@
+import { ifDefined } from "../core/compact.js";
 import { timedPhase } from "../core/step-timing.js";
 import { Duration, Effect, Predicate, Schema } from "effect";
 import { DriverError, ElementNotFoundError, WaitTimeoutError } from "../errors.js";
@@ -28,31 +29,31 @@ import {
 } from "../channels/dom-channel.js";
 
 export interface WaitOptions {
-  timeout?: number; // default 5000ms
-  pollInterval?: number; // default 200ms
-  settleTimeout?: number; // default 0ms — wait for hierarchy to stabilize before returning
+  timeout?: number | undefined; // default 5000ms
+  pollInterval?: number | undefined; // default 200ms
+  settleTimeout?: number | undefined; // default 0ms — wait for hierarchy to stabilize before returning
   /** Starting poll interval for adaptive polling. Default: 50ms. Set equal to pollInterval to disable adaptive backoff. */
   initialPollInterval?: number;
   /** Tap dispatch mode when resolved via DOM channel: "native" (default, real touch) or "dom" (fast synthetic click). */
   tapMode?: TapMode;
   /** Platform hint for coordinate scaling (android physical px vs ios logical pt). */
-  platform?: Platform;
+  platform?: Platform | undefined;
   /** Fail early on web when DOM stays idle and document is complete instead of waiting full timeout. */
-  failFastWhenIdle?: boolean;
+  failFastWhenIdle?: boolean | undefined;
   /** Quiet window in ms before failFastWhenIdle resolves empty. Default: 250. */
-  idleQuietMs?: number;
+  idleQuietMs?: number | undefined;
   /** How failFastWhenIdle counts an open EventSource/WebSocket. Default: "busy". */
-  idleStreams?: "busy" | "quiet-after-message";
+  idleStreams?: "busy" | "quiet-after-message" | undefined;
   /** Consecutive stable animation frames required before pointer actions on web. Default: 2. */
-  actionStableFrames?: number;
+  actionStableFrames?: number | undefined;
   /** Verify center point via `elementFromPoint` and arm the post-tap moving-target guard on web. Default: true (false on non-rendering engines like obscura). */
-  checkHitTest?: boolean;
+  checkHitTest?: boolean | undefined;
   /** Post-fill remount verification delay in ms (default: 12). Set 0 for synchronous verify. */
-  fillVerifyMs?: number;
+  fillVerifyMs?: number | undefined;
   /** Skip actionability checks (enabled, hit-test, stability) when performing an action (Playwright `{ force: true }`). */
   force?: boolean;
   /** Arm the moving-target tap guard inside `waitForSelector` so Direct CDP taps need 0 extra eval RTTs. */
-  armTapGuard?: boolean;
+  armTapGuard?: boolean | undefined;
   /**
    * Capture a full UI hierarchy dump for "did you mean" diagnostics when a wait times out.
    * Default: `true`. Pass `false` for boolean probes like `isVisible()` that discard the error message.
@@ -294,7 +295,7 @@ function fetchDomActionabilityDiag(
   domChannel: DomChannel,
   reactiveDomSelector: Selector,
   lastReactiveErrorMsg?: string,
-): Effect.Effect<{ diag: DomActionabilityDiag | null; errorMsg?: string }> {
+): Effect.Effect<{ diag: DomActionabilityDiag | null; errorMsg?: string | undefined }> {
   let errorMsg = lastReactiveErrorMsg;
   return Effect.tryPromise({
     try: () =>
@@ -492,8 +493,8 @@ function settleResolvedElement<T extends string, R extends string>(
     if (cache) cache.invalidate();
     return yield* resolveElementAcrossChannels(driver, selector, parse, cache, {
       forAction,
-      tapMode: opts?.tapMode,
-      platform: opts?.platform,
+      ...ifDefined(opts?.tapMode, (defined) => ({ tapMode: defined })),
+      ...ifDefined(opts?.platform, (defined) => ({ platform: defined })),
       diagnostics: channelDiag,
     });
   });
@@ -604,8 +605,8 @@ function resolveOnceWithSettle<T extends string, R extends string>(
   return Effect.gen(function* () {
     const resolved = yield* resolveElementAcrossChannels(driver, selector, parse, cache, {
       forAction,
-      tapMode: opts?.tapMode,
-      platform: opts?.platform,
+      ...ifDefined(opts?.tapMode, (defined) => ({ tapMode: defined })),
+      ...ifDefined(opts?.platform, (defined) => ({ platform: defined })),
       diagnostics: channelDiag,
     });
     if (!resolved) return undefined;
@@ -871,7 +872,7 @@ function pollUntilNotVisible<T extends string, R extends string>(
 
       const resolved = yield* resolveElementAcrossChannels(driver, selector, parse, cache, {
         forAction: false,
-        platform: opts?.platform,
+        ...ifDefined(opts?.platform, (defined) => ({ platform: defined })),
       });
       if (!resolved) return undefined;
 

@@ -1,3 +1,4 @@
+import { ifDefined } from "../core/compact.js";
 import { Effect, Predicate, Schema } from "effect";
 import {
   domMatchToElement,
@@ -57,7 +58,7 @@ export interface ResolvedElementResult {
   /** Raw DOM match when resolved via DOM channel */
   domMatch?: DomElementMatch;
   /** Resolved WebView frame in native coordinates (when mapped to native coords) */
-  webViewFrame?: Bounds;
+  webViewFrame?: Bounds | undefined;
 }
 
 interface DomQueryOutcome {
@@ -384,7 +385,7 @@ function resolveDomMatchForAction<T extends string, R extends string>(
     // auto-invalidates if viewport dimensions change, e.g. on orientation rotation).
     const webViewFrame = yield* getCachedWebViewFrame(driver, targetMatch, parse, cache);
     const screenBounds = domRectToScreenBounds(targetMatch, webViewFrame, {
-      platform: options.platform,
+      ...ifDefined(options.platform, (defined) => ({ platform: defined })),
     });
     return {
       element: domMatchToElement(targetMatch, screenBounds),

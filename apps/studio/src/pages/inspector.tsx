@@ -17,9 +17,9 @@ interface SelectorItem {
 }
 
 interface SelectableElement {
-  resourceId?: string;
-  accessibilityLabel?: string;
-  text?: string;
+  resourceId?: string | undefined;
+  accessibilityLabel?: string | undefined;
+  text?: string | undefined;
 }
 
 function appendServerSelectors(

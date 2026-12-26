@@ -203,11 +203,11 @@ function createDriver(hierarchy: Element | Element[]) {
 function createRecorder() {
   const stepCalls: Array<{
     command: string;
-    opts?: { selector?: unknown; captureScreenshot?: boolean };
+    opts?: { selector?: unknown; captureScreenshot?: boolean } | undefined;
   }> = [];
   const screenshotCalls: Array<{
     command: string;
-    opts?: { selector?: unknown; name?: string };
+    opts?: { selector?: unknown; name?: string } | undefined;
   }> = [];
 
   const recorder: StepRecorder = {

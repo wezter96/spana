@@ -5,7 +5,7 @@
  */
 import { mkdir, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
-import { ifTruthy, whenObj } from "../core/compact.js";
+import { ifDefined, ifTruthy, whenObj } from "../core/compact.js";
 import { ignoreBestEffortFailure } from "../core/rejections.js";
 import { asOptNumber, asOptString } from "../core/type-guards.js";
 import { matchUrl } from "../drivers/cdp-browser-utils.js";
@@ -84,7 +84,7 @@ interface Pending {
   request: CdpHarRequest;
   requestHeaders: HeaderMap;
   resourceType?: string;
-  response?: CdpHarResponse;
+  response?: CdpHarResponse | undefined;
   responseHeaders?: HeaderMap;
 }
 
@@ -121,16 +121,18 @@ const parseTiming = (value: CdpJsonValue): CdpHarTiming | undefined => {
   const obj = asCdpObject(value);
   if (!obj) return undefined;
   return {
-    requestTime: asOptNumber(obj["requestTime"]),
-    dnsStart: asOptNumber(obj["dnsStart"]),
-    dnsEnd: asOptNumber(obj["dnsEnd"]),
-    connectStart: asOptNumber(obj["connectStart"]),
-    connectEnd: asOptNumber(obj["connectEnd"]),
-    sslStart: asOptNumber(obj["sslStart"]),
-    sslEnd: asOptNumber(obj["sslEnd"]),
-    sendStart: asOptNumber(obj["sendStart"]),
-    sendEnd: asOptNumber(obj["sendEnd"]),
-    receiveHeadersEnd: asOptNumber(obj["receiveHeadersEnd"]),
+    ...ifDefined(asOptNumber(obj["requestTime"]), (defined) => ({ requestTime: defined })),
+    ...ifDefined(asOptNumber(obj["dnsStart"]), (defined) => ({ dnsStart: defined })),
+    ...ifDefined(asOptNumber(obj["dnsEnd"]), (defined) => ({ dnsEnd: defined })),
+    ...ifDefined(asOptNumber(obj["connectStart"]), (defined) => ({ connectStart: defined })),
+    ...ifDefined(asOptNumber(obj["connectEnd"]), (defined) => ({ connectEnd: defined })),
+    ...ifDefined(asOptNumber(obj["sslStart"]), (defined) => ({ sslStart: defined })),
+    ...ifDefined(asOptNumber(obj["sslEnd"]), (defined) => ({ sslEnd: defined })),
+    ...ifDefined(asOptNumber(obj["sendStart"]), (defined) => ({ sendStart: defined })),
+    ...ifDefined(asOptNumber(obj["sendEnd"]), (defined) => ({ sendEnd: defined })),
+    ...ifDefined(asOptNumber(obj["receiveHeadersEnd"]), (defined) => ({
+      receiveHeadersEnd: defined,
+    })),
   };
 };
 
@@ -143,7 +145,7 @@ const parseRequest = (value: CdpJsonValue): CdpHarRequest => {
     url: toScalarString(obj["url"], ""),
     method: toScalarString(obj["method"], "GET"),
     headers: toHeaders(obj["headers"]),
-    postData: asOptString(obj["postData"]),
+    ...ifDefined(asOptString(obj["postData"]), (defined) => ({ postData: defined })),
   };
 };
 
@@ -155,12 +157,16 @@ const parseResponse = (value: CdpJsonValue): CdpHarResponse | undefined => {
   return {
     status: rawStatus !== undefined && rawStatus !== null ? Number(rawStatus) : 0,
     statusText: toScalarString(obj["statusText"], ""),
-    protocol: asOptString(obj["protocol"]),
-    mimeType: toOptScalarString(obj["mimeType"]),
-    remoteIPAddress: remoteIp !== undefined && remoteIp !== "" ? remoteIp : undefined,
-    encodedDataLength: asOptNumber(obj["encodedDataLength"]),
+    ...ifDefined(asOptString(obj["protocol"]), (defined) => ({ protocol: defined })),
+    ...ifDefined(toOptScalarString(obj["mimeType"]), (defined) => ({ mimeType: defined })),
+    ...ifDefined(remoteIp !== undefined && remoteIp !== "" ? remoteIp : undefined, (defined) => ({
+      remoteIPAddress: defined,
+    })),
+    ...ifDefined(asOptNumber(obj["encodedDataLength"]), (defined) => ({
+      encodedDataLength: defined,
+    })),
     headers: toHeaders(obj["headers"]),
-    timing: parseTiming(obj["timing"]),
+    ...ifDefined(parseTiming(obj["timing"]), (defined) => ({ timing: defined })),
   };
 };
 
@@ -325,7 +331,10 @@ export class CdpHarRecorder {
         ...request.headers,
         ...this.extraRequestHeaders.get(key),
       },
-      resourceType: typeof p["type"] === "string" ? p["type"].toLowerCase() : undefined,
+      ...ifDefined(
+        typeof p["type"] === "string" ? p["type"].toLowerCase() : undefined,
+        (defined) => ({ resourceType: defined }),
+      ),
     });
     this.extraRequestHeaders.delete(key);
   }

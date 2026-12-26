@@ -66,12 +66,12 @@ export interface BuildRichTraceInput {
   steps: StepResult[];
   consoleLogs?: BrowserConsoleLog[];
   jsErrors?: BrowserJSError[];
-  har?: BrowserHAR;
+  har?: BrowserHAR | undefined;
   liveNetwork?: LiveNetworkEvent[];
-  domSnapshot?: string;
+  domSnapshot?: string | undefined;
   ariaSnapshot?: string;
-  domSnapshots?: DomSnapshotTrace;
-  error?: { message: string; stack?: string };
+  domSnapshots?: DomSnapshotTrace | undefined;
+  error?: { message: string; stack?: string } | undefined;
   /** Embed step screenshots as base64 data URLs so `trace-viewer.html` is 100% standalone. Default: true. */
   inlineScreenshots?: boolean;
 }
@@ -123,11 +123,11 @@ export function buildRichFlowTrace(input: BuildRichTraceInput): RichFlowTrace {
         url: ev.url,
         method: ev.method,
         startedAtMs: ev.startedAt,
-        status: ev.status,
-        durationMs: ev.durationMs,
-        failed: ev.failed,
-        errorText: ev.errorText,
-        resourceType: ev.resourceType,
+        ...ifDefined(ev.status, (value) => ({ status: value })),
+        ...ifDefined(ev.durationMs, (value) => ({ durationMs: value })),
+        ...ifDefined(ev.failed, (value) => ({ failed: value })),
+        ...ifDefined(ev.errorText, (value) => ({ errorText: value })),
+        ...ifDefined(ev.resourceType, (value) => ({ resourceType: value })),
       });
     }
   } else if (input.har?.log?.entries?.length) {
@@ -139,8 +139,8 @@ export function buildRichFlowTrace(input: BuildRichTraceInput): RichFlowTrace {
         status: entry.response.status,
         durationMs: entry.time,
         failed: entry.response.status === 0 || Boolean(entry._failureText),
-        errorText: entry._failureText,
-        resourceType: entry._resourceType,
+        ...ifDefined(entry._failureText, (value) => ({ errorText: value })),
+        ...ifDefined(entry._resourceType, (value) => ({ resourceType: value })),
       });
     }
   }
@@ -159,9 +159,9 @@ export function buildRichFlowTrace(input: BuildRichTraceInput): RichFlowTrace {
     network,
     ...ifTruthy(input.domSnapshot, (v) => ({ domSnapshot: v })),
     ...ifTruthy(input.ariaSnapshot, (v) => ({ ariaSnapshot: v })),
-    ...whenObj(Object.keys(input.domSnapshots?.snapshots ?? {}).length > 0, {
-      domSnapshots: input.domSnapshots?.snapshots,
-    }),
+    ...ifTruthy(input.domSnapshots?.snapshots, (domSnapshots) =>
+      whenObj(Object.keys(domSnapshots).length > 0, { domSnapshots }),
+    ),
     ...ifTruthy(input.error, (v) => ({ error: v })),
   };
 }

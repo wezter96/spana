@@ -5,10 +5,10 @@ import { generateFlowTemplate } from "./scaffolds.js";
 
 export interface InitFlowOptions {
   name: string;
-  outputPath?: string;
+  outputPath?: string | undefined;
   platforms: string[];
-  tags?: string[];
-  preset?: FlowStubPreset;
+  tags?: string[] | undefined;
+  preset?: FlowStubPreset | undefined;
   force: boolean;
 }
 

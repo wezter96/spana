@@ -1,3 +1,4 @@
+import { ifDefined } from "../core/compact.js";
 import { ignoreBestEffortFailure } from "../core/rejections.js";
 import type { CdpSessionHandle } from "../drivers/raw-driver.js";
 import { waitForReactNativeIdle } from "./hermes.js";
@@ -26,19 +27,37 @@ function profilerOptions(
   platform: string,
   deviceId: string,
 ): CreateProfilerOptions {
-  if (source === "cdp") return { source, evaluate: ctx.evaluate, cdp: ctx.cdp(), platform };
-  if (source === "hermes") return { source, metroUrl: opts.metroUrl };
+  if (source === "cdp")
+    return {
+      source,
+      evaluate: ctx.evaluate,
+      ...ifDefined(ctx.cdp(), (defined) => ({ cdp: defined })),
+      platform,
+    };
+  if (source === "hermes")
+    return { source, ...ifDefined(opts.metroUrl, (defined) => ({ metroUrl: defined })) };
   const outputPath = opts.outputPath;
   if (source === "instruments") {
     const attach = opts.attach ?? ctx.appId;
-    return { source, udid: deviceId, attach, template: opts.template, outputPath };
+    return {
+      source,
+      udid: deviceId,
+      attach,
+      ...ifDefined(opts.template, (defined) => ({ template: defined })),
+      ...ifDefined(outputPath, (defined) => ({ outputPath: defined })),
+    };
   }
   if (source === "o-negative") {
     throw new Error(
       "O-negative frame profiling is exposed directly via driver.getNativeFrameProfile().",
     );
   }
-  return { source, serial: deviceId, packageName: opts.packageName ?? ctx.appId, outputPath };
+  return {
+    source,
+    serial: deviceId,
+    packageName: opts.packageName ?? ctx.appId,
+    ...ifDefined(outputPath, (defined) => ({ outputPath: defined })),
+  };
 }
 
 /** @internal Backs `app.profiler`. */

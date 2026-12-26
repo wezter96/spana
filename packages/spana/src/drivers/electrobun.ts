@@ -1,4 +1,4 @@
-import { optionalItems } from "../core/compact.js";
+import { ifDefined, optionalItems } from "../core/compact.js";
 import { spawn, type ChildProcess } from "node:child_process";
 import { Effect } from "effect";
 import { DriverError, formatError } from "../errors.js";
@@ -86,7 +86,7 @@ interface EngineConfigInput {
 
 function configureWkWebViewFallback(input: EngineConfigInput): EnginePlanDetails {
   return {
-    cdpUrl: input.existingCdpUrl,
+    ...ifDefined(input.existingCdpUrl, (value) => ({ cdpUrl: value })),
     webkitInspectorUrl: `http://127.0.0.1:${input.inspectorPort}`,
     notes:
       "macOS WKWebView native renderer: prefers spana-bridge over WebSocket, with WebKit Inspector fallback.",
@@ -99,7 +99,7 @@ const ENGINE_CONFIGURERS: Record<TargetEngine, (input: EngineConfigInput) => Eng
   webkitgtk: (input) => {
     input.env["WEBKIT_INSPECTOR_SERVER"] = `127.0.0.1:${input.inspectorPort}`;
     return {
-      cdpUrl: input.existingCdpUrl,
+      ...ifDefined(input.existingCdpUrl, (defined) => ({ cdpUrl: defined })),
       webkitInspectorUrl: `http://127.0.0.1:${input.inspectorPort}`,
       notes: "Linux WebKitGTK native renderer: enables WEBKIT_INSPECTOR_SERVER (or spana-bridge).",
     };
@@ -164,15 +164,15 @@ export function resolveElectrobunLaunchPlan(
     preferredChannels: channels,
     env,
     args,
-    cdpUrl: details.cdpUrl,
-    webkitInspectorUrl: details.webkitInspectorUrl,
+    ...ifDefined(details.cdpUrl, (value) => ({ cdpUrl: value })),
+    ...ifDefined(details.webkitInspectorUrl, (value) => ({ webkitInspectorUrl: value })),
     notes: details.notes,
   };
 }
 
 export interface ElectrobunDriverOptions extends ElectrobunAppConfig {
   /** Optional spana-bridge DOM channel (recommended for cross-OS consistency on Electrobun) */
-  domChannel?: DomChannel;
+  domChannel?: DomChannel | undefined;
   hostOs?: HostOS;
   /** Optional custom spawner for testing */
   spawnProcess?: typeof spawn;
@@ -298,7 +298,7 @@ function buildElectrobunChannels(
   } else if (plan.webkitInspectorUrl) {
     channels.push(createWebKitInspectorChannel({ endpointUrl: plan.webkitInspectorUrl }));
   }
-  return { channels, cdpChannel };
+  return { channels, ...ifDefined(cdpChannel, (value) => ({ cdpChannel: value })) };
 }
 
 async function clickElectrobunPoint(

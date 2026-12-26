@@ -1,3 +1,4 @@
+import { ifDefined } from "../core/compact.js";
 import { runEffectPromise, runEffectPromiseExit } from "../effect/runtime.js";
 import { describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
@@ -839,7 +840,7 @@ function flowContext(driver: RawDriverService, signal?: AbortSignal): FlowContex
     workerIndex: 2,
     parallelIndex: 1,
     skip: skipFlowUnused,
-    signal,
+    ...ifDefined(signal, (value) => ({ signal: value })),
   };
   registerNativeFlowRuntime(ctx, {
     driver,

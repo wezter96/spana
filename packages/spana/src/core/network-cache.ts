@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { BrowserMockResponse, BrowserRouteMatcher } from "../drivers/raw-driver.js";
-import { ifTruthy } from "./compact.js";
+import { ifDefined, ifTruthy } from "./compact.js";
 
 export type NetworkCacheMode = "record" | "replay" | "auto";
 
@@ -195,15 +195,17 @@ export async function attachNetworkReplayCache(
   },
   options: AttachNetworkCacheOptions,
 ): Promise<AttachNetworkCacheResult> {
-  const cache = new NetworkReplayCache({ cacheDir: options.cacheDir });
+  const cache = new NetworkReplayCache({
+    ...ifDefined(options.cacheDir, (defined) => ({ cacheDir: defined })),
+  });
   const resolved = await Promise.all(
     options.routes.map(async (route) => ({
       route,
       ...(await cache.resolve(route.url, {
-        method: route.method,
-        mode: options.mode,
-        headers: route.headers,
-        fetchFn: options.fetchFn,
+        ...ifDefined(route.method, (defined) => ({ method: defined })),
+        ...ifDefined(options.mode, (defined) => ({ mode: defined })),
+        ...ifDefined(route.headers, (defined) => ({ headers: defined })),
+        ...ifDefined(options.fetchFn, (defined) => ({ fetchFn: defined })),
       })),
     })),
   );
@@ -220,7 +222,7 @@ export async function attachNetworkReplayCache(
       app.mockNetwork(route.matcher ?? route.url, {
         status: entry.status,
         contentType: entry.contentType,
-        headers: entry.headers,
+        ...ifDefined(entry.headers, (value) => ({ headers: value })),
         body: entry.body,
       }),
     ),

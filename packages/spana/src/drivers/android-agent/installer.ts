@@ -1,3 +1,4 @@
+import { ifDefined } from "../../core/compact.js";
 import { execFileSync, spawn, type ChildProcess } from "node:child_process";
 import { existsSync, statSync } from "node:fs";
 import { resolve } from "node:path";
@@ -106,7 +107,7 @@ async function tryReuseWarmAndroidAgent(
   options: AndroidAgentSetupOptions,
 ): Promise<AndroidAgentSetupResult | null> {
   const existing = await getHealthyWarmDaemon("android-agent", serial, {
-    stateFile: options.daemonStateFile,
+    ...ifDefined(options.daemonStateFile, (defined) => ({ stateFile: defined })),
     probeHealth: async (rec) => {
       const probeClient = new AndroidAgentClient(rec.host, rec.port, { timeoutMs: 400 });
       try {
@@ -196,7 +197,7 @@ function registerWarmAndroidAgentIfRequested(
       deviceId: serial,
       host: "127.0.0.1",
       port,
-      pid,
+      ...ifDefined(pid, (value) => ({ pid: value })),
       startedAt: new Date().toISOString(),
     },
     daemonStateFile,

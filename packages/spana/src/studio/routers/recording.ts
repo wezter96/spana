@@ -109,11 +109,11 @@ export const recordingRouter = {
         sessionId: z.string(),
         action: z.object({
           type: actionTypeEnum,
-          selector: selectorSchema.optional(),
+          selector: selectorSchema.exactOptional(),
           selectorAlternatives: z.array(selectorSchema).default([]),
           params: z.record(z.string(), z.unknown()).default({}),
           timestamp: z.number(),
-          screenshotPath: z.string().optional(),
+          screenshotPath: z.string().exactOptional(),
         }),
       }),
     )

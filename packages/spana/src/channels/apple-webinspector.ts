@@ -1,3 +1,4 @@
+import { ifDefined } from "../core/compact.js";
 import { Option, Predicate, Schema } from "effect";
 import { execFileSync, execSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
@@ -171,8 +172,8 @@ function parseJsonRpcMessage(value: Schema.Json): WebInspectorJsonRpcMessage | u
     const rawInfo = rawParams["targetInfo"];
     if (isJsonObject(rawInfo)) {
       params.targetInfo = {
-        targetId: asOptString(rawInfo["targetId"]),
-        type: asOptString(rawInfo["type"]),
+        ...ifDefined(asOptString(rawInfo["targetId"]), (defined) => ({ targetId: defined })),
+        ...ifDefined(asOptString(rawInfo["type"]), (defined) => ({ type: defined })),
       };
     }
     msg.params = params;
@@ -303,16 +304,22 @@ function parseConnectedAppEntry(
   if (!appId) return null;
   return {
     appId,
-    bundleId:
+    ...ifDefined(
       typeof obj["WIRApplicationBundleIdentifierKey"] === "string"
         ? obj["WIRApplicationBundleIdentifierKey"]
         : undefined,
-    name:
+      (defined) => ({ bundleId: defined }),
+    ),
+    ...ifDefined(
       typeof obj["WIRApplicationNameKey"] === "string" ? obj["WIRApplicationNameKey"] : undefined,
-    isProxy:
+      (defined) => ({ name: defined }),
+    ),
+    ...ifDefined(
       typeof obj["WIRIsApplicationProxyKey"] === "boolean"
         ? obj["WIRIsApplicationProxyKey"]
         : undefined,
+      (defined) => ({ isProxy: defined }),
+    ),
   };
 }
 
@@ -361,8 +368,8 @@ function parseBinaryListingPage(
   return {
     appId,
     pageId,
-    url: asOptString(value["WIRURLKey"]),
-    title: asOptString(value["WIRTitleKey"]),
+    ...ifDefined(asOptString(value["WIRURLKey"]), (defined) => ({ url: defined })),
+    ...ifDefined(asOptString(value["WIRTitleKey"]), (defined) => ({ title: defined })),
     type: asOptString(value["WIRTypeKey"]) ?? "WIRTypeWebPage",
   };
 }
@@ -403,11 +410,17 @@ export function parseWebInspectorBinaryFrame(raw: Buffer | Uint8Array): ParsedWe
 
   return {
     selector,
-    appId,
-    bundleId,
-    connectedApps: extractBinaryConnectedApps(selector, appId, arg),
-    messageDataJson: extractBinaryMessageData(arg["WIRMessageDataKey"]),
-    pages: extractBinaryListingPages(selector, appId, arg),
+    ...ifDefined(appId, (defined) => ({ appId: defined })),
+    ...ifDefined(bundleId, (defined) => ({ bundleId: defined })),
+    ...ifDefined(extractBinaryConnectedApps(selector, appId, arg), (defined) => ({
+      connectedApps: defined,
+    })),
+    ...ifDefined(extractBinaryMessageData(arg["WIRMessageDataKey"]), (defined) => ({
+      messageDataJson: defined,
+    })),
+    ...ifDefined(extractBinaryListingPages(selector, appId, arg), (defined) => ({
+      pages: defined,
+    })),
   };
 }
 
@@ -430,7 +443,7 @@ function extractXmlConnectedApps(
       if (!matchedAppId) continue;
       connectedApps.push({
         appId: matchedAppId,
-        bundleId: bundleIds[i]?.[1] || undefined,
+        ...ifDefined(bundleIds[i]?.[1] || undefined, (defined) => ({ bundleId: defined })),
       });
     }
     return connectedApps;
@@ -440,7 +453,7 @@ function extractXmlConnectedApps(
     (selector === "_rpc_applicationConnected:" || selector === "_rpc_applicationUpdated:") &&
     appId
   ) {
-    return [{ appId, bundleId }];
+    return [{ appId, ...ifDefined(bundleId, (defined) => ({ bundleId: defined })) }];
   }
 
   return undefined;
@@ -473,8 +486,8 @@ function extractXmlListingPages(
     pages.push({
       appId,
       pageId: Number.parseInt(rawPageId, 10),
-      url: urlMatches[i]?.[1],
-      title: titleMatches[i]?.[1],
+      ...ifDefined(urlMatches[i]?.[1], (defined) => ({ url: defined })),
+      ...ifDefined(titleMatches[i]?.[1], (defined) => ({ title: defined })),
       type: "WIRTypeWebPage",
     });
   }
@@ -501,11 +514,13 @@ export function parseWebInspectorXmlFrame(xml: string): ParsedWebInspectorFrame 
 
   return {
     selector,
-    appId,
-    bundleId,
-    connectedApps: extractXmlConnectedApps(xml, selector, appId, bundleId),
-    messageDataJson: extractXmlMessageData(xml),
-    pages: extractXmlListingPages(xml, selector, appId),
+    ...ifDefined(appId, (defined) => ({ appId: defined })),
+    ...ifDefined(bundleId, (defined) => ({ bundleId: defined })),
+    ...ifDefined(extractXmlConnectedApps(xml, selector, appId, bundleId), (defined) => ({
+      connectedApps: defined,
+    })),
+    ...ifDefined(extractXmlMessageData(xml), (defined) => ({ messageDataJson: defined })),
+    ...ifDefined(extractXmlListingPages(xml, selector, appId), (defined) => ({ pages: defined })),
   };
 }
 
@@ -640,7 +655,7 @@ export function findSimulatorWebInspectorSocket(udid?: string): string | null {
 
 export interface AppleWebInspectorClientOptions {
   socketPath: string;
-  bundleId?: string;
+  bundleId?: string | undefined;
   timeoutMs?: number;
   /** How long (ms) to wait after `_rpc_forwardSocketSetup:` for a WebKit `Target.targetCreated` event. Default: 120. */
   targetAttachWaitMs?: number;
@@ -655,7 +670,7 @@ export interface AppleWebInspectorClientOptions {
  */
 export class AppleWebInspectorClient {
   private readonly socketPath: string;
-  private readonly bundleId?: string;
+  private readonly bundleId: string | undefined;
   private readonly timeoutMs: number;
   private readonly targetAttachWaitMs: number;
   private readonly connectSocket: (path: string) => Socket;

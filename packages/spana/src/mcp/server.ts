@@ -54,7 +54,7 @@ export interface SpanaMcpServerOptions {
   /** Custom session connector (defaults to `connect()` from `agent/session.js`). */
   connectFn?: (opts: ConnectOptions) => Promise<Session>;
   /** Custom flow runner for `spana_run_flow` (defaults to `runTestCommand`). */
-  runFlowFn?: (opts: { flowPath: string; platform?: Platform }) => Promise<boolean>;
+  runFlowFn?: (opts: { flowPath: string; platform?: Platform | undefined }) => Promise<boolean>;
 }
 
 function isPlatform(value: unknown): value is Platform {
@@ -123,7 +123,7 @@ export function formatSelectorCode(selector: ExtendedSelector): string {
   if (typeof selector === "string") {
     return JSON.stringify(selector);
   }
-  if ("systemUI" in selector && selector.systemUI === true) {
+  if ("systemUI" in selector && selector.systemUI) {
     const rest = Object.fromEntries(Object.entries(selector).filter(([k]) => k !== "systemUI"));
     return `systemUI(${JSON.stringify(rest)})`;
   }
@@ -638,7 +638,10 @@ export class SpanaMcpServer {
   private session: Session | null = null;
   private recordedLines: string[] = [];
   private readonly connectFn: (opts: ConnectOptions) => Promise<Session>;
-  private readonly runFlowFn: (opts: { flowPath: string; platform?: Platform }) => Promise<boolean>;
+  private readonly runFlowFn: (opts: {
+    flowPath: string;
+    platform?: Platform | undefined;
+  }) => Promise<boolean>;
   private readonly toolHandlers: Record<string, McpToolHandler>;
 
   constructor(options: SpanaMcpServerOptions = {}) {
@@ -1019,7 +1022,10 @@ export class SpanaMcpServer {
     const maxDepth = typeof args["maxDepth"] === "number" ? args["maxDepth"] : undefined;
     const maxNodes = typeof args["maxNodes"] === "number" ? args["maxNodes"] : undefined;
     const report = await session.evaluate<ComponentTreeReport>(
-      buildComponentTreeScript({ maxDepth, maxNodes }),
+      buildComponentTreeScript({
+        ...ifDefined(maxDepth, (defined) => ({ maxDepth: defined })),
+        ...ifDefined(maxNodes, (defined) => ({ maxNodes: defined })),
+      }),
     );
     return this.jsonResult(report);
   }

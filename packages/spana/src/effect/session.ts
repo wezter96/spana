@@ -60,11 +60,11 @@ export interface AppSessionOptions {
   readonly appId: string;
   readonly platform: Platform;
   readonly coordinator: CoordinatorConfig;
-  readonly recorder?: StepRecorder;
-  readonly baseUrl?: string;
+  readonly recorder?: StepRecorder | undefined;
+  readonly baseUrl?: string | undefined;
   /** Operations allowed to run at once against this session: a positive integer, default 1. */
-  readonly maxConcurrentActions?: number;
-  readonly onActiveDriver?: (driver: RawDriverService) => void;
+  readonly maxConcurrentActions?: number | undefined;
+  readonly onActiveDriver?: ((driver: RawDriverService) => void) | undefined;
   /** How long closing a scoped session may take before it is abandoned (logged). Default 5000. */
   readonly releaseTimeoutMs?: number;
 }

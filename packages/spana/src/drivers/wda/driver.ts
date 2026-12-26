@@ -39,9 +39,9 @@ export interface WDADriverOptions {
   /** Auto-start ios_webkit_debug_proxy when available */
   autoStartInspectorProxy?: boolean;
   /** Optional warm session ID to reattach to without paying POST /session latency */
-  warmSessionId?: string;
+  warmSessionId?: string | undefined;
   /** Callback fired when a new WDA session is created so callers can persist it */
-  onSessionCreated?: (sessionId: string) => void;
+  onSessionCreated?: ((sessionId: string) => void) | undefined;
   /**
    * When a DOM channel (spana-bridge / WebKit Inspector) is already connected after first launch,
    * reuse the running iOS app via fast storage clear + reload (~40ms) on subsequent `launchApp()`
@@ -49,7 +49,7 @@ export interface WDADriverOptions {
    */
   fastWebViewReset?: boolean;
   /** WDA typing speed in keys/sec (0 = WDA default ~60/s). Default: 25. */
-  typingFrequency?: number;
+  typingFrequency?: number | undefined;
   /**
    * iOS Simulator touch/gesture input engine:
    * - `"auto"` (default): uses direct CoreSimulator/SimulatorKit HID injection (`spana-ios-hid`,
@@ -57,11 +57,11 @@ export interface WDADriverOptions {
    * - `"hid"`: requires direct Simulator HID injection.
    * - `"wda"`: sends all touches through WDA HTTP endpoints.
    */
-  inputEngine?: "auto" | "hid" | "wda";
+  inputEngine?: "auto" | "hid" | "wda" | undefined;
   /** WDA tap strategy when not using Simulator HID: `"actions"` (default, W3C POST /actions) or `"wda"` (POST /wda/tap). */
-  tapStrategy?: "actions" | "wda";
+  tapStrategy?: "actions" | "wda" | undefined;
   /** WDA screenshot format: `"png"` (default, lossless) or `"jpeg"` (~3–5× faster via WDA screenshotQuality=2). */
-  screenshotFormat?: "png" | "jpeg";
+  screenshotFormat?: "png" | "jpeg" | undefined;
   /**
    * Capture Simulator PNG screenshots directly via `xcrun simctl io screenshot` (~127 ms,
    * bypassing WDA HTTP+base64 overhead) with automatic fallback to WDA. Default: `true` on macOS Simulator.
@@ -70,9 +70,9 @@ export interface WDADriverOptions {
   /** Optional pre-connected HID client (primarily for testing). */
   hidClient?: WdaHidClient;
   /** Override path to precompiled `spana-ios-hid` binary. */
-  hidBinaryPath?: string;
+  hidBinaryPath?: string | undefined;
   /** Override path to `SpanaIosHid.swift` source. */
-  hidSourcePath?: string;
+  hidSourcePath?: string | undefined;
 }
 
 interface ResolvedInlineText {
@@ -189,7 +189,7 @@ function hasComplexModifiers(modifiers: SelectorModifiers): boolean {
 /** Build an NSPredicate for fast 1-RTT WDA `systemUI` lookup, or `null` to fall back to `/source`. */
 export function buildWdaSystemUIPredicate(selector: Selector): string | null {
   if (typeof selector !== "object") return null;
-  if (!("systemUI" in selector) || selector.systemUI !== true) return null;
+  if (!("systemUI" in selector) || !selector.systemUI) return null;
   if (hasComplexModifiers(selector)) return null;
   if ("accessibilityLabel" in selector) {
     return `label == '${escapePredicateString(selector.accessibilityLabel)}'`;
@@ -635,8 +635,8 @@ function connectSimulatorHidEffect(
   return Effect.tryPromise({
     try: () =>
       IosHidClient.connect(simulatorUdid, {
-        binaryPath: driverOptions?.hidBinaryPath,
-        sourcePath: driverOptions?.hidSourcePath,
+        ...ifDefined(driverOptions?.hidBinaryPath, (defined) => ({ binaryPath: defined })),
+        ...ifDefined(driverOptions?.hidSourcePath, (defined) => ({ sourcePath: defined })),
       }),
     catch: (e) =>
       new DriverError({
@@ -691,7 +691,7 @@ function ensureWdaSessionEffect(
     yield* wdaEffect("Failed to configure WDA settings", () =>
       client.configureSessionSettings({
         snapshotMaxDepth,
-        screenshotFormat: driverOptions?.screenshotFormat,
+        ...ifDefined(driverOptions?.screenshotFormat, (defined) => ({ screenshotFormat: defined })),
       }),
     );
   });
@@ -899,9 +899,9 @@ function launchWdaAppEffect(
     const canFastReset = canFastResetLaunch({
       hasLaunchedOnce: state.hasLaunchedOnce,
       appStopped: state.appStopped,
-      fastWebViewReset: state.driverOptions?.fastWebViewReset,
+      ...ifDefined(state.driverOptions?.fastWebViewReset, (value) => ({ fastWebViewReset: value })),
       domConnected: state.domChannel.isConnected(),
-      opts,
+      ...ifDefined(opts, (value) => ({ opts: value })),
     });
     if (canFastReset) {
       const reset = yield* Effect.option(tryFastResetWdaWebView(state.domChannel, opts));
@@ -1539,15 +1539,15 @@ export const createWDADriver = Effect.fn("Spana.createWDADriver")(function* (
   driverOptions?: WDADriverOptions,
 ): Effect.fn.Return<RawDriverService, DriverError> {
   const client = new WDAClient(host, port, {
-    tapStrategy: driverOptions?.tapStrategy,
-    screenshotFormat: driverOptions?.screenshotFormat,
+    ...ifDefined(driverOptions?.tapStrategy, (defined) => ({ tapStrategy: defined })),
+    ...ifDefined(driverOptions?.screenshotFormat, (defined) => ({ screenshotFormat: defined })),
   });
   const hidClient = yield* connectSimulatorHidEffect(simulatorUdid, driverOptions);
   const inspectorChannel = createWebKitInspectorChannel({
-    endpointUrl: driverOptions?.webkitInspectorUrl,
-    port: driverOptions?.webkitInspectorPort,
-    udid: simulatorUdid,
-    bundleId: bundleId || undefined,
+    ...ifDefined(driverOptions?.webkitInspectorUrl, (defined) => ({ endpointUrl: defined })),
+    ...ifDefined(driverOptions?.webkitInspectorPort, (defined) => ({ port: defined })),
+    ...ifDefined(simulatorUdid, (defined) => ({ udid: defined })),
+    ...ifDefined(bundleId || undefined, (defined) => ({ bundleId: defined })),
     autoStartProxy: driverOptions?.autoStartInspectorProxy ?? false,
   });
   const domChannel: DomChannel = driverOptions?.domChannel

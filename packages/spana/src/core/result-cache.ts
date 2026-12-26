@@ -22,14 +22,14 @@ export interface FlowCacheKeyInput {
   flowName: string;
   flowFile: string;
   platform: string;
-  engine?: string;
-  browser?: string;
+  engine?: string | undefined;
+  browser?: string | undefined;
   project?: string;
   configDigest: string;
   lockfileDigest: string;
   spanaVersion: string;
-  seedKey?: string;
-  extraFiles?: readonly string[];
+  seedKey?: string | undefined;
+  extraFiles?: readonly string[] | undefined;
   impactFiles?: readonly string[];
 }
 

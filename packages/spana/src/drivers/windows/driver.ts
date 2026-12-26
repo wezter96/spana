@@ -1,3 +1,4 @@
+import { ifDefined } from "../../core/compact.js";
 import { execFile } from "node:child_process";
 import { Effect } from "effect";
 import type {
@@ -204,7 +205,11 @@ function buildWindowsDriverService(
 
     dumpHierarchy: winEffect("dumpHierarchy", async () => {
       if (w3c) return w3c.getSource();
-      const raw = await runPs(buildWindowsUIADumpScript({ windowTitle: options.windowTitle }));
+      const raw = await runPs(
+        buildWindowsUIADumpScript({
+          ...ifDefined(options.windowTitle, (value) => ({ windowTitle: value })),
+        }),
+      );
       const parsed = parseWindowsUIATree(raw);
       if (parsed.bounds.width > 0 && parsed.bounds.height > 0) {
         screenSize = { width: parsed.bounds.width, height: parsed.bounds.height };
@@ -260,8 +265,8 @@ function buildWindowsDriverService(
             }>({ op: "batch", ops: mapped });
             return {
               ok: res.ok,
-              failedIndex: res.failedIndex,
-              error: res.error,
+              ...ifDefined(res.failedIndex, (defined) => ({ failedIndex: defined })),
+              ...ifDefined(res.error, (defined) => ({ error: defined })),
               steps: Array.isArray(res.steps) ? res.steps : [],
             };
           })

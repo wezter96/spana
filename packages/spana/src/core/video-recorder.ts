@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { StepResult } from "../report/types.js";
-import { ifTruthy } from "./compact.js";
+import { ifDefined, ifTruthy } from "./compact.js";
 import { isRecord } from "./type-guards.js";
 import { ignoreBestEffortFailure } from "./rejections.js";
 
@@ -46,7 +46,7 @@ export interface StopRecordingOptions {
   outputDir: string;
   fileStem: string;
   steps?: PlaybackStepMarker[];
-  viewport?: { width: number; height: number };
+  viewport?: { width: number; height: number } | undefined;
 }
 
 export interface StopRecordingResult {
@@ -239,7 +239,7 @@ async function persistScreencastTrace(
     platform: options.platform,
     startedAtIso,
     durationMs: Math.max(1, Date.now() - startedAt),
-    viewport: stopOpts.viewport,
+    ...ifDefined(stopOpts.viewport, (value) => ({ viewport: value })),
     frames,
     steps: stopOpts.steps ?? [],
     ...ifTruthy(videoPath, (v) => ({ videoPath: v })),
@@ -247,7 +247,11 @@ async function persistScreencastTrace(
 
   const playbackJsonPath = join(stopOpts.outputDir, `${stopOpts.fileStem}-playback.json`);
   writeFileSync(playbackJsonPath, JSON.stringify(trace), "utf8");
-  return { playbackJsonPath, videoPath, frameCount: frames.length };
+  return {
+    playbackJsonPath,
+    ...ifDefined(videoPath, (defined) => ({ videoPath: defined })),
+    frameCount: frames.length,
+  };
 }
 
 /**
@@ -416,7 +420,10 @@ export function startAndroidVideoRecorder(
         : undefined;
       cleanupAndroidRecording(execSyncFn, serial, remotePath);
 
-      return { videoPath: savedPath, frameCount: savedPath ? 1 : 0 };
+      return {
+        ...ifDefined(savedPath, (defined) => ({ videoPath: defined })),
+        frameCount: savedPath ? 1 : 0,
+      };
     },
   };
 }
@@ -461,7 +468,9 @@ export function startIosSimulatorVideoRecorder(
 
       const exists = existsSync(options.outputPath);
       return {
-        videoPath: exists ? options.outputPath : undefined,
+        ...ifDefined(exists ? options.outputPath : undefined, (defined) => ({
+          videoPath: defined,
+        })),
         frameCount: exists ? 1 : 0,
       };
     },
@@ -496,7 +505,7 @@ export function buildPlaybackTraceFromSteps(input: {
       startedAtMs: cursorMs,
       durationMs: step.durationMs,
       status: step.status,
-      error: step.error,
+      ...ifDefined(step.error, (value) => ({ error: value })),
       ...ifTruthy(tapPoint, (v) => ({ tapPoint: v })),
     });
 
@@ -526,7 +535,7 @@ export function buildPlaybackTraceFromSteps(input: {
     platform: input.platform,
     startedAtIso: new Date().toISOString(),
     durationMs: Math.max(1, input.durationMs),
-    viewport: input.viewport,
+    ...ifDefined(input.viewport, (defined) => ({ viewport: defined })),
     frames,
     steps: markers,
     ...ifTruthy(input.videoPath, (v) => ({ videoPath: v })),

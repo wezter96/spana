@@ -10,16 +10,16 @@ interface Bounds {
 }
 
 interface ElementData {
-  elementType?: string;
-  resourceId?: string;
-  text?: string;
-  accessibilityLabel?: string;
-  bounds?: Bounds;
-  enabled?: boolean;
-  visible?: boolean;
-  clickable?: boolean;
-  focused?: boolean;
-  id?: string;
+  elementType?: string | undefined;
+  resourceId?: string | undefined;
+  text?: string | undefined;
+  accessibilityLabel?: string | undefined;
+  bounds?: Bounds | undefined;
+  enabled?: boolean | undefined;
+  visible?: boolean | undefined;
+  clickable?: boolean | undefined;
+  focused?: boolean | undefined;
+  id?: string | undefined;
 }
 
 interface Selector {

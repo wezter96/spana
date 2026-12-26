@@ -1,3 +1,4 @@
+import { ifDefined } from "./compact.js";
 import { Option, Predicate, Result, Schema } from "effect";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -203,7 +204,7 @@ export interface ReplaySessionOptions {
   app: PromiseApp;
   store?: ReplayCacheStore;
   mode?: ReplayCacheMode;
-  executor?: AgentActExecutor;
+  executor?: AgentActExecutor | undefined;
   /** Prepares each cached action before replay (e.g. fills in secrets); throwing counts as a mismatch. */
   resolveAction?: (action: RecordedAction) => RecordedAction;
 }
@@ -240,8 +241,8 @@ export class ReplaySession {
   private readonly app: PromiseApp;
   private readonly store: ReplayCacheStore;
   private readonly mode: ReplayCacheMode;
-  private readonly executor?: AgentActExecutor;
-  private readonly resolveAction?: (action: RecordedAction) => RecordedAction;
+  private readonly executor: AgentActExecutor | undefined;
+  private readonly resolveAction: ((action: RecordedAction) => RecordedAction) | undefined;
 
   private pendingWrites: Array<{
     entry: ReplayCacheEntry;
@@ -334,7 +335,7 @@ export class ReplaySession {
     const result = await this.executor.act({
       goal,
       app: this.app,
-      handoffReason,
+      ...ifDefined(handoffReason, (value) => ({ handoffReason: value })),
     });
 
     const outcome: ReplayStepOutcome = {

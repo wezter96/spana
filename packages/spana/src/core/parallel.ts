@@ -1,4 +1,4 @@
-import { ifTruthy } from "./compact.js";
+import { ifDefined, ifTruthy } from "./compact.js";
 import { DriverError } from "../errors.js";
 import { runEffectPromise } from "../effect/runtime.js";
 import type { FlowDefinition } from "../api/flow.js";
@@ -33,32 +33,31 @@ export interface ParallelRunnerConfig {
   flows: FlowDefinition[];
   retries?: number;
   retryDelay?: number;
-  bail?: number;
+  bail?: number | undefined;
   /**
    * Flashwright-inspired longest-test-first scheduling: pass previous flow durations
    * (`flowName -> ms`) so slow flows start immediately on workers instead of straggling at the tail.
    */
-  durationHintsMs?: Record<string, number>;
+  durationHintsMs?: Record<string, number> | undefined;
   /** Optional dynamic cross-process queue claimer (used by `spana test --workers N --processes M`). */
-  claimNextFlow?: (affinity?: string) => Promise<FlowDefinition | null>;
+  claimNextFlow?: ((affinity?: string) => Promise<FlowDefinition | null>) | undefined;
   /**
    * Optional dynamic cross-process work-unit claimer preserving indivisible serial groups across
    * `--processes M`. `finished` is the unit this worker just completed (its locks are released).
    */
-  claimNextWorkUnit?: (
-    finished?: FlowDefinition[],
-    affinity?: string,
-  ) => Promise<FlowDefinition[] | null>;
+  claimNextWorkUnit?:
+    | ((finished?: FlowDefinition[], affinity?: string) => Promise<FlowDefinition[] | null>)
+    | undefined;
   /** Give back a claimed unit's locks when a worker stops without claiming again. */
-  releaseWorkUnit?: (unit: FlowDefinition[]) => Promise<void>;
+  releaseWorkUnit?: ((unit: FlowDefinition[]) => Promise<void>) | undefined;
   /** Exclusive flows / locks by tag (`config.scheduling`). Flow-level `exclusive` / `locks` always apply. */
-  scheduling?: SchedulingConfig;
+  scheduling?: SchedulingConfig | undefined;
   /** The run's shared locks, when other pools run at the same time (projects). */
-  scheduleLocks?: ScheduleLocks;
+  scheduleLocks?: ScheduleLocks | undefined;
   /** Extra claim on every unit (a project's `workers` cap in a shared pool). */
-  extraClaim?: Pick<UnitClaim, "slots">;
+  extraClaim?: Pick<UnitClaim, "slots"> | undefined;
   /** Project name for `hooks.beforeWorker` / `afterWorker`. */
-  project?: string;
+  project?: string | undefined;
   onFlowStart?: (name: string, workerName: string) => void;
   onFlowComplete?: (result: TestResult, workerName: string) => void;
 }
@@ -469,7 +468,7 @@ function summarizeParallelResult(
     failed: results.filter((r) => r.status === "failed").length,
     skipped: results.filter((r) => r.status === "skipped").length,
     flaky: results.filter((r) => r.flaky === true).length,
-    bailedOut: bailedOut || undefined,
+    ...ifDefined(bailedOut || undefined, (value) => ({ bailedOut: value })),
     workerStats,
   };
 }

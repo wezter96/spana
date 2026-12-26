@@ -1,3 +1,4 @@
+import { ifDefined } from "../core/compact.js";
 import { formatError } from "../errors.js";
 import { Option, Schema } from "effect";
 import { execFileSync } from "node:child_process";
@@ -58,7 +59,7 @@ export function buildLastRunState(options: {
       platform: result.platform,
       passed,
       durationMs: result.durationMs,
-      sourcePath,
+      ...ifDefined(sourcePath, (value) => ({ sourcePath: value })),
     });
     if (!passed) {
       if (!failedFlowNames.includes(result.name)) failedFlowNames.push(result.name);
@@ -86,8 +87,8 @@ function parseLastRunFlowRecord(item: Schema.Json): LastRunFlowRecord | null {
     name,
     platform,
     passed,
-    durationMs: asOptNumber(item["durationMs"]),
-    sourcePath: asOptString(item["sourcePath"]),
+    ...ifDefined(asOptNumber(item["durationMs"]), (defined) => ({ durationMs: defined })),
+    ...ifDefined(asOptString(item["sourcePath"]), (defined) => ({ sourcePath: defined })),
   };
 }
 
@@ -254,7 +255,7 @@ export function selectChangedFlowPaths(options: {
   flowPaths: string[];
   changedFiles: string[];
   stepPaths: string[];
-  configPath?: string;
+  configPath?: string | undefined;
 }): ChangedFlowSelection {
   const { flowPaths, changedFiles, stepPaths, configPath } = options;
   const changedSet = new Set(changedFiles);

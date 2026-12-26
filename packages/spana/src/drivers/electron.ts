@@ -1,4 +1,11 @@
-import { ifTruthy, ifTruthyItems, optionalItems, whenItems, whenObj } from "../core/compact.js";
+import {
+  ifDefined,
+  ifTruthy,
+  ifTruthyItems,
+  optionalItems,
+  whenItems,
+  whenObj,
+} from "../core/compact.js";
 import { Effect } from "effect";
 import type { _electron, Browser, ElectronApplication, Page } from "playwright-core";
 import { DriverError, formatError } from "../errors.js";
@@ -59,21 +66,21 @@ export interface ElectronCdpBrowserLike {
 
 export interface ElectronDriverOptions {
   /** Path to Electron main entry file or app directory (passed to `_electron.launch`) */
-  entry?: string;
+  entry?: string | undefined;
   /** Path to packaged Electron executable */
-  executablePath?: string;
+  executablePath?: string | undefined;
   /** Extra CLI args passed to Electron */
-  args?: string[];
-  cwd?: string;
+  args?: string[] | undefined;
+  cwd?: string | undefined;
   env?: Record<string, string>;
   /** Attach to an already running Electron app over CDP instead of launching */
-  cdpUrl?: string;
+  cdpUrl?: string | undefined;
   /** Remote debugging port (when attaching over CDP or launching with debugging enabled) */
-  cdpPort?: number;
+  cdpPort?: number | undefined;
   /** Optional initial URL to load inside the first Electron window */
-  url?: string;
+  url?: string | undefined;
   /** Optional spana-bridge DOM channel */
-  domChannel?: DomChannel;
+  domChannel?: DomChannel | undefined;
   /** Reuse a detached warm Electron process across CLI runs. */
   warmApp?: boolean;
   /** Optional isolation scope key for warm Electron daemons. */
@@ -166,7 +173,11 @@ export const makeElectronDriver = Effect.fn("Spana.makeElectronDriver")(function
       });
     });
     targetPage.on("pageerror", (err) => {
-      jsErrors.push({ name: err.name, message: err.message, stack: err.stack });
+      jsErrors.push({
+        name: err.name,
+        message: err.message,
+        ...ifDefined(err.stack, (value) => ({ stack: value })),
+      });
     });
   };
 
@@ -474,8 +485,8 @@ export const makeElectronDriver = Effect.fn("Spana.makeElectronDriver")(function
           await context.route(matcher, async (route) => {
             await route.fulfill({
               status: response.status ?? 200,
-              headers: response.headers,
-              contentType: response.contentType,
+              ...ifDefined(response.headers, (defined) => ({ headers: defined })),
+              ...ifDefined(response.contentType, (defined) => ({ contentType: defined })),
               ...(response.json !== undefined
                 ? { json: response.json }
                 : { body: response.body ?? "" }),

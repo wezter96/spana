@@ -8,12 +8,12 @@ export interface Bounds {
 }
 
 export interface Element {
-  elementType?: string;
-  resourceId?: string;
-  text?: string;
-  accessibilityLabel?: string;
-  bounds?: Bounds;
-  children?: readonly Element[];
+  elementType?: string | undefined;
+  resourceId?: string | undefined;
+  text?: string | undefined;
+  accessibilityLabel?: string | undefined;
+  bounds?: Bounds | undefined;
+  children?: readonly Element[] | undefined;
 }
 
 export interface FlatElement {

@@ -9,11 +9,11 @@ type Row = {
   tone: string;
   unit?: string;
   passed?: string;
-  mode?: string;
-  badges?: string[];
+  mode?: string | undefined;
+  badges?: string[] | undefined;
   cold?: boolean;
 };
-type TableRow = { cells: string[]; mode?: string };
+type TableRow = { cells: string[]; mode?: string | undefined };
 type Segment = { key: string; label: string; value: number };
 type Block = { tabs: string; combo?: string; title?: string; caption?: string; half?: boolean } & (
   | { kind: "bars"; rows: Row[] }

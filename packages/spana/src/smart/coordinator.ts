@@ -211,9 +211,9 @@ function maybeWarnObscuraAxeForEngine(webEngine: string | undefined): void {
 }
 
 interface TextTreeNode {
-  readonly visible?: boolean;
-  readonly text?: string;
-  readonly children?: readonly TextTreeNode[];
+  readonly visible?: boolean | undefined;
+  readonly text?: string | undefined;
+  readonly children?: readonly TextTreeNode[] | undefined;
 }
 
 function gestureDirectionForSearch(direction: Direction): Direction {
@@ -270,22 +270,22 @@ function computeSwipeCoords(
 export interface CoordinatorConfig {
   parse: HierarchyParser;
   defaults?: WaitOptions;
-  screenWidth?: number;
-  screenHeight?: number;
+  screenWidth?: number | undefined;
+  screenHeight?: number | undefined;
   /** Pause after each action (tap, scroll) to let the UI settle. */
-  waitForIdleTimeout?: number;
+  waitForIdleTimeout?: number | undefined;
   /** Delay between each character when typing. */
-  typingDelay?: number;
+  typingDelay?: number | undefined;
   /** Hierarchy cache TTL in ms. Default: 100. Set to 0 to disable caching. */
-  hierarchyCacheTtl?: number;
+  hierarchyCacheTtl?: number | undefined;
   /** Default output directory for screenshot diffs. */
   outputDir?: string;
   /** Default tap mode ("native" real touch, or "dom" fast synthetic click). */
-  tapMode?: TapMode;
+  tapMode?: TapMode | undefined;
   /** Platform hint for DOM-to-screen coordinate conversion. */
   platform?: Platform;
   /** Effective web engine when known (e.g. `"obscura"`), used for non-rendering fidelity warnings. */
-  webEngine?: "playwright" | "cdp" | "lightpanda" | "obscura" | "bidi";
+  webEngine?: "playwright" | "cdp" | "lightpanda" | "obscura" | "bidi" | undefined;
 }
 
 export function createCoordinator<T extends string = string, R extends string = string>(
@@ -295,7 +295,7 @@ export function createCoordinator<T extends string = string, R extends string = 
   const { parse, defaults } = config;
 
   const cacheConfig: HierarchyCacheConfig = {
-    hierarchyCacheTtl: config.hierarchyCacheTtl,
+    ...ifDefined(config.hierarchyCacheTtl, (value) => ({ hierarchyCacheTtl: value })),
   };
   const cache: HierarchyCache = createHierarchyCache(cacheConfig);
 
@@ -456,7 +456,7 @@ export function createCoordinator<T extends string = string, R extends string = 
       if (isRelativeSelectorLike(selector)) {
         const found = yield* resolveElementAcrossChannels(driver, selector, parse, cache, {
           forAction: false,
-          platform: config.platform,
+          ...ifDefined(config.platform, (defined) => ({ platform: defined })),
         });
         return found ? [found.element.bounds] : [];
       }
@@ -1039,18 +1039,18 @@ export function createCoordinator<T extends string = string, R extends string = 
         flowName: string,
         platform: string,
         options: {
-          threshold?: number;
-          maxDiffPixelRatio?: number;
-          comparisonWorkers?: number;
+          threshold?: number | undefined;
+          maxDiffPixelRatio?: number | undefined;
+          comparisonWorkers?: number | undefined;
           mask?: Array<{ x: number; y: number; width: number; height: number }>;
-          maskSelectors?: ExtendedSelector[];
-          maskColor?: string;
-          fullPage?: boolean;
-          updateBaselines?: boolean;
+          maskSelectors?: ExtendedSelector[] | undefined;
+          maskColor?: string | undefined;
+          fullPage?: boolean | undefined;
+          updateBaselines?: boolean | undefined;
           /** What to do when the baseline file does not exist. Default: `"fail"`. */
-          missingBaseline?: "write" | "fail";
+          missingBaseline?: "write" | "fail" | undefined;
           outputDir?: string;
-          baselinesDir?: string;
+          baselinesDir?: string | undefined;
         },
       ): Effect.Effect<void, ElementNotFoundError | WaitTimeoutError | DriverError> =>
         assertScreenshotEffect({

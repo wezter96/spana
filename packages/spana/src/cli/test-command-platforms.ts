@@ -1,3 +1,4 @@
+import { whenObj, ifDefined } from "../core/compact.js";
 import type { EngineConfig } from "../core/engine.js";
 import type { PlatformConfig } from "../core/orchestrator.js";
 import type { DeviceWorkerConfig } from "../core/parallel.js";
@@ -249,7 +250,9 @@ async function buildWebParallelConfig(
     platform: "web",
     driver: primaryResult.runtime.driver,
     engineConfig: withEngineOverrides(primaryResult.engineConfig, opts),
-    additionalWorkers: additionalWorkers.length > 0 ? additionalWorkers : undefined,
+    ...ifDefined(additionalWorkers.length > 0 ? additionalWorkers : undefined, (defined) => ({
+      additionalWorkers: defined,
+    })),
   };
 }
 
@@ -352,7 +355,9 @@ async function buildMobileParallelConfig(
     platform,
     driver: primaryRuntime.driver,
     engineConfig: withEngineOverrides(primary.result.engineConfig, opts),
-    additionalWorkers: additionalWorkers.length > 0 ? additionalWorkers : undefined,
+    ...ifDefined(additionalWorkers.length > 0 ? additionalWorkers : undefined, (defined) => ({
+      additionalWorkers: defined,
+    })),
   };
 }
 
@@ -437,7 +442,7 @@ async function buildSingleParallelPlatformConfig(
         platform: "linux",
         driver: primary.runtime.driver,
         engineConfig: withEngineOverrides(primary.engineConfig, ctx.opts),
-        additionalWorkers: additionalWorkers.length > 0 ? additionalWorkers : undefined,
+        ...whenObj(additionalWorkers.length > 0, { additionalWorkers }),
       };
     },
     wasm: async () => {
@@ -463,7 +468,7 @@ async function buildSingleParallelPlatformConfig(
         platform: "wasm",
         driver: primary.runtime.driver,
         engineConfig: withEngineOverrides(primary.engineConfig, ctx.opts),
-        additionalWorkers: additionalWorkers.length > 0 ? additionalWorkers : undefined,
+        ...whenObj(additionalWorkers.length > 0, { additionalWorkers }),
       };
     },
     android: buildMobile,
@@ -495,7 +500,7 @@ export async function buildParallelPlatformConfigs(
     runtimes,
     maxWorkers,
     resolveFromConfig,
-    prelaunchedWeb,
+    ...ifDefined(prelaunchedWeb, (value) => ({ prelaunchedWeb: value })),
   };
   const platformConfigs: PlatformConfig[] = [];
 
@@ -597,7 +602,7 @@ export async function buildSerialPlatformConfigs(
     cloudHelper,
     targetDevice,
     resolveFromConfig,
-    prelaunchedWeb,
+    ...ifDefined(prelaunchedWeb, (value) => ({ prelaunchedWeb: value })),
   };
   const platformConfigs: PlatformConfig[] = [];
   for (const platform of platforms) {

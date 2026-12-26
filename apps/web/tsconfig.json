@@ -1,6 +1,7 @@
 {
   "compilerOptions": {
     "strict": true,
+    "exactOptionalPropertyTypes": true,
     "esModuleInterop": true,
     "jsx": "react-jsx",
     "target": "ESNext",

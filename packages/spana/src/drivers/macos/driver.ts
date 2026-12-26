@@ -1,3 +1,4 @@
+import { ifDefined } from "../../core/compact.js";
 import { execFile } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -263,9 +264,12 @@ function buildMacOSDriverService(
         return raw;
       }
       const script = buildMacOSAXDumpScript({
-        appName: options.appName,
-        bundleId: options.bundleId ?? (currentTarget.includes(".") ? currentTarget : undefined),
-        maxDepth: options.maxDepth,
+        ...ifDefined(options.appName, (value) => ({ appName: value })),
+        ...ifDefined(
+          options.bundleId ?? (currentTarget.includes(".") ? currentTarget : undefined),
+          (value) => ({ bundleId: value }),
+        ),
+        ...ifDefined(options.maxDepth, (value) => ({ maxDepth: value })),
       });
       const raw = await runJxa(script);
       const parsed = parseMacOSAXTree(raw);
@@ -316,8 +320,8 @@ function buildMacOSDriverService(
             }>({ op: "batch", ops: mapped });
             return {
               ok: res.ok,
-              failedIndex: res.failedIndex,
-              error: res.error,
+              ...ifDefined(res.failedIndex, (defined) => ({ failedIndex: defined })),
+              ...ifDefined(res.error, (defined) => ({ error: defined })),
               steps: Array.isArray(res.steps) ? res.steps : [],
             };
           })

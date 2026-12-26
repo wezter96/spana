@@ -1,3 +1,4 @@
+import { ifDefined } from "../core/compact.js";
 import { execFile } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -209,10 +210,12 @@ export function createAndroidProfiler(options: AndroidProfilerOptions): Profiler
         platform: "android",
         startedAtMs,
         durationMs: Date.now() - startedAtMs,
-        frames,
-        memory: parseAndroidMemInfo(meminfo),
-        rawTracePath,
-        warnings: warnings.length > 0 ? [...warnings] : undefined,
+        ...ifDefined(frames, (defined) => ({ frames: defined })),
+        ...ifDefined(parseAndroidMemInfo(meminfo), (defined) => ({ memory: defined })),
+        ...ifDefined(rawTracePath, (defined) => ({ rawTracePath: defined })),
+        ...ifDefined(warnings.length > 0 ? [...warnings] : undefined, (defined) => ({
+          warnings: defined,
+        })),
       };
     },
   };

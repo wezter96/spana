@@ -1,4 +1,4 @@
-import { ifDefined, whenObj } from "./compact.js";
+import { ifTruthy, ifDefined, whenObj } from "./compact.js";
 import { DriverError } from "../errors.js";
 import { runEffectPromise } from "../effect/runtime.js";
 import { Cause, Effect, Exit, Option, Predicate } from "effect";
@@ -137,9 +137,13 @@ function createStepResult(
     selector,
     status,
     durationMs,
-    error,
-    attachments: attachments && attachments.length > 0 ? attachments : undefined,
-    ...whenObj(timings && Object.keys(timings).length > 0, { timings }),
+    ...ifDefined(error, (value) => ({ error: value })),
+    ...ifDefined(attachments && attachments.length > 0 ? attachments : undefined, (value) => ({
+      attachments: value,
+    })),
+    ...ifTruthy(timings, (entries) =>
+      whenObj(Object.keys(entries).length > 0, { timings: entries }),
+    ),
   };
 }
 

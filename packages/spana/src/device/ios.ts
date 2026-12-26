@@ -421,9 +421,9 @@ interface UsbDeviceNode {
 }
 
 const UsbDeviceNodeSchema: Schema.Codec<UsbDeviceNode> = Schema.Struct({
-  serial_num: Schema.optional(Schema.String),
-  ["_name"]: Schema.optional(Schema.String),
-  ["_items"]: Schema.optional(Schema.Array(Schema.suspend(() => UsbDeviceNodeSchema))),
+  serial_num: Schema.optionalKey(Schema.String),
+  ["_name"]: Schema.optionalKey(Schema.String),
+  ["_items"]: Schema.optionalKey(Schema.Array(Schema.suspend(() => UsbDeviceNodeSchema))),
 });
 
 const SystemProfilerUsbJsonSchema = Schema.fromJsonString(

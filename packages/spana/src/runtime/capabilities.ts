@@ -47,10 +47,10 @@ async function loadFileCapabilities(
 }
 
 export interface ResolveCapabilitiesOptions {
-  capsPath?: string;
-  capsJson?: string;
+  capsPath?: string | undefined;
+  capsJson?: string | undefined;
   platform?: Platform;
-  launchOptions?: LaunchOptions;
+  launchOptions?: LaunchOptions | undefined;
 }
 
 /**

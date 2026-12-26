@@ -1,5 +1,5 @@
 import { Option, Predicate, Schema } from "effect";
-import { ifTruthy } from "./compact.js";
+import { whenObj, ifDefined, ifTruthy } from "./compact.js";
 import { execFileSync } from "node:child_process";
 import { readFileSync, existsSync, statSync } from "node:fs";
 import { basename, dirname, relative, resolve } from "node:path";
@@ -214,7 +214,7 @@ export function collectGitChanges(
 
   return {
     baseRef,
-    mergeBase,
+    ...ifDefined(mergeBase, (value) => ({ mergeBase: value })),
     files,
     entries,
     diff,
@@ -245,8 +245,8 @@ export function buildFilterCandidates(
       name: entry.flow.name,
       file: rel,
       tags: entry.flow.config.tags ?? [],
-      platforms: entry.flow.config.platforms,
-      source: sourceCache.get(entry.sourcePath),
+      ...ifDefined(entry.flow.config.platforms, (defined) => ({ platforms: defined })),
+      ...ifDefined(sourceCache.get(entry.sourcePath), (defined) => ({ source: defined })),
     };
   });
 }
@@ -393,7 +393,7 @@ async function runBatchDecisionJudge(
     }
     return {
       exclude,
-      usage: calls > 0 ? { calls, tokens, costUsd } : undefined,
+      ...whenObj(calls > 0, { usage: { calls, tokens, costUsd } }),
     };
   } catch {
     // Fail open on batch judge error
@@ -439,7 +439,7 @@ async function runPerFlowDecisionJudge(
 
   return {
     exclude,
-    usage: calls > 0 ? { calls, tokens, costUsd } : undefined,
+    ...whenObj(calls > 0, { usage: { calls, tokens, costUsd } }),
   };
 }
 
@@ -799,7 +799,7 @@ export function createLogprobDecisionJudge(
   const config: LogprobRequestConfig = {
     baseUrl: (options.baseUrl ?? defaultBaseUrl).replace(/\/$/, ""),
     model: options.model,
-    apiKey: options.apiKey,
+    ...ifDefined(options.apiKey, (value) => ({ apiKey: value })),
     timeoutMs: options.timeoutMs ?? 15_000,
     fetchFn: options.fetchFn ?? fetch,
   };
@@ -1165,8 +1165,8 @@ async function applySingleFilter<T>(
       total: totalBefore,
       kept: nextRemaining.length,
       excluded: excludedCount,
-      note: output.note,
-      usage: output.usage,
+      ...ifDefined(output.note, (value) => ({ note: value })),
+      ...ifDefined(output.usage, (value) => ({ usage: value })),
     });
     return nextRemaining;
   } catch (err) {

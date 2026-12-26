@@ -1,3 +1,4 @@
+import { ifDefined } from "../core/compact.js";
 import type { BrowserRouteHandler } from "../drivers/raw-driver.js";
 import { isRecord } from "../core/type-guards.js";
 
@@ -473,7 +474,7 @@ export function createAiChatEmulator(options: AiChatEmulatorOptions): AiChatEmul
           method: req.method,
           url: req.url,
           headers: req.headers,
-          bodyText: req.postData() ?? undefined,
+          ...ifDefined(req.postData() ?? undefined, (value) => ({ bodyText: value })),
         });
         const body = await res.text();
         const headers: Record<string, string> = {};

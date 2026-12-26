@@ -1,5 +1,5 @@
 import { Option, Predicate, Schema } from "effect";
-import { ifTruthy } from "../core/compact.js";
+import { ifDefined, ifTruthy } from "../core/compact.js";
 import { isRecord } from "../core/type-guards.js";
 import { uncheckedCast } from "../core/unchecked-generic.js";
 import type { Selector } from "../schemas/selector.js";
@@ -718,8 +718,8 @@ export class BidiDomChannel implements DomChannel {
     );
     return {
       id: this.client.contextId ?? "bidi-context",
-      url: info?.url,
-      title: info?.title,
+      ...ifDefined(info?.url, (defined) => ({ url: defined })),
+      ...ifDefined(info?.title, (defined) => ({ title: defined })),
       type: "page",
     };
   }

@@ -1,3 +1,4 @@
+import { ifDefined } from "../core/compact.js";
 import { createCloudProviderHelper, detectProvider } from "../cloud/provider.js";
 import { type DiscoveredDevice, discoverDevices, findDeviceById } from "../device/discover.js";
 import { formatError } from "../errors.js";
@@ -78,8 +79,8 @@ async function resolveAppiumServerUrl(
     );
   }
   const started = await startLocalAppium({
-    binary: appiumConfig.autoStartBinary,
-    extraArgs: appiumConfig.autoStartArgs,
+    ...ifDefined(appiumConfig.autoStartBinary, (defined) => ({ binary: defined })),
+    ...ifDefined(appiumConfig.autoStartArgs, (defined) => ({ extraArgs: defined })),
     log: (line) => console.log(line),
   });
   addCleanup(() => started.stop());
