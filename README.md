@@ -1,38 +1,108 @@
 <p align="center">
-  <img src="./docs/assets/spana-scout.jpg" alt="spana — Web-first cross-platform E2E testing across Web, iOS, Android, Electron, and Electrobun" width="420" />
-</p>
-
-<h1 align="center">spana</h1>
-
-<p align="center">
-  <strong>One test. Every screen.</strong><br />Effect-native TypeScript E2E testing for Web, iOS &amp; Android (Capacitor / React Native), Electron, and Electrobun — one <code>{ testID }</code> selector and an MCP server your coding agent can drive.
+  <a href="https://raw.githubusercontent.com/wezter96/spana/main/docs/assets/spana-launch.mp4">
+    <img src="./docs/assets/spana-launch.jpg" width="100%" alt="Spana. Every flow. Verified in seconds. Watch the 20-second launch film." />
+  </a>
 </p>
 
 <p align="center">
-  <a href="https://www.npmjs.com/package/spana-test"><img src="https://img.shields.io/npm/v/spana-test?color=06b6d4&label=spana-test" alt="npm" /></a>
-  <a href="./LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-10b981" alt="License" /></a>
-  <a href="#platforms"><img src="https://img.shields.io/badge/targets-Web%20%C2%B7%20iOS%20%C2%B7%20Android%20%C2%B7%20Electron%20%C2%B7%20Electrobun-38bdf8" alt="Targets" /></a>
-  <a href="https://effect.website/"><img src="https://img.shields.io/badge/built%20with-Effect-7c3aed" alt="Built with Effect" /></a>
+  <strong>One test. Every screen.</strong><br />
+  Write end-to-end tests in TypeScript for the web, iOS, Android, Electron and Electrobun.<br />
+  Use the same <code>testID</code> across platforms, or let a coding agent record a flow you can run in CI.
 </p>
 
 <p align="center">
-  <a href="https://spana.antonwester.se/">Documentation</a> ·
+  <a href="https://raw.githubusercontent.com/wezter96/spana/main/docs/assets/spana-launch.mp4"><strong>▶ Watch the film (20s · MP4)</strong></a> ·
+  <a href="#quick-start">Quick start</a> ·
+  <a href="https://spana.antonwester.se/">Docs</a> ·
+  <a href="#agent-integration--mcp-server">MCP</a> ·
   <a href="#benchmarks">Benchmarks</a> ·
-  <a href="#architecture">Architecture</a> ·
-  <a href="#agent-integration--mcp-server">MCP Server</a> ·
-  <a href="https://htmlpreview.github.io/?https://github.com/wezter96/spana/blob/main/docs/e2e-report.html">Live HTML Report</a>
+  <a href="https://htmlpreview.github.io/?https://github.com/wezter96/spana/blob/main/docs/e2e-report.html">Sample report</a>
 </p>
+
+<p align="center">
+  <a href="https://www.npmjs.com/package/spana-test"><img src="https://img.shields.io/npm/v/spana-test?color=f34120&amp;label=spana-test" alt="spana-test on npm" /></a>
+  <a href="./LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-292524" alt="Apache 2.0 license" /></a>
+  <a href="https://effect.website/"><img src="https://img.shields.io/badge/built%20with-Effect-292524" alt="Built with Effect" /></a>
+</p>
+
+The film shows **800 web flows** running in **0.36 s** with a reused page, then **4.49 s** with a fresh context per flow and **14,640 screenshots**. [How we measured it](#inside-the-film).
+
+## Quick Start
+
+Install Spana and its headless Chromium browser.
+
+```bash
+npm install --save-dev spana-test
+npx spana install
+```
+
+Using Bun? Run `bun add -d spana-test` and `bunx spana install`.
+
+Start your web app on port 3000 and create `spana.config.ts`.
+
+```ts
+import { defineConfig } from "spana-test";
+
+export default defineConfig({
+  apps: {
+    web: { url: "http://localhost:3000" },
+  },
+  platforms: ["web"],
+  reporters: ["console", "html"],
+  artifacts: {
+    outputDir: ".spana/artifacts",
+    captureOnFailure: true,
+  },
+});
+```
+
+Create `flows/login.flow.ts` using the test IDs from your login screen and a test account.
+
+```ts
+import { flow } from "spana-test";
+
+export default flow("user can log in", async ({ app, expect }) => {
+  await app.tap({ testID: "email-input" });
+  await app.inputText("user@example.com");
+  await app.dismissKeyboard();
+  await app.tap({ testID: "password-input" });
+  await app.inputText("secret");
+  await app.dismissKeyboard();
+  await app.tap({ testID: "login-button" });
+  await expect({ testID: "home-screen" }).toBeVisible();
+});
+```
+
+Validate the flow and run it in Chromium.
+
+```bash
+npx spana validate-config
+npx spana validate ./flows
+npx spana test
+```
+
+<details>
+<summary>Optional dependencies and Chromium sandbox settings</summary>
+
+> **Zero-dependency standalone install:** `spana-test` ships with **0 required runtime dependencies** (and 0 transitive packages) — safe for strict lockfile / SBOM audits in security-critical organizations. Direct CDP Chromium launches with `chromiumSandbox: false` by default (matching Playwright) so Ubuntu 23.10+ and GitHub Actions runners work out of the box. Install optional add-ons only when you need them:
+>
+> - `playwright-core` — Firefox / WebKit, `engine: "playwright"`, remote `wsEndpoint`, or a branded `channel` (chrome, msedge). Chromium and Electron run without it on Direct CDP; get a browser with `npx spana install`
+> - `axe-core` — WCAG accessibility audits (`toPassAccessibilityAudit()` / `auditAccessibility()`)
+> - `@cucumber/gherkin`, `@cucumber/messages`, `@cucumber/cucumber-expressions` — Gherkin `.feature` files
+> - `effect` — optional TypeScript types only if authoring custom Effect-based `RawDriverService` drivers
+
+</details>
 
 ---
 
 ## Features
 
 - **Effect-native core:** every driver operation returns an `Effect`, resources are acquired and released in `Scope`s, event sources are `Stream`s, and the Studio backend runs on `ManagedRuntime` + `Layer`; strict type-aware Effect lint keeps it idiomatic
-- **5 targets from one suite:** Web (Playwright, warm Chromium daemon, or CDP-direct Lightpanda), Android (Capacitor/WebView & React Native), iOS (WKWebView & React Native), Electron, and Electrobun
+- **One suite across platforms:** Web (Direct CDP, Playwright or Lightpanda), Android (Capacitor/WebView & React Native), iOS (WKWebView & React Native), Electron, and Electrobun
 - **Dual-channel web-first engine (zero Appium required):** ~1 ms DOM queries via built-in `PlaywrightDomChannel`, `spana-bridge`, Android CDP, iOS WebKit Inspector, or Apple `webinspectord` (with Shadow DOM & same-origin `<iframe>` piercing), paired with direct UiAutomator2 / WebDriverAgent for real native touches and OS sheets (`systemUI()`)
 - **Engineered for raw speed:** `MutationObserver` reactive DOM waits + optional `failFastWhenIdle`, speculative CLI browser pre-launch, persistent warm Chromium / WDA / UiAutomator2 daemons (`spana daemon`), single-browser multi-context worker pools, `instantAnimations` / `blockResources`, auto-persisted longest-first `--parallel` scheduling, and byte-identical screenshot short-circuiting
 - **Pluggable CI Filters API (`--changed-since <ref>`):** `decisionFilter` (including native 1-token KV-cache logprob judge `createLogprobDecisionJudge` and local Ollama batch judge `createOllamaDecisionJudge`) + `pathRuleFilter` with fail-open safety defaults so PRs only run affected flows
-- **Model-free MCP server (`spana mcp`):** lets Claude Code, Codex, Cursor, and Antigravity drive live sessions across all 5 targets at sub-5 ms tool latency, inspect unified diagnostics, and export verified `.flow.ts` code
+- **Model-free MCP server (`spana mcp`):** lets Claude Code, Codex, Cursor, and Antigravity drive live sessions across web, mobile and desktop, inspect unified diagnostics, and export verified `.flow.ts` code
 - **Composable lazy fixtures, named setups & Verified Replay Cache:** `createFlowWithFixtures`, `defineSetup`, and `.spana/cache/` (`--strict-cache`) for 0-LLM deterministic CI replay
 - **Pure TypeScript flows + optional Gherkin / BDD `.feature` parity** with smart waits, relative selectors, auto-scroll for offscreen DOM targets, and `layout-tolerant` visual diffing
 - **Flow control and assertions:** per-flow `skip`, `only`, `fixme`, and retries; soft assertions and retryable checks with `expect.poll` and `toPass`
@@ -44,6 +114,20 @@
 ---
 
 ## Benchmarks
+
+### Inside the film
+
+The 800 Context Manager flows ran on a Ryzen 9 9950X3D with 16 workers at 1280 × 720, including browser startup and shutdown. Spana used the experimental native runner with Blood Browser 0.1.1. Playwright 1.66.1 used Chromium 161. These times describe the two web stacks in this recording.
+
+| Web workload                       |    Spana | Playwright |
+| ---------------------------------- | -------: | ---------: |
+| Fresh context, screenshot per step | 4,485 ms |  44,349 ms |
+| Fresh context, no screenshots      |   665 ms |  14,084 ms |
+| Reused page, no screenshots        |   363 ms |  10,167 ms |
+
+Both stacks captured all 14,640 steps. Playwright stored 14,640 JPEGs. Spana stored 6,040 JPEGs and reused them for 8,600 matching captures.
+
+The film’s **38×** row compares different modes. It pairs an earlier three-run median for Spana’s in-page batch (265 ms, synthetic input) with Playwright’s step-by-step reused-page run (10,167 ms). We did not record an equivalent Playwright batch. The [cross-platform suite](./benchmarks/cross-platform-suite/) below measures the regular CLI separately.
 
 ### Cross-platform real-CLI suite (Spana vs Playwright Test, `e2e`, WebdriverIO, Cypress, Appium, Argent & Maestro)
 
@@ -152,74 +236,6 @@ Inspired by agent-maintained interface test suites running hundreds of role/perm
 
 ---
 
-## Quick Start
-
-```bash
-npm install spana-test
-# or
-bun add spana-test
-```
-
-> **Zero-dependency standalone install:** `spana-test` ships with **0 required runtime dependencies** (and 0 transitive packages) — safe for strict lockfile / SBOM audits in security-critical organizations. Direct CDP Chromium launches with `chromiumSandbox: false` by default (matching Playwright) so Ubuntu 23.10+ and GitHub Actions runners work out of the box. Install optional add-ons only when you need them:
->
-> - `playwright-core` — Firefox / WebKit, `engine: "playwright"`, remote `wsEndpoint`, or a branded `channel` (chrome, msedge). Chromium and Electron run without it on Direct CDP; get a browser with `npx spana install`
-> - `axe-core` — WCAG accessibility audits (`toPassAccessibilityAudit()` / `auditAccessibility()`)
-> - `@cucumber/gherkin`, `@cucumber/messages`, `@cucumber/cucumber-expressions` — Gherkin `.feature` files
-> - `effect` — optional TypeScript types only if authoring custom Effect-based `RawDriverService` drivers
-
-Create `spana.config.ts`:
-
-```ts
-import { defineConfig } from "spana-test";
-
-export default defineConfig({
-  apps: {
-    web: { url: "http://localhost:3000" },
-    android: {
-      packageName: "com.example.app",
-      appPath: "./builds/app.apk",
-    },
-    ios: {
-      bundleId: "com.example.app",
-      appPath: "./builds/MyApp.app",
-    },
-  },
-  platforms: ["web", "android"],
-  reporters: ["console", "html"],
-  artifacts: {
-    outputDir: ".spana/artifacts",
-    captureOnFailure: true,
-  },
-});
-```
-
-Create `flows/login.flow.ts`:
-
-```ts
-import { flow } from "spana-test";
-
-export default flow("user can log in", async ({ app, expect }) => {
-  await app.tap({ testID: "email-input" });
-  await app.inputText("user@example.com");
-  await app.dismissKeyboard();
-  await app.tap({ testID: "password-input" });
-  await app.inputText("secret");
-  await app.dismissKeyboard();
-  await app.tap({ testID: "login-button" });
-  await expect({ testID: "home-screen" }).toBeVisible();
-});
-```
-
-Run:
-
-```bash
-spana validate-config
-spana validate ./flows
-spana test
-```
-
----
-
 ## Capability Matrix
 
 | Capability                                                | Web | Local Android / iOS (Direct)         | Electron / Electrobun      | Appium cloud                               |
@@ -301,7 +317,7 @@ Feature: Login
 | Command                        | Description                                         |
 | ------------------------------ | --------------------------------------------------- |
 | `spana test [path]`            | Run test flows (default: `./flows`)                 |
-| `spana mcp`                    | Start the model-free stdio MCP server for agents    |
+| `spana mcp [--compact]`        | Start the model-free stdio MCP server for agents    |
 | `spana daemon [status\|stop]`  | Manage persistent warm Chromium / WDA / UA2 daemons |
 | `spana hierarchy`              | Dump full element hierarchy as JSON                 |
 | `spana selectors`              | List actionable elements with suggested selectors   |
@@ -596,7 +612,7 @@ Spana ships a few built-in workflows that are easy to miss from the minimal quic
 
 ## Agent Integration & MCP Server
 
-`spana` is built for coding agents and CI automation out of the box:
+Run `spana mcp --compact` to expose one tool, `spana_step`. Pass a platform on the first call, then send actions and the last screen revision. Spana returns changed rows when that saves space. Use `observe: "full"` to refresh the screen or `stop: true` to export the verified flow.
 
 - **`spana mcp`** starts a model-free stdio MCP server (`spana_session_start`, `spana_observe`, `spana_tap`, `spana_input_text`, `spana_assert_visible`, `spana_diagnostics`, `spana_screenshot`, `spana_export_flow`, etc.) that works with Claude Code, Codex, Cursor, and Antigravity across all 5 targets
 - **CI Filters (`--changed-since <ref>`):** plug in `decisionFilter` with `createLogprobDecisionJudge()` (1-token calibrated logprobs with shared git-diff KV-cache prefix for OpenJev / JevK5 / Decider / Typesafe AI Jev) or `createOllamaDecisionJudge()`, plus deterministic `pathRuleFilter`
