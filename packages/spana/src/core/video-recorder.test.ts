@@ -261,6 +261,7 @@ describe("video-recorder", () => {
         durationMs: 420,
         viewport: { width: 1280, height: 720 },
         videoPath: mp4Path,
+        videoOffsetMs: 55,
         steps: [
           {
             command: "tap",
@@ -271,6 +272,7 @@ describe("video-recorder", () => {
           },
           {
             command: "assertVisible",
+            startedAtMs: 170,
             selector: { text: "Welcome" },
             durationMs: 300,
             status: "passed",
@@ -280,6 +282,8 @@ describe("video-recorder", () => {
 
       expect(trace).not.toBeNull();
       expect(trace?.frames).toHaveLength(1);
+      expect(trace?.videoOffsetMs).toBe(55);
+      expect(trace?.steps[1]?.startedAtMs).toBe(170);
       expect(trace?.steps[0]?.tapPoint).toEqual({ x: 400, y: 200 });
 
       const playbackJsonPath = join(tmp, "login_playback-playback.json");
@@ -314,6 +318,7 @@ describe("video-recorder", () => {
       expect(html).toContain('class="pb-scrubber"');
       expect(html).toContain('class="pb-ripple"');
       expect(html).toContain("<video controls");
+      expect(html).toContain('"videoOffsetMs":55');
     } finally {
       rmSync(tmp, { recursive: true, force: true });
     }

@@ -39,6 +39,8 @@ export interface FlowPlaybackTrace {
   frames: PlaybackFrame[];
   steps: PlaybackStepMarker[];
   videoPath?: string;
+  /** Timestamp of the first video frame relative to the flow start. */
+  videoOffsetMs?: number;
 }
 
 export interface StopRecordingOptions {
@@ -71,6 +73,7 @@ export interface CdpScreencastLike {
 }
 
 export interface CdpScreencastRecorderOptions {
+  flowStart?: number;
   flowName: string;
   platform: string;
   /** Max captured JPEG frames per flow (ring-bounded). Default: 180. */
@@ -117,7 +120,7 @@ function writeConcatFramesFile(
     const framePath = join(tempDir, `frame-${String(i).padStart(5, "0")}.${ext}`);
     writeFileSync(framePath, Buffer.from(f.dataBase64, "base64"));
     const nextTs = frames[i + 1]?.timestampMs ?? f.timestampMs + 250;
-    const durSec = Math.max(0.05, Math.min(2, (nextTs - f.timestampMs) / 1000));
+    const durSec = Math.max(0.001, (nextTs - f.timestampMs) / 1000);
     listLines.push(`file '${framePath.replaceAll("'", "'\\''")}'`);
     listLines.push(`duration ${durSec.toFixed(3)}`);
   }
@@ -242,7 +245,7 @@ async function persistScreencastTrace(
     viewport: stopOpts.viewport,
     frames,
     steps: stopOpts.steps ?? [],
-    ...ifTruthy(videoPath, (v) => ({ videoPath: v })),
+    ...ifTruthy(videoPath, (v) => ({ videoPath: v, videoOffsetMs: frames[0]?.timestampMs ?? 0 })),
   };
 
   const playbackJsonPath = join(stopOpts.outputDir, `${stopOpts.fileStem}-playback.json`);
@@ -260,7 +263,7 @@ export async function startCdpScreencastRecorder(
   cdp: CdpScreencastLike,
   options: CdpScreencastRecorderOptions,
 ): Promise<VideoRecorderHandle> {
-  const startedAt = Date.now();
+  const startedAt = options.flowStart ?? Date.now();
   const startedAtIso = new Date(startedAt).toISOString();
   const maxFrames = options.maxFrames ?? 180;
   const frames: PlaybackFrame[] = [];
@@ -480,6 +483,8 @@ export function buildPlaybackTraceFromSteps(input: {
   steps: StepResult[];
   viewport?: { width: number; height: number };
   videoPath?: string;
+  videoOffsetMs?: number;
+  flowStart?: number;
 }): FlowPlaybackTrace | null {
   const frames: PlaybackFrame[] = [];
   const markers: PlaybackStepMarker[] = [];
@@ -488,6 +493,7 @@ export function buildPlaybackTraceFromSteps(input: {
   for (let i = 0; i < input.steps.length; i++) {
     const step = input.steps[i];
     if (!step) continue;
+    cursorMs = step.startedAtMs ?? cursorMs;
     const tapPoint = extractTapPointFromStep(step);
     markers.push({
       index: i,
@@ -524,12 +530,15 @@ export function buildPlaybackTraceFromSteps(input: {
     version: 1,
     flowName: input.flowName,
     platform: input.platform,
-    startedAtIso: new Date().toISOString(),
+    startedAtIso: new Date(input.flowStart ?? Date.now()).toISOString(),
     durationMs: Math.max(1, input.durationMs),
     viewport: input.viewport,
     frames,
     steps: markers,
-    ...ifTruthy(input.videoPath, (v) => ({ videoPath: v })),
+    ...ifTruthy(input.videoPath, (v) => ({
+      videoPath: v,
+      videoOffsetMs: input.videoOffsetMs ?? 0,
+    })),
   };
 }
 

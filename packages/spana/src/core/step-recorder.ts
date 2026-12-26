@@ -125,7 +125,8 @@ function errorMessage(error: unknown): string {
 
 function createStepResult(
   command: string,
-  durationMs: number,
+  startedAt: number,
+  flowStart: number | undefined,
   status: "passed" | "failed",
   selector?: unknown,
   error?: string,
@@ -136,7 +137,8 @@ function createStepResult(
     command,
     selector,
     status,
-    durationMs,
+    durationMs: Date.now() - startedAt,
+    ...ifDefined(flowStart, (start) => ({ startedAtMs: startedAt - start })),
     error,
     attachments: attachments && attachments.length > 0 ? attachments : undefined,
     ...whenObj(timings && Object.keys(timings).length > 0, { timings }),
@@ -148,6 +150,7 @@ export function createStepRecorder(
   artifactConfig: ResolvedArtifactConfig,
   flowName: string,
   platform: string,
+  flowStart?: number,
 ): StepRecorder {
   const steps: StepResult[] = [];
   let lastFailureStack: string | undefined;
@@ -210,7 +213,8 @@ export function createStepRecorder(
         await record(
           createStepResult(
             command,
-            Date.now() - startedAt,
+            startedAt,
+            flowStart,
             "passed",
             opts?.selector,
             undefined,
@@ -227,7 +231,8 @@ export function createStepRecorder(
         await record(
           createStepResult(
             command,
-            Date.now() - startedAt,
+            startedAt,
+            flowStart,
             "failed",
             opts?.selector,
             errorMessage(error),
@@ -266,7 +271,8 @@ export function createStepRecorder(
         steps.push(
           createStepResult(
             command,
-            Date.now() - startedAt,
+            startedAt,
+            flowStart,
             "passed",
             opts?.selector,
             undefined,
@@ -279,7 +285,8 @@ export function createStepRecorder(
         steps.push(
           createStepResult(
             command,
-            Date.now() - startedAt,
+            startedAt,
+            flowStart,
             "failed",
             opts?.selector,
             errorMessage(error),
@@ -329,7 +336,8 @@ export function createStepRecorder(
             lastFailureStack = opts?.callSite?.stack;
             const step = createStepResult(
               command,
-              Date.now() - startedAt,
+              startedAt,
+              flowStart,
               "failed",
               opts?.selector,
               error,
@@ -369,7 +377,8 @@ export function createStepRecorder(
           }
           const step = createStepResult(
             command,
-            Date.now() - startedAt,
+            startedAt,
+            flowStart,
             "passed",
             opts?.selector,
             undefined,
