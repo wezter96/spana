@@ -1,4 +1,4 @@
-import { describe, expect, it } from "bun:test";
+import { describe, expect, it, test } from "bun:test";
 import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -6,6 +6,8 @@ import { Effect } from "effect";
 import { createPromiseApp, type PromiseApp } from "./app.js";
 import { DriverError } from "../errors.js";
 import type { RawDriverService } from "../drivers/raw-driver.js";
+import * as fc from "fast-check";
+import { ProviderUnavailableError } from "../core/replay-cache.js";
 import {
   createFlowAgent,
   formatActionsAsFlowCode,
@@ -64,6 +66,49 @@ function makeStubApp(calls: string[]): PromiseApp {
     url: async () => "http://localhost:3000/login",
   };
 }
+
+test("only verified input is reusable, with fresh bindings even after an outage", async () => {
+  await fc.assert(
+    fc.asyncProperty(fc.uuid(), fc.uuid(), fc.boolean(), async (password, replacement, verify) => {
+      const cacheDir = mkdtempSync(join(tmpdir(), "spana-replay-law-"));
+      try {
+        const calls: string[] = [];
+        const options = { flowName: "sign up", platform: "web", app: makeStubApp(calls), cacheDir };
+        const id = unique("name");
+        const agent = createFlowAgent({
+          ...options,
+          executor: {
+            async act() {
+              return { actions: [{ kind: "inputText", text: id + " " + password }] };
+            },
+          },
+        });
+        await agent.act("register " + id, { secrets: { password } });
+        if (verify) agent.markVerified();
+        agent.finalize(true);
+        const files = readdirSync(cacheDir);
+        expect(files).toHaveLength(Number(verify));
+        if (!verify) return;
+        const path = join(cacheDir, files[0] ?? "");
+        const raw = readFileSync(path, "utf8");
+        expect(raw).not.toContain(id);
+        expect(raw).not.toContain(password);
+        const replay = createFlowAgent(options);
+        const next = unique("name");
+        await replay.act("register " + next, { secrets: { password: replacement } });
+        expect(calls).toEqual(["input:" + next + " " + replacement]);
+        replay.finalize(
+          false,
+          new Error("wrapped", { cause: new ProviderUnavailableError("offline") }),
+        );
+        expect(readFileSync(path, "utf8")).toBe(raw);
+      } finally {
+        rmSync(cacheDir, { recursive: true, force: true });
+      }
+    }),
+    { numRuns: 30 },
+  );
+});
 
 describe("first-class agent fixture, secrets, explore & cache CLI", () => {
   it("masks secret() values in toString/JSON and generates unique() slugs", () => {
@@ -137,6 +182,42 @@ describe("first-class agent fixture, secrets, explore & cache CLI", () => {
     }
   });
 
+  it("reuses a generated goal with new input and keeps secrets out of the goal and verification metadata", async () => {
+    const cacheDir = mkdtempSync(join(tmpdir(), "spana-generated-"));
+    try {
+      const calls: string[] = [];
+      const options = { flowName: "register", platform: "web", app: makeStubApp(calls), cacheDir };
+      const first = unique("user", { domain: "example.com" });
+      const pw = secret("some-private-value");
+      const agent = createFlowAgent({
+        ...options,
+        executor: {
+          async act({ goal }) {
+            expect(goal).toContain(first);
+            return { actions: [{ kind: "inputText", text: first + " " + pw.reveal() }] };
+          },
+        },
+        askFn: async () => ({ passed: true }),
+      });
+      await agent.act("register " + first + " " + pw.reveal(), { secrets: { password: pw } });
+      await agent.assert("registered " + pw.reveal());
+      const next = unique("user", { domain: "example.com" });
+      const replay = createFlowAgent({ ...options, cacheMode: "strict" });
+      await replay.act("register " + next + " updated-value", {
+        secrets: { password: "updated-value" },
+      });
+      expect(calls).toEqual(["input:" + next + " updated-value"]);
+      const files = readdirSync(cacheDir);
+      expect(files).toHaveLength(1);
+      const json = readFileSync(join(cacheDir, files[0] ?? ""), "utf8");
+      expect(json).not.toContain(first);
+      expect(json).not.toContain(pw.reveal());
+      expect(json).toContain("{{secret:unique:");
+    } finally {
+      rmSync(cacheDir, { recursive: true, force: true });
+    }
+  });
+
   it("stores secrets as {{secret:name}} and types the real value on replay", async () => {
     const cacheDir = mkdtempSync(join(tmpdir(), "spana-agent-secret-"));
     try {
@@ -165,6 +246,7 @@ describe("first-class agent fixture, secrets, explore & cache CLI", () => {
         },
       });
       await agent1.act("log in", { secrets: { password: pw } });
+      agent1.markVerified("checked input");
       agent1.finalize(true);
       expect(seenNames).toBeUndefined();
       expect(calls1).toEqual(["input:hunter2-long", "input:{{secret:password}}"]);
@@ -225,11 +307,12 @@ describe("first-class agent fixture, secrets, explore & cache CLI", () => {
           },
         },
       });
-      const opts = { secrets: { password: "hunter2-long" }, exposeSecretNamesToModel: true };
+      const opts = { secrets: { password: "pass" }, exposeSecretNamesToModel: true };
       await agent1.act("log in", opts);
+      agent1.markVerified("checked input");
       agent1.finalize(true);
       expect(seenNames).toEqual(["password"]);
-      expect(calls1).toEqual(["input:hunter2-long"]);
+      expect(calls1).toEqual(["input:pass"]);
 
       const calls2: string[] = [];
       const agent2 = createFlowAgent({

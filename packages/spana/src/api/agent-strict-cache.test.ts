@@ -183,8 +183,63 @@ describe("agent.act through the flow runner with the replay cache", () => {
     const [file] = Object.values(snapshotDir(cacheDir));
     expect(JSON.parse(file ?? "{}")).toMatchObject({
       actions: [{ kind: "tap", selector: { testID: "login" } }],
-      verifiedBy: "flow-passed",
+      verifiedBy: "expect.toBeVisible",
     });
+  });
+
+  test("successful completion alone never saves, including a check before act", async () => {
+    const { driver } = fakeDriver(withLogin);
+    const { agent, model } = mockModel();
+    const result = await executeFlow(
+      flow("unchecked", async (ctx) => {
+        await ctx.expect({ testID: "title" }).toBeVisible();
+        await needAgent(ctx).act("log in");
+      }),
+      driver,
+      engineConfig({ replayCache: { dir: cacheDir }, agent }),
+    );
+    expect(result.status).toBe("passed");
+    expect(model.calls).toBe(1);
+    expect(snapshotDir(cacheDir)).toEqual({});
+  });
+
+  test("successful explicit wait verifies a pending recording", async () => {
+    const { driver } = fakeDriver(withLogin);
+    const result = await executeFlow(
+      flow("wait", async (ctx) => {
+        await needAgent(ctx).act("log in");
+        await ctx.app.waitForURL("https://app.test/home");
+      }),
+      { ...driver, getUrl: () => Effect.succeed("https://app.test/home") },
+      engineConfig({ replayCache: { dir: cacheDir }, agent: mockModel().agent }),
+    );
+    expect(result.status).toBe("passed");
+    expect(Object.values(snapshotDir(cacheDir))[0]).toContain('"verifiedBy": "waitForURL"');
+  });
+
+  test.each([0, 429, 502, 400])("provider failure %i after a replay", async (status) => {
+    await record();
+    const before = snapshotDir(cacheDir);
+    const { driver } = fakeDriver(withLogin);
+    const fetchFn = Object.assign(
+      async () => {
+        if (!status) throw new TypeError("fetch failed");
+        return new Response("down", { status });
+      },
+      { preconnect: fetch.preconnect },
+    );
+    const result = await executeFlow(
+      flow("login", async (ctx) => {
+        await needAgent(ctx).act("log in");
+        await needAgent(ctx).assert("welcome");
+      }),
+      driver,
+      engineConfig({ replayCache: { dir: cacheDir }, agent: { apiKey: "test-key", fetchFn } }),
+    );
+    expect(result.status).toBe("failed");
+    expect(Object.keys(snapshotDir(cacheDir))).toHaveLength(Number(status !== 400));
+    for (const [file, entry] of Object.entries(snapshotDir(cacheDir)))
+      expect(before[file]).toBe(entry);
   });
 
   test("a second run replays with no model configured at all", async () => {

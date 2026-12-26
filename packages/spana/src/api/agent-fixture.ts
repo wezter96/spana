@@ -2,11 +2,12 @@ import { browserRedactor } from "../report/redact.js";
 import { Option, Predicate, Schema } from "effect";
 import { ifDefined, whenObj } from "../core/compact.js";
 import { AsyncLocalStorage } from "node:async_hooks";
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { asOptString, isRecord } from "../core/type-guards.js";
 import { uncheckedCast } from "../core/unchecked-generic.js";
 import type { PromiseApp } from "./app.js";
 import {
+  ProviderUnavailableError,
   ReplayCacheStore,
   ReplaySession,
   type AgentActExecutor,
@@ -58,12 +59,37 @@ export function isSecretValue(value: unknown): value is SecretValue {
   );
 }
 
+// Standalone agents may receive a value generated before their creation.
+const standaloneValues = new Map<string, string>();
+
+function generatedBindings(goal: string): Record<string, string> {
+  const generated = activeReplayCacheStorage.getStore()?.generated;
+  const matches = [...standaloneValues, ...(generated ?? [])]
+    .filter(([value]) => goal.includes(value))
+    .toSorted(([a], [b]) => goal.indexOf(a) - goal.indexOf(b));
+  return Object.fromEntries(
+    matches.map(([value, label], index) => [`unique:${index}:${label}`, value]),
+  );
+}
+
 /** Generate a collision-resistant unique identifier or email for isolated test runs. */
 export function unique(prefix = "spana", opts?: { domain?: string }): string {
   const stamp = Date.now().toString(36);
   const rand = randomBytes(3).toString("hex");
   const slug = `${prefix}-${stamp}-${rand}`;
-  return opts?.domain ? `${slug}@${opts.domain}` : slug;
+  const value = opts?.domain ? `${slug}@${opts.domain}` : slug;
+  const generated = activeReplayCacheStorage.getStore()?.generated ?? standaloneValues;
+  generated.set(
+    value,
+    createHash("sha256")
+      .update(JSON.stringify([prefix, opts?.domain]))
+      .digest("hex"),
+  );
+  if (generated === standaloneValues && generated.size > 1024) {
+    const first = generated.keys().next();
+    if (!first.done) generated.delete(first.value);
+  }
+  return value;
 }
 
 export interface AgentProviderConfig {
@@ -127,7 +153,7 @@ export interface FlowAgent {
   /** Flush pending replay-cache writes once a real assertion succeeds. */
   markVerified(verifierName?: string): number;
   /** Called automatically by Spana's engine at the end of a flow run. */
-  finalize(passed: boolean): void;
+  finalize(passed: boolean, error?: unknown): void;
   /** Return replay cache hit/miss/save/evict counters for reporting. */
   getSummary(): ReplayCacheSummary;
   /** Return the list of step outcomes executed through this agent. */
@@ -136,19 +162,36 @@ export interface FlowAgent {
 
 /** Replay-cache settings of the running flow (`replayCache` config plus `--strict-cache` / `--no-cache` / `--cache-dir`). */
 export interface ActiveReplayCache {
+  signal?: AbortSignal;
   mode?: ReplayCacheMode;
   dir?: string;
   provider?: AgentProviderConfig;
 }
 
-const activeReplayCacheStorage = new AsyncLocalStorage<ActiveReplayCache>();
+interface ReplayContext extends ActiveReplayCache {
+  pending: Set<ReplaySession>;
+  generated: Map<string, string>;
+}
+
+const activeReplayCacheStorage = new AsyncLocalStorage<ReplayContext>();
+
+export async function verifyPendingReplays(check: string): Promise<void> {
+  const context = activeReplayCacheStorage.getStore();
+  if (!context) return;
+  const sessions = [...context.pending];
+  context.pending.clear();
+  for (const session of sessions) await session.verifyScreen(check);
+}
 
 /** Run a flow body so `createFlowAgent()` calls inside it inherit the run's replay-cache settings. */
 export function withActiveReplayCache<A>(
   settings: ActiveReplayCache,
   fn: () => Promise<A>,
 ): Promise<A> {
-  return activeReplayCacheStorage.run(settings, fn);
+  return activeReplayCacheStorage.run(
+    { ...settings, pending: new Set(), generated: new Map() },
+    fn,
+  );
 }
 
 /** A strict run beats any mode the flow passes, so `--strict-cache` never reaches the model. */
@@ -161,6 +204,7 @@ function resolveCacheMode(
 }
 
 export interface CreateFlowAgentOptions {
+  signal?: AbortSignal;
   flowName: string;
   platform: string;
   app: PromiseApp;
@@ -245,20 +289,51 @@ const revealSecret = (val: SecretValue | string): string =>
  * Replace raw secret values with `{{secret:name}}` so recordings never hold them, and list the
  * names Spana masked: only those may be filled in again on replay.
  */
-function maskSecrets(text: string, secrets: Secrets): { text: string; masked: string[] } {
+function maskSecrets(
+  text: string,
+  secrets: Secrets,
+  exposed: readonly string[] = [],
+): { text: string; masked: string[] } {
   // Longest first, so a secret that contains another is masked whole.
   const entries = Object.entries(secrets)
     .map(([name, val]) => [name, revealSecret(val)] as const)
-    .filter(([, raw]) => raw.length >= 3)
+    .filter(([, raw]) => raw.length > 0)
     .toSorted((a, b) => b[1].length - a[1].length);
-  let out = text;
-  const masked: string[] = [];
-  for (const [name, raw] of entries) {
-    if (!out.includes(raw)) continue;
-    out = out.replaceAll(raw, `{{secret:${name}}}`);
-    masked.push(name);
+  // Only scan original text. A short secret can occur inside another placeholder's name.
+  const masked = new Set<string>();
+  let rest = text;
+  let out = "";
+  while (rest.length > 0) {
+    const placeholder = exposed.length
+      ? [...rest.matchAll(SECRET_PLACEHOLDER)].find((match) => exposed.includes(match[1] ?? ""))
+      : undefined;
+    let offset = placeholder?.index ?? rest.length;
+    let replacement = "";
+    let length = 0;
+    for (const [name, raw] of entries) {
+      const index = rest.indexOf(raw);
+      if (index < 0 || index >= offset) continue;
+      offset = index;
+      length = raw.length;
+      replacement = name;
+    }
+    out += rest.slice(0, offset);
+    if (!length) {
+      if (!placeholder) break;
+      out += placeholder[0];
+      rest = rest.slice(offset + placeholder[0].length);
+      continue;
+    }
+    masked.add(replacement);
+    out += "{{secret:" + replacement + "}}";
+    rest = rest.slice(offset + length);
   }
-  return { text: out, masked };
+  return { text: out, masked: [...masked] };
+}
+
+function containsSecret(value: unknown, secrets: Secrets): boolean {
+  if (typeof value === "string") return maskSecrets(value, secrets).masked.length > 0;
+  return isRecord(value) && Object.values(value).some((item) => containsSecret(item, secrets));
 }
 
 const SECRET_PLACEHOLDER = /\{\{secret:([^{}]+)\}\}/g;
@@ -395,6 +470,10 @@ export function createOpenAICompatibleAgentProvider(config: AgentProviderConfig 
     signal?: AbortSignal,
   ): Promise<{ json: Schema.JsonObject; usage?: AgentChatUsage }> => {
     const apiKey = resolveApiKey();
+    const unavailable = (cause: unknown): never => {
+      if (signal?.aborted) throw cause;
+      throw new ProviderUnavailableError("Agent provider connection failed", { cause });
+    };
     const res = await fetchFn(`${baseUrl}/chat/completions`, {
       method: "POST",
       signal,
@@ -410,12 +489,14 @@ export function createOpenAICompatibleAgentProvider(config: AgentProviderConfig 
           { role: "user", content: userPrompt },
         ],
       }),
-    });
+    }).catch(unavailable);
     if (!res.ok) {
+      if (res.status === 429 || res.status >= 500)
+        throw new ProviderUnavailableError(`Agent provider HTTP ${res.status}`);
       const body = await res.text().catch(() => "");
       throw new Error(`Agent provider HTTP ${res.status}: ${body.slice(0, 300)}`);
     }
-    const rawBody = await res.text();
+    const rawBody = await res.text().catch(unavailable);
     const { content, usage } = parseCompletionPayload(rawBody);
     return parseJsonReplyWithUsage(content, usage);
   };
@@ -525,15 +606,13 @@ export function createFlowAgent(options: CreateFlowAgentOptions): FlowAgent {
   const askFn = options.askFn ?? providerAdapter?.ask;
 
   let activeSecrets: Secrets | undefined;
-  let exposeSecretNames = false;
+  let exposedNames: string[] = [];
 
   // With secret names exposed, the model types `{{secret:NAME}}` and this app fills them in.
   const resolvingApp: PromiseApp = {
     ...options.app,
     inputText: (text) =>
-      options.app.inputText(
-        resolveSecretPlaceholders(text, Object.keys(activeSecrets ?? {}), activeSecrets),
-      ),
+      options.app.inputText(resolveSecretPlaceholders(text, exposedNames, activeSecrets)),
   };
 
   // Recordings store `{{secret:name}}`, never a raw value, plus the names replay may fill in.
@@ -541,30 +620,39 @@ export function createFlowAgent(options: CreateFlowAgentOptions): FlowAgent {
     ? {
         async act(input) {
           const secrets = activeSecrets;
-          const expose = exposeSecretNames && secrets !== undefined;
+          const expose = exposedNames.length > 0;
           const result = await rawExecutor.act({
             ...input,
             app: expose ? resolvingApp : options.app,
-            secretNames: expose ? Object.keys(secrets) : undefined,
+            secretNames: expose ? exposedNames : undefined,
           });
           const actions = result.actions.map((a): RecordedAction => {
             if (a.kind !== "inputText" || !secrets) return a;
-            const { text, masked } = maskSecrets(a.text, secrets);
+            const { text, masked } = maskSecrets(a.text, secrets, exposedNames);
             // A placeholder the model wrote counts only when the caller exposed the names.
             const written = expose
               ? [...a.text.matchAll(SECRET_PLACEHOLDER)].flatMap((m) => m[1] ?? [])
               : [];
-            const secretRefs = [...new Set([...masked, ...written])].filter((n) => n in secrets);
+            const secretRefs = [
+              ...new Set([...masked, ...written.filter((name) => exposedNames.includes(name))]),
+            ];
             return secretRefs.length > 0
               ? { kind: "inputText", text, secretRefs }
               : { kind: "inputText", text };
           });
-          return { actions };
+          return {
+            actions,
+            cacheable:
+              result.cacheable !== false &&
+              (!secrets ||
+                actions.every((a) => a.kind === "inputText" || !containsSecret(a, secrets))),
+          };
         },
       }
     : undefined;
 
   const session = new ReplaySession({
+    signal: run?.signal ?? options.signal,
     flowName: options.flowName,
     platform: options.platform,
     app: options.app,
@@ -593,7 +681,7 @@ export function createFlowAgent(options: CreateFlowAgentOptions): FlowAgent {
     if (!passed) {
       throw new Error(`agent.verify("${assertion}") failed: ${reason}`);
     }
-    session.markVerified(`agent.verify:${assertion}`);
+    await session.verifyScreen("agent.assert");
     return { passed: true, reason };
   };
 
@@ -608,13 +696,17 @@ export function createFlowAgent(options: CreateFlowAgentOptions): FlowAgent {
 
   return {
     async act(goal, opts) {
-      activeSecrets = opts?.secrets;
-      exposeSecretNames = opts?.exposeSecretNamesToModel === true;
+      if (activeSecrets) throw new Error("Await the previous agent.act() before starting another");
+      activeSecrets = { ...generatedBindings(goal), ...opts?.secrets };
+      exposedNames = opts?.exposeSecretNamesToModel ? Object.keys(opts.secrets ?? {}) : [];
       try {
-        return await session.act(goal);
+        const bindings = activeSecrets;
+        const outcome = await session.act(goal, (text) => maskSecrets(text, bindings).text);
+        activeReplayCacheStorage.getStore()?.pending.add(session);
+        return outcome;
       } finally {
         activeSecrets = undefined;
-        exposeSecretNames = false;
+        exposedNames = [];
       }
     },
 
@@ -626,12 +718,10 @@ export function createFlowAgent(options: CreateFlowAgentOptions): FlowAgent {
       return session.markVerified(verifierName);
     },
 
-    finalize(passed) {
-      if (passed) {
-        session.markVerified("flow-passed");
-      } else {
-        session.markFailed();
-      }
+    finalize(passed, error) {
+      activeReplayCacheStorage.getStore()?.pending.delete(session);
+      if (passed) session.discardPending();
+      else session.markFailed(error);
     },
 
     getSummary() {
