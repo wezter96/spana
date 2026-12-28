@@ -782,23 +782,25 @@ function usesFrameSliceSelector(frameSel: Selector): boolean {
   );
 }
 
-function frameElementLocator(page: Page, frameSel: Selector): Locator {
-  const base = page.locator(selectorToFrameCss(frameSel));
+function frameProbeSelector(frameSel: Selector): Selector {
   const objectSel = typeof frameSel === "object" && !("point" in frameSel) ? frameSel : null;
-  const preferVisible =
-    usesFrameSliceSelector(frameSel) &&
-    objectSel !== null &&
-    !("includeHidden" in objectSel && objectSel.includeHidden);
-  const candidates = preferVisible ? base.filter({ visible: true }) : base;
-  if (objectSel?.first) return candidates.first();
-  if (objectSel?.last) return candidates.last();
-  if (typeof objectSel?.nth === "number") return candidates.nth(objectSel.nth);
-  return candidates.first();
+  const probe: Record<string, unknown> = { css: selectorToFrameCss(frameSel) };
+  if (objectSel?.first === true) probe["first"] = true;
+  if (objectSel?.last === true) probe["last"] = true;
+  if (typeof objectSel?.nth === "number") probe["nth"] = objectSel.nth;
+  if (objectSel !== null && "includeHidden" in objectSel) {
+    probe["includeHidden"] = objectSel.includeHidden;
+  }
+  return uncheckedCast<Selector>(probe);
 }
 
 async function waitForFrameMount(page: Page, frameSel: Selector): Promise<boolean> {
-  const handle = await frameElementLocator(page, frameSel)
-    .elementHandle()
+  const probe = buildDomQueryScript(frameProbeSelector(frameSel));
+  const handle = await page
+    .waitForFunction(`(() => {
+      const matches = ${probe};
+      return matches.some((match) => match.inIframe !== true);
+    })()`)
     .catch(() => null);
   if (!handle) return false;
   await handle.dispose().catch(() => undefined);

@@ -28,6 +28,7 @@ function conformancePage(reactive: boolean, lateFrame: boolean): string {
   <iframe id="frame-two" title="second payment frame" src="/frame-two"></iframe>
   <iframe class="cross-frame" title="visible cross-origin frame" src="${crossBase}/frame-visible"></iframe>
   <iframe class="cross-frame" title="hidden cross-origin frame" src="${crossBase}/frame-hidden" hidden></iframe>
+  <iframe class="hidden-only-frame" src="${crossBase}/frame-hidden" hidden></iframe>
   <div style="height:1100px"></div>
   <button data-testid="below-fold">Below fold</button>
   <script>
@@ -346,4 +347,16 @@ test("Playwright evaluateInFrame matches iframe titles as accessibility labels",
       "window.location.pathname",
     ),
   ).toBe("/frame-visible");
+});
+
+test("Playwright evaluateInFrame falls back to a hidden indexed iframe when none are visible", async () => {
+  const channel = await openConformancePage(pwDriver);
+  const evaluateInFrame = requireEvaluateInFrame(channel);
+
+  expect(
+    await evaluateInFrame<string>(
+      { css: "iframe.hidden-only-frame", nth: 0 },
+      "window.location.pathname",
+    ),
+  ).toBe("/frame-hidden");
 });
