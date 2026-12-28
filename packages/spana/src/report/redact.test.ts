@@ -35,6 +35,7 @@ describe("createRedactor", () => {
   it("redacts JWT key values without masking dotted public identifiers", () => {
     const r = createRedactor({ redactEnv: false });
     expect(r.redact("token=eyJhbGciOiJIUzI1NiJ9.payload.signature")).toBe("token=***");
+    expect(r.redact("token=ab12cd34ef56.gh78ij90kl12.mn34op56qr78")).toBe("token=***");
     expect(r.redact("key: checkout.payment.submit")).toBe("key: checkout.payment.submit");
   });
 
