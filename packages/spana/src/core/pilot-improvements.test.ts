@@ -325,6 +325,46 @@ describe("in-page actionability & zero-polling DOM waits", () => {
     expect(waitForMatchCalls).toBe(1);
   });
 
+  test("CSP query fallback preserves live checked state for negated checked assertions", async () => {
+    const match = {
+      id: "terms",
+      tag: "input",
+      rect: { x: 0, y: 0, width: 20, height: 20 },
+      scrollX: 0,
+      scrollY: 0,
+      devicePixelRatio: 1,
+      viewportWidth: 1280,
+      viewportHeight: 720,
+      visible: true,
+      enabled: true,
+      clickable: true,
+      checked: true,
+    };
+    const domChannel: DomChannel = {
+      kind: "bridge",
+      isConnected: () => true,
+      connect: async () => {},
+      disconnect: async () => {},
+      evaluate: async () => {
+        throw new Error("not implemented");
+      },
+      query: async () => [match],
+      waitForMatch: async () => {
+        throw new Error(
+          "EvalError: Evaluating a string as JavaScript violates the following Content Security Policy directive because 'unsafe-eval' is not allowed",
+        );
+      },
+      tapDom: async () => true,
+    };
+    const driver = createBaseDriver(domChannel);
+    const check = createPromiseExpect(driver, { parse: parseElement, platform: "web" });
+
+    const message = await rejectionOf(
+      check({ testID: "terms" }).not.toBeChecked({ timeout: 100, pollInterval: 10 }),
+    );
+    expect(message).toContain("NOT to be checked");
+  });
+
   test("coordinator.fill uses atomic 1-RTT domChannel.fillDom on web", async () => {
     const filled: Array<{ sel: unknown; val: string }> = [];
     const domChannel: DomChannel = {
