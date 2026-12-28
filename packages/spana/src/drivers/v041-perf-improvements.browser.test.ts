@@ -460,6 +460,9 @@ describe("explicit-frame routing, pipelined taps, landed tap reports and hot-cac
         const firstFill = await methodsOf(() => xo.fill({ testID: "a" }, "5"));
         expect(firstFill).not.toContain("Input.insertText");
         expect(firstFill).not.toContain("Input.dispatchKeyEvent");
+        // While the frame changes process, Chromium can have no frame id for it yet, so the fill
+        // cannot remember the iframe. One more look after the move does.
+        await xo.expect({ testID: "a" }).toHaveValue("5");
         const xoTap = await methodsOf(() => xo.tap({ testID: "go" }));
         // No frame-tree walk and no element lookup for an iframe already seen.
         expect(xoTap).not.toContain("Page.getFrameTree");
