@@ -83,7 +83,11 @@ export default defineConfig({
   sourcemap: Boolean(process.env.SPANA_SOURCEMAP),
   clean: true,
   splitting: true,
-  minify: true,
+  // Compact the bundle for faster startup, but keep names: they show up in stack traces and `error.name`.
+  esbuildOptions(options) {
+    options.minifyWhitespace = true;
+    options.minifySyntax = true;
+  },
   shims: false,
   external: shared,
   noExternal: [/^effect(\/|$)/],
