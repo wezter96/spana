@@ -10,6 +10,7 @@ import {
   makeLightweightCdpDriver,
   type DirectCdpBrowserHandle,
 } from "./cdp-browser.js";
+import { classifyError } from "../report/classify-error.js";
 import { parseWebHierarchy } from "./playwright-parser.js";
 import { makePlaywrightDriver } from "./playwright.js";
 import type { RawDriverService } from "./raw-driver.js";
@@ -20,6 +21,8 @@ function conformancePage(reactive: boolean, lateFrame: boolean): string {
     <label data-testid="email-label" for="email">Email</label>
     <input id="email" data-testid="email" type="email" autocomplete="off">
     <button data-testid="save" type="button" class="primary action" aria-label="Save changes">Save changes</button>
+    <button data-testid="hidden-action" type="button" hidden>Hidden action</button>
+    <button data-testid="disabled-action" type="button" disabled>Disabled action</button>
     <div data-testid="status">Idle</div>
     <div data-testid="spinner">Loading</div>
   </form>
@@ -176,6 +179,16 @@ function requireFocusDom(channel: DomChannel): NonNullable<DomChannel["focusDom"
   return channel.focusDom.bind(channel);
 }
 
+async function captureError(promise: Promise<unknown>): Promise<Error> {
+  try {
+    await promise;
+  } catch (error) {
+    if (error instanceof Error) return error;
+    throw new Error(`Expected an Error rejection, got ${String(error)}`, { cause: error });
+  }
+  throw new Error("Expected promise to reject");
+}
+
 function requireEvaluateInFrame(channel: DomChannel): NonNullable<DomChannel["evaluateInFrame"]> {
   if (!channel.evaluateInFrame) {
     throw new Error(`DOM channel "${channel.kind}" is missing evaluateInFrame`);
@@ -266,6 +279,23 @@ describe.each(engines)("browser-backed DOM channel conformance — %s", (_name, 
         "window.location.pathname",
       ),
     ).toBe("/frame-visible");
+  });
+
+  test("classifies missing, hidden, and disabled targets with nearby suggestions", async () => {
+    const app = appFor(getDriver());
+    await app.openLink(base);
+
+    const missing = await captureError(app.tap({ testID: "save-btn" }, { timeout: 100 }));
+    expect(missing.message).toContain('Did you mean testID "save"');
+    expect(classifyError(missing).category).toBe("element-not-found");
+
+    const hidden = await captureError(app.tap({ testID: "hidden-action" }, { timeout: 100 }));
+    expect(hidden.message).toMatch(/not visible|visible=false/i);
+    expect(classifyError(hidden).category).toBe("element-not-visible");
+
+    const disabled = await captureError(app.tap({ testID: "disabled-action" }, { timeout: 100 }));
+    expect(disabled.message).toMatch(/disabled|not actionable|not interactive/i);
+    expect(classifyError(disabled).category).toBe("element-not-interactive");
   });
 
   test("runs reactive selector, hidden, and text assertions in page", async () => {
