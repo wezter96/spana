@@ -551,4 +551,45 @@ describe("SpanaBridgeChannel real RFC 6455 WebSocket server round-trip", () => {
     expect(await rejectionOf(cdp.evaluate("{{bad"))).toContain("Uncaught SyntaxError");
     await cdp.disconnect();
   });
+
+  test("CdpDomChannel ignores malformed and non-object JSON frames without disrupting RPC", async () => {
+    const listeners = new Map<string, Array<WsListener>>();
+    const emit = (type: string, event: { data?: string } = {}) => {
+      for (const fn of listeners.get(type) ?? []) fn(event);
+    };
+    const fakeSocket: MinimalWebSocket = {
+      readyState: 1,
+      addEventListener(type, listener) {
+        const list = listeners.get(type) ?? [];
+        list.push(listener);
+        listeners.set(type, list);
+      },
+      send(data: string) {
+        const parsed = parseRpcRequest(data);
+        queueMicrotask(() => {
+          emit("message", { data: "{not valid json" });
+          emit("message", { data: "null" });
+          emit("message", { data: "[1,2,3]" });
+          emit("message", { data: '"string-frame"' });
+          emit("message", { data: "42" });
+          emit("message", {
+            data: JSON.stringify({
+              id: parsed.id,
+              result: { result: { type: "number", value: 7 } },
+            }),
+          });
+        });
+      },
+      close() {
+        emit("close");
+      },
+    };
+    const cdp = createCdpDomChannel({
+      endpointUrl: "http://127.0.0.1:9222",
+      webSocketUrl: "ws://127.0.0.1:9222/page/1",
+      createWebSocket: () => fakeSocket,
+    });
+    expect(await cdp.evaluate<number>("3 + 4")).toBe(7);
+    await cdp.disconnect();
+  });
 });

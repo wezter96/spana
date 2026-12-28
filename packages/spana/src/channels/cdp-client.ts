@@ -376,11 +376,16 @@ function decodeWsEventData(event: MinimalWebSocketEvent): string {
   return Buffer.isBuffer(evData) ? evData.toString("utf8") : "";
 }
 
-const CdpJsonObjectFromString = Schema.fromJsonString(Schema.JsonObject);
 const CdpJsonFromString = Schema.fromJsonString(Schema.Json);
 
 function parseJsonRecord(raw: string): CdpJsonObject | null {
-  return Option.getOrNull(Schema.decodeOption(CdpJsonObjectFromString)(raw));
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return null;
+  }
+  return isCdpJsonObject(parsed) ? parsed : null;
 }
 
 function extractParsedWsMessage(event: MinimalWebSocketEvent): CdpJsonObject | null {
