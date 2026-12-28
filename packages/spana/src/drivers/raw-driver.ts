@@ -718,6 +718,16 @@ export interface RawDriverService<_T extends string = string, R extends string =
     authenticatorId?: string,
   ) => Effect.Effect<void, DriverError>;
   readonly clearVirtualCredentials?: (authenticatorId?: string) => Effect.Effect<void, DriverError>;
+  /** Optional direct Promise hooks for Promise-facing APIs to avoid redundant Effect fiber round-trips. */
+  readonly fastPromise?: {
+    readonly openLink?: (url: string) => Promise<void>;
+    readonly tapAtCoordinate?: (x: number, y: number) => Promise<void>;
+    readonly pressKey?: (key: string) => Promise<void>;
+    readonly evaluate?: <V = unknown>(
+      fn: string | ((...args: never[]) => V),
+      ...args: unknown[]
+    ) => Promise<V>;
+  };
 }
 
 // Non-generic Context.Service — the Effect runtime always resolves to the default

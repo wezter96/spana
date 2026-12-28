@@ -3707,7 +3707,120 @@ export const makeLightweightCdpDriver = Effect.fn("Spana.makeLightweightCdpDrive
   };
 
   let coverageSession: string | null | undefined;
+  const tapAtCoordinateAsync = async (x: number, y: number): Promise<void> => {
+    hydratedResetReadyOrigin = null;
+    lastMouseX = x;
+    lastMouseY = y;
+    // Pipeline move + down + up on the FIFO-ordered CDP WebSocket (1 RTT instead of 3).
+    // Always send buttons: 1 on mousePressed & buttons: 0 on mouseReleased with
+    // pointerType: "mouse" so UI libs like @base-ui/react do not misclassify it as a
+    // virtual screen-reader press (isVirtualPointerEvent).
+    await Promise.all([
+      cdpChannel.sendCommand("Input.dispatchMouseEvent", {
+        type: "mouseMoved",
+        x,
+        y,
+        modifiers: heldModifiers,
+        pointerType: "mouse",
+      }),
+      cdpChannel.sendCommand("Input.dispatchMouseEvent", {
+        type: "mousePressed",
+        x,
+        y,
+        button: "left",
+        buttons: 1,
+        clickCount: 1,
+        modifiers: heldModifiers,
+        pointerType: "mouse",
+      }),
+      cdpChannel.sendCommand("Input.dispatchMouseEvent", {
+        type: "mouseReleased",
+        x,
+        y,
+        button: "left",
+        buttons: 0,
+        clickCount: 1,
+        modifiers: heldModifiers,
+        pointerType: "mouse",
+      }),
+    ]);
+  };
+
+  const pressKeyAsync = async (key: string): Promise<void> => {
+    hydratedResetReadyOrigin = null;
+    const desc = parseCdpKeyDescriptor(key, heldModifiers);
+    await Promise.all([
+      cdpChannel.sendCommand("Input.dispatchKeyEvent", {
+        type: desc.text ? "keyDown" : "rawKeyDown",
+        key: desc.key,
+        ...ifTruthy(desc.code, (v) => ({ code: v })),
+        ...ifTruthy(desc.windowsVirtualKeyCode, (v) => ({
+          windowsVirtualKeyCode: v,
+          nativeVirtualKeyCode: v,
+        })),
+        modifiers: desc.modifiers,
+        ...ifTruthy(desc.text, (v) => ({ text: v, unmodifiedText: v })),
+        ...ifTruthy(desc.commands, (v) => ({ commands: v })),
+      }),
+      cdpChannel.sendCommand("Input.dispatchKeyEvent", {
+        type: "keyUp",
+        key: desc.key,
+        ...ifTruthy(desc.code, (v) => ({ code: v })),
+        ...ifTruthy(desc.windowsVirtualKeyCode, (v) => ({
+          windowsVirtualKeyCode: v,
+          nativeVirtualKeyCode: v,
+        })),
+        modifiers: desc.modifiers,
+      }),
+    ]);
+  };
+
+  const evaluateAsync = async <T = unknown>(
+    fn: string | ((...args: never[]) => T),
+    ...args: unknown[]
+  ): Promise<T> => {
+    hydratedResetReadyOrigin = null;
+    const expr =
+      typeof fn === "string"
+        ? fn
+        : `(${fn.toString()})(${args.map((a) => serializeEvaluateArg(a)).join(", ")})`;
+    return await cdpChannel.evaluateOnce<T>(expr);
+  };
+
   const service: RawDriverService = {
+    fastPromise: {
+      openLink: async (url) => {
+        try {
+          await navigate(url);
+        } catch (e) {
+          throw new DriverError({ message: `CDP openLink failed: ${formatError(e)}` });
+        }
+      },
+      tapAtCoordinate: async (x, y) => {
+        try {
+          await tapAtCoordinateAsync(x, y);
+        } catch (e) {
+          throw new DriverError({ message: `CDP tap failed at (${x}, ${y}): ${formatError(e)}` });
+        }
+      },
+      pressKey: async (key) => {
+        try {
+          await pressKeyAsync(key);
+        } catch (e) {
+          throw new DriverError({ message: `CDP pressKey failed: ${formatError(e)}` });
+        }
+      },
+      evaluate: async <T = unknown>(
+        fn: string | ((...args: never[]) => T),
+        ...args: unknown[]
+      ): Promise<T> => {
+        try {
+          return await evaluateAsync<T>(fn, ...args);
+        } catch (e) {
+          throw new DriverError({ message: `CDP evaluate failed: ${formatError(e)}` });
+        }
+      },
+    },
     domChannel: cdpChannel,
 
     startJSCoverage: () =>
@@ -3803,44 +3916,7 @@ export const makeLightweightCdpDriver = Effect.fn("Spana.makeLightweightCdpDrive
 
     tapAtCoordinate: (x, y) =>
       Effect.tryPromise({
-        try: async () => {
-          hydratedResetReadyOrigin = null;
-          lastMouseX = x;
-          lastMouseY = y;
-          // Pipeline move + down + up on the FIFO-ordered CDP WebSocket (1 RTT instead of 3).
-          // Always send `buttons: 1` on mousePressed & `buttons: 0` on mouseReleased with
-          // `pointerType: "mouse"` so UI libs like @base-ui/react don't misclassify it as a
-          // virtual screen-reader press (`isVirtualPointerEvent`).
-          await Promise.all([
-            cdpChannel.sendCommand("Input.dispatchMouseEvent", {
-              type: "mouseMoved",
-              x,
-              y,
-              modifiers: heldModifiers,
-              pointerType: "mouse",
-            }),
-            cdpChannel.sendCommand("Input.dispatchMouseEvent", {
-              type: "mousePressed",
-              x,
-              y,
-              button: "left",
-              buttons: 1,
-              clickCount: 1,
-              modifiers: heldModifiers,
-              pointerType: "mouse",
-            }),
-            cdpChannel.sendCommand("Input.dispatchMouseEvent", {
-              type: "mouseReleased",
-              x,
-              y,
-              button: "left",
-              buttons: 0,
-              clickCount: 1,
-              modifiers: heldModifiers,
-              pointerType: "mouse",
-            }),
-          ]);
-        },
+        try: () => tapAtCoordinateAsync(x, y),
         catch: (e) =>
           new DriverError({ message: `CDP tap failed at (${x}, ${y}): ${formatError(e)}` }),
       }),
@@ -4064,34 +4140,7 @@ export const makeLightweightCdpDriver = Effect.fn("Spana.makeLightweightCdpDrive
 
     pressKey: (key) =>
       Effect.tryPromise({
-        try: async () => {
-          hydratedResetReadyOrigin = null;
-          const desc = parseCdpKeyDescriptor(key, heldModifiers);
-          await Promise.all([
-            cdpChannel.sendCommand("Input.dispatchKeyEvent", {
-              type: desc.text ? "keyDown" : "rawKeyDown",
-              key: desc.key,
-              ...ifTruthy(desc.code, (v) => ({ code: v })),
-              ...ifTruthy(desc.windowsVirtualKeyCode, (v) => ({
-                windowsVirtualKeyCode: v,
-                nativeVirtualKeyCode: v,
-              })),
-              modifiers: desc.modifiers,
-              ...ifTruthy(desc.text, (v) => ({ text: v, unmodifiedText: v })),
-              ...ifTruthy(desc.commands, (v) => ({ commands: v })),
-            }),
-            cdpChannel.sendCommand("Input.dispatchKeyEvent", {
-              type: "keyUp",
-              key: desc.key,
-              ...ifTruthy(desc.code, (v) => ({ code: v })),
-              ...ifTruthy(desc.windowsVirtualKeyCode, (v) => ({
-                windowsVirtualKeyCode: v,
-                nativeVirtualKeyCode: v,
-              })),
-              modifiers: desc.modifiers,
-            }),
-          ]);
-        },
+        try: () => pressKeyAsync(key),
         catch: (e) => new DriverError({ message: `CDP pressKey failed: ${formatError(e)}` }),
       }),
 
@@ -4896,14 +4945,7 @@ export const makeLightweightCdpDriver = Effect.fn("Spana.makeLightweightCdpDrive
 
     evaluate: <T = unknown>(fn: string | ((...args: never[]) => T), ...args: unknown[]) =>
       Effect.tryPromise({
-        try: async () => {
-          hydratedResetReadyOrigin = null;
-          const expr =
-            typeof fn === "string"
-              ? fn
-              : `(${fn.toString()})(${args.map((a) => serializeEvaluateArg(a)).join(", ")})`;
-          return await cdpChannel.evaluateOnce<T>(expr);
-        },
+        try: () => evaluateAsync<T>(fn, ...args),
         catch: (e) => new DriverError({ message: `CDP evaluate failed: ${formatError(e)}` }),
       }),
 

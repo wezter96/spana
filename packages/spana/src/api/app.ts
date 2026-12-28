@@ -1591,7 +1591,12 @@ export function createPromiseApp<T extends string = string, R extends string = s
   const openResolvedLink = (url: string): Promise<void> =>
     runStep(
       "openLink",
-      () => runEffectPromise(driver.openLink(resolveFlowUrl(url, options.flowBaseUrl))),
+      () => {
+        const resolved = resolveFlowUrl(url, options.flowBaseUrl);
+        return driver.fastPromise?.openLink
+          ? driver.fastPromise.openLink(resolved)
+          : runEffectPromise(driver.openLink(resolved));
+      },
       {
         selector: { url },
         captureScreenshot: true,
@@ -1615,7 +1620,19 @@ export function createPromiseApp<T extends string = string, R extends string = s
   const evalDriver = <V>(
     script: ((...args: never[]) => V | Promise<V>) | string,
     ...args: unknown[]
-  ): Promise<Awaited<V>> => runEffectPromise(evalEffect<V>(script, ...args));
+  ): Promise<Awaited<V>> => {
+    if (driver.fastPromise?.evaluate) {
+      return driver.fastPromise
+        .evaluate(
+          typeof script === "string"
+            ? script
+            : uncheckedCast<Parameters<typeof driver.evaluate>[0]>(script),
+          ...args,
+        )
+        .then((value) => uncheckedCast<Awaited<V>>(value));
+    }
+    return runEffectPromise(evalEffect<V>(script, ...args));
+  };
 
   const appObj: PromiseApp<T, R> = {
     setGeolocation: (point) => runDeviceStep("setGeolocation", driver.setGeolocation, point),
@@ -1659,7 +1676,7 @@ export function createPromiseApp<T extends string = string, R extends string = s
     triggerMemoryWarning: () => runDeviceStep("triggerMemoryWarning", driver.triggerMemoryWarning),
     pressHardwareKey: (key) => runDeviceStep("pressHardwareKey", driver.pressHardwareKey, key),
     tap: (selector, opts) =>
-      runStep("tap", () => runEffectPromise(coord.tap(selector, opts)), {
+      runStep("tap", () => coord.fast.tap(selector, opts), {
         selector,
         captureScreenshot: true,
       }),
@@ -1725,12 +1742,12 @@ export function createPromiseApp<T extends string = string, R extends string = s
         captureScreenshot: true,
       }),
     check: (selector, opts) =>
-      runStep("check", () => runEffectPromise(coord.check(selector, opts)), {
+      runStep("check", () => coord.fast.check(selector, opts), {
         selector,
         captureScreenshot: true,
       }),
     uncheck: (selector, opts) =>
-      runStep("uncheck", () => runEffectPromise(coord.uncheck(selector, opts)), {
+      runStep("uncheck", () => coord.fast.uncheck(selector, opts), {
         selector,
         captureScreenshot: true,
       }),
@@ -1811,7 +1828,7 @@ export function createPromiseApp<T extends string = string, R extends string = s
         ),
       ),
     pressKey: (key) =>
-      runStep(`pressKey(${key})`, () => runEffectPromise(coord.pressKey(key)), {
+      runStep(`pressKey(${key})`, () => coord.fast.pressKey(key), {
         captureScreenshot: true,
       }),
     hideKeyboard: () =>

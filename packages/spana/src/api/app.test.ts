@@ -1,3 +1,4 @@
+import { uncheckedCast } from "../core/unchecked-generic.js";
 import { ifDefined } from "../core/compact.js";
 import { describe, expect, test } from "bun:test";
 import { Effect } from "effect";
@@ -746,5 +747,79 @@ describe("promise app", () => {
     expect(await rejectionOf(app.openStory("components-button--primary"))).toContain(
       "openStory() is only supported on the web platform",
     );
+  });
+
+  test("uses fastPromise hooks for web openLink, tap, check, uncheck, pressKey, and evaluate", async () => {
+    const { driver } = createDriver(createElement({ text: "Submit" }));
+    const calls: string[] = [];
+    let checkedState = false;
+    const domChannel = {
+      isConnected: () => true,
+      query: async () => [],
+      tapDom: async () => false,
+      evaluate: async () => undefined,
+      waitForIdle: async () => true,
+      setStorage: async () => {},
+      clearStorage: async () => {},
+      getConsoleLogs: async () => [],
+      disconnect: async () => {},
+      supportsInlineTapGuard: () => true,
+      checkTapGuard: async () => false,
+      waitForSelector: async () => [
+        {
+          tag: "input",
+          role: "checkbox",
+          visible: true,
+          enabled: true,
+          checked: checkedState,
+          rect: { x: 10, y: 20, width: 40, height: 20 },
+          clickPoint: { x: 30, y: 30 },
+        },
+      ],
+    };
+    const fastDriver = {
+      ...driver,
+      domChannel,
+      fastPromise: {
+        openLink: async (url: string) => {
+          calls.push(`openLink:${url}`);
+        },
+        tapAtCoordinate: async (x: number, y: number) => {
+          calls.push(`tap:${x},${y}`);
+          checkedState = !checkedState;
+        },
+        pressKey: async (key: string) => {
+          calls.push(`pressKey:${key}`);
+        },
+        evaluate: async <V = unknown>(_fn: string | ((...args: never[]) => V)): Promise<V> => {
+          calls.push("evaluate");
+          return uncheckedCast<V>("ok");
+        },
+      },
+    };
+    const app = createPromiseApp(
+      fastDriver,
+      "https://example.test",
+      { parse, platform: "web" },
+      undefined,
+      {
+        platform: "web",
+      },
+    );
+
+    await app.openLink("https://example.test/pack");
+    await app.tap({ testID: "btn" });
+    await app.check({ testID: "cb" });
+    await app.uncheck({ testID: "cb" });
+    await app.pressKey("Enter");
+    expect(await app.evaluate<string>("1")).toBe("ok");
+
+    expect(calls).toEqual([
+      "openLink:https://example.test/pack",
+      "tap:30,30",
+      "tap:30,30",
+      "pressKey:Enter",
+      "evaluate",
+    ]);
   });
 });

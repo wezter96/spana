@@ -52,6 +52,7 @@ import {
   countElementsEffect,
   formatAttributeMismatchError,
   getConnectedDomChannel,
+  hasFrameSelector,
   isCheckedElement,
   isDomSelector,
   isRelativeSelectorLike,
@@ -2041,7 +2042,86 @@ export function createCoordinator<T extends string = string, R extends string = 
     ...assertions,
   };
 
+  const fastGuardedTap = async (
+    selector: ExtendedSelector,
+    opts: WaitOptions | undefined,
+    mode: "tap" | "check" | "uncheck",
+    fallback: () => Effect.Effect<void, ElementNotFoundError | WaitTimeoutError | DriverError>,
+  ): Promise<void> => {
+    const domChannel = driver.domChannel;
+    const tapAt = driver.fastPromise?.tapAtCoordinate;
+    const platform = opts?.platform ?? config.platform;
+    const effectiveTapMode = opts?.tapMode ?? defaults?.tapMode ?? config.tapMode ?? "native";
+    const settle = opts?.settleTimeout ?? defaults?.settleTimeout ?? 0;
+    const skipHitTestGuard =
+      opts?.force === true || (opts?.checkHitTest ?? defaults?.checkHitTest) === false;
+    if (
+      !config.waitForIdleTimeout &&
+      tapAt &&
+      isWebPlatform(platform) &&
+      domChannel?.isConnected() &&
+      domChannel.waitForSelector &&
+      domChannel.supportsInlineTapGuard?.() &&
+      isDomSelector(selector) &&
+      !hasFrameSelector(selector) &&
+      settle === 0 &&
+      !skipHitTestGuard &&
+      effectiveTapMode !== "dom"
+    ) {
+      const timeout = opts?.timeout ?? defaults?.timeout ?? 5000;
+      try {
+        const matches = await domChannel.waitForSelector(selector, {
+          timeoutMs: timeout,
+          forAction: true,
+          armTapGuard: true,
+        });
+        const target = matches.findLast((m) => m.visible) ?? matches[matches.length - 1];
+        if (target) {
+          const checked = isCheckedElement(target);
+          if ((mode === "check" && checked) || (mode === "uncheck" && !checked)) {
+            await domChannel.checkTapGuard?.().catch(() => false);
+            return;
+          }
+          const pt = target.clickPoint ?? {
+            x: target.rect.x + target.rect.width / 2,
+            y: target.rect.y + target.rect.height / 2,
+          };
+          await tapAt(pt.x, pt.y);
+          const missed = (await domChannel.checkTapGuard?.().catch(() => false)) ?? false;
+          if (!missed) {
+            cache.invalidate();
+            return;
+          }
+        }
+      } catch (err) {
+        if (isNonRetryableDomError(err)) {
+          throw new DriverError({
+            message: Predicate.isError(err) ? err.message : String(err),
+          });
+        }
+      }
+    }
+    return runEffectPromise(fallback());
+  };
+
   const fast = {
+    tap: (selector: ExtendedSelector, opts?: WaitOptions): Promise<void> =>
+      fastGuardedTap(selector, opts, "tap", () => api.tap(selector, opts)),
+
+    check: (selector: ExtendedSelector, opts?: WaitOptions): Promise<void> =>
+      fastGuardedTap(selector, opts, "check", () => api.check(selector, opts)),
+
+    uncheck: (selector: ExtendedSelector, opts?: WaitOptions): Promise<void> =>
+      fastGuardedTap(selector, opts, "uncheck", () => api.uncheck(selector, opts)),
+
+    pressKey: async (key: string): Promise<void> => {
+      if (!config.waitForIdleTimeout && driver.fastPromise?.pressKey) {
+        await driver.fastPromise.pressKey(key);
+        cache.invalidate();
+        return;
+      }
+      return runEffectPromise(api.pressKey(key));
+    },
     fill: async (selector: ExtendedSelector, text: string, opts?: WaitOptions): Promise<void> => {
       if (!config.waitForIdleTimeout) {
         const connected = getConnectedDomChannel(driver, selector);
