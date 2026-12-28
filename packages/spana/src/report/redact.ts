@@ -17,8 +17,12 @@ const builtinPatterns: RegExp[] = [
   // Authorization headers: Basic xxx or Bearer xxx (including JWTs with dots)
   /(?<=(?:Authorization|authorization)[:\s]+(?:Basic|Bearer)\s+)[A-Za-z0-9+/=_.-]+/g,
   // bs://app-id references are not secrets, but bstack access keys look like hex strings after ':'
-  // Generic API key patterns: long hex/base64 strings following common key names
-  /(?<=(?:key|token|secret|password|apiKey|api_key|accessKey|access_key)[=:\s"']+)[A-Za-z0-9+/=_.-]{16,}/gi,
+  // JWTs after common key names. Keep this narrower than any dotted value so public
+  // identifiers such as checkout.payment.submit remain assertable in console logs.
+  /(?<=(?:key|token|secret|password|apiKey|api_key|accessKey|access_key)[=:\s"']+)eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+/gi,
+  // Generic API key patterns: long hex/base64 strings following common key names.
+  // A trailing dot means this is a dotted identifier or a JWT handled by the rule above.
+  /(?<=(?:key|token|secret|password|apiKey|api_key|accessKey|access_key)[=:\s"']+)[A-Za-z0-9+/=_-]{16,}(?![A-Za-z0-9+/=_.-])/gi,
 ];
 
 /** Environment variable name patterns that indicate secrets. */

@@ -32,6 +32,12 @@ describe("createRedactor", () => {
     expect(r.redact('access_key: "ABCDEFGHIJKLMNOP"')).toBe('access_key: "***"');
   });
 
+  it("redacts JWT key values without masking dotted public identifiers", () => {
+    const r = createRedactor({ redactEnv: false });
+    expect(r.redact("token=eyJhbGciOiJIUzI1NiJ9.payload.signature")).toBe("token=***");
+    expect(r.redact("key: checkout.payment.submit")).toBe("key: checkout.payment.submit");
+  });
+
   it("redacts literal secrets added via addSecret", () => {
     const r = createRedactor({ redactEnv: false });
     r.addSecret("my-super-secret-key");
