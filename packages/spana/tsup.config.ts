@@ -78,17 +78,19 @@ export default defineConfig({
     "visual-worker": "src/core/visual-worker.ts",
   },
   format: ["esm"],
+  target: "node22",
   dts: false,
   sourcemap: Boolean(process.env.SPANA_SOURCEMAP),
   clean: true,
   splitting: true,
-  shims: true,
+  minify: true,
+  shims: false,
   external: shared,
   noExternal: [/^effect(\/|$)/],
   esbuildPlugins: [effectSubpathPlugin],
   define: { __SPANA_GIT_SHA__: JSON.stringify(gitSha ?? null) },
   banner: {
-    js: 'import { createRequire as __spanaCreateRequire } from "node:module"; const require = __spanaCreateRequire(import.meta.url);',
+    js: 'import { createRequire as __spanaCreateRequire } from "node:module"; let __spanaReq; const require = (id) => (__spanaReq ??= __spanaCreateRequire(import.meta.url))(id);',
   },
   async onSuccess() {
     // Add shebang to CLI entry
