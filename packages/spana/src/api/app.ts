@@ -2693,7 +2693,22 @@ export function createPromiseApp<T extends string = string, R extends string = s
           return;
         }
         const clearOpts = opts ?? {};
-        const serialized = JSON.stringify(clearOpts);
+        let cookiesClearedByDriver = false;
+        if (clearOpts.cookies !== false && driver.getCookies && driver.setCookies) {
+          const cookies = await runEffectPromise(driver.getCookies());
+          if (cookies.length > 0) {
+            await runEffectPromise(
+              driver.setCookies(
+                cookies.map((cookie) => Object.assign({}, cookie, { value: "", expires: 1 })),
+              ),
+            );
+          }
+          cookiesClearedByDriver = true;
+        }
+        const serialized = JSON.stringify({
+          ...clearOpts,
+          cookies: cookiesClearedByDriver ? false : clearOpts.cookies,
+        });
         await runEffectPromise(
           driver.evaluate(
             `((clearOpts) => {
@@ -2704,13 +2719,15 @@ export function createPromiseApp<T extends string = string, R extends string = s
                 try { window.sessionStorage.clear(); } catch {}
               }
               if (clearOpts.cookies !== false) {
-                for (const pair of document.cookie.split(';')) {
-                  const eqIdx = pair.indexOf('=');
-                  const name = (eqIdx >= 0 ? pair.slice(0, eqIdx) : pair).trim();
-                  if (name) {
-                    document.cookie = name + '=; expires=Thu, 01 Jan 1970 00:00:00 GMT; path=/';
+                try {
+                  for (const pair of document.cookie.split(';')) {
+                    const eqIdx = pair.indexOf('=');
+                    const name = (eqIdx >= 0 ? pair.slice(0, eqIdx) : pair).trim();
+                    if (name) {
+                      document.cookie = name + '=; expires=Thu, 01 Jan 1970 00:00:00 GMT; path=/';
+                    }
                   }
-                }
+                } catch {}
               }
             })(${serialized})`,
           ),

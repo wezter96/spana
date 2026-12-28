@@ -379,6 +379,25 @@ describe.each(engines)("storage, network, and navigation parity — %s", (_name,
     expect(await app.evaluate<string>(`document.cookie`)).not.toContain("parity-auth=");
   });
 
+  test("clears cookies written with a custom path", async () => {
+    const app = appFor(driver());
+    await app.openLink(`${base}/nested/path`);
+    await app.setStorage({
+      cookies: [{ name: "path-scoped", value: "cookie", path: "/nested" }],
+    });
+    expect(await app.evaluate<string>(`document.cookie`)).toContain("path-scoped=cookie");
+
+    await app.clearStorage({ cookies: true });
+    expect(await app.evaluate<string>(`document.cookie`)).not.toContain("path-scoped=");
+  });
+
+  test("clears storage without a document cookie origin", async () => {
+    const app = appFor(driver());
+    await app.openLink("about:blank");
+
+    await app.clearStorage({ localStorage: true, sessionStorage: true, cookies: true });
+  });
+
   test("mocks fetch responses and blocks subresources before they reach the server", async () => {
     const app = appFor(driver());
     apiDataRequests = 0;
