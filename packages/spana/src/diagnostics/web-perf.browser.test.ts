@@ -41,8 +41,9 @@ describe("spana test --profile end-to-end in real Chromium", () => {
             <h1 data-testid="hero">Performance Smoke</h1>
             <button data-testid="go">Go</button>
             <script>
-              fetch('/api/slow').then(r => r.json()).then(() => {
-                document.body.dataset.loaded = '1';
+              const go = document.querySelector('button');
+              go.onclick = () => fetch('/api/slow').then(r => r.json()).then(() => {
+                go.textContent = 'Loaded';
               });
             </script>
           </body>
@@ -82,8 +83,10 @@ describe("spana test --profile end-to-end in real Chromium", () => {
       `import { flow } from ${JSON.stringify(join(import.meta.dir, "../index.ts"))};
       export default flow("perf smoke", async ({ app, expect }) => {
         await expect({ testID: "hero" }).toBeVisible();
-        await app.tap({ testID: "go" });
-        await app.waitForResponse("/api/slow");
+        // Listen before the tap: waitForResponse only sees responses that arrive after it starts.
+        await Promise.all([app.waitForResponse("/api/slow"), app.tap({ testID: "go" })]);
+        // The page records the request's timing only once the body has arrived.
+        await expect({ testID: "go" }).toHaveText("Loaded");
       });`,
     );
 
