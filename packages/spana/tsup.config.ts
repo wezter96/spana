@@ -1,6 +1,9 @@
 import { defineConfig } from "tsup";
 import { execSync } from "node:child_process";
 import { readFileSync, writeFileSync } from "node:fs";
+import { createRequire } from "node:module";
+import { dirname, join } from "node:path";
+import { rewriteEffectBarrelImports } from "./src/cli/effect-subpath-rewrite.js";
 
 // Commit the package is built from, exposed as `buildInfo.gitSha` and in `spana --version`.
 function resolveGitSha(): string | undefined {
@@ -14,6 +17,47 @@ function resolveGitSha(): string | undefined {
   }
 }
 const gitSha = resolveGitSha();
+
+// Rewrite `import { Effect, Predicate, ... } from "effect"` to direct `effect/<Name>` subpath
+// imports during bundling so esbuild never evaluates the full `effect/dist/index.js` barrel
+// (240+ modules, ~2.1 MB) and can split Effect namespaces per entry/chunk.
+function loadEffectNamespaces(): Set<string> {
+  const namespaces = new Set<string>();
+  try {
+    const req = createRequire(import.meta.url);
+    const pkgDir = dirname(req.resolve("effect/package.json"));
+    const indexSrc = readFileSync(join(pkgDir, "dist/index.js"), "utf-8");
+    for (const match of indexSrc.matchAll(/^export \* as (\w+) from "\.\/\1\.js";$/gm)) {
+      const name = match[1];
+      if (name) namespaces.add(name);
+    }
+  } catch {
+    // Fall back to barrel imports if effect layout changes.
+  }
+  return namespaces;
+}
+
+const effectNamespaces = loadEffectNamespaces();
+
+const effectSubpathPlugin = {
+  name: "spana-effect-subpaths",
+  setup(build: {
+    onLoad: (
+      options: { filter: RegExp },
+      callback: (args: { path: string }) => { contents: string; loader: "ts" | "tsx" } | undefined,
+    ) => void;
+  }) {
+    build.onLoad({ filter: /\/src\/.*\.(?:[cm]?ts|tsx)$/ }, (args) => {
+      const source = readFileSync(args.path, "utf-8");
+      const rewritten = rewriteEffectBarrelImports(source, effectNamespaces);
+      if (rewritten === source) return undefined;
+      return {
+        contents: rewritten,
+        loader: args.path.endsWith(".tsx") ? "tsx" : "ts",
+      };
+    });
+  },
+};
 
 const shared = [
   "axe-core",
@@ -40,7 +84,8 @@ export default defineConfig({
   splitting: true,
   shims: true,
   external: shared,
-  noExternal: ["effect"],
+  noExternal: [/^effect(\/|$)/],
+  esbuildPlugins: [effectSubpathPlugin],
   define: { __SPANA_GIT_SHA__: JSON.stringify(gitSha ?? null) },
   banner: {
     js: 'import { createRequire as __spanaCreateRequire } from "node:module"; const require = __spanaCreateRequire(import.meta.url);',
