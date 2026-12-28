@@ -2695,7 +2695,12 @@ export function createPromiseApp<T extends string = string, R extends string = s
         const clearOpts = opts ?? {};
         let cookiesClearedByDriver = false;
         if (clearOpts.cookies !== false && driver.getCookies && driver.setCookies) {
-          const cookies = await runEffectPromise(driver.getCookies());
+          const pageUrl = await runEffectPromise(
+            driver.evaluate<string>("window.location.href"),
+          ).catch(() => "");
+          const urls =
+            pageUrl.startsWith("http://") || pageUrl.startsWith("https://") ? [pageUrl] : [];
+          const cookies = urls.length > 0 ? await runEffectPromise(driver.getCookies(urls)) : [];
           if (cookies.length > 0) {
             await runEffectPromise(
               driver.setCookies(

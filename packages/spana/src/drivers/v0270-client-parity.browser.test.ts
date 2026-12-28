@@ -391,6 +391,25 @@ describe.each(engines)("storage, network, and navigation parity — %s", (_name,
     expect(await app.evaluate<string>(`document.cookie`)).not.toContain("path-scoped=");
   });
 
+  test("clears only cookies visible to the current site", async () => {
+    const raw = driver();
+    if (!raw.setCookies || !raw.getCookies) throw new Error("Expected driver cookie methods");
+    const app = appFor(raw);
+    await runEffectPromise(
+      raw.setCookies([
+        { name: "unrelated-site", value: "cookie", domain: "example.com", path: "/" },
+      ]),
+    );
+    await app.openLink(`${base}/network`);
+    await app.setStorage({ cookies: [{ name: "current-site", value: "cookie" }] });
+
+    await app.clearStorage({ cookies: true });
+
+    const cookies = await runEffectPromise(raw.getCookies());
+    expect(cookies.some((cookie) => cookie.name === "unrelated-site")).toBe(true);
+    expect(cookies.some((cookie) => cookie.name === "current-site")).toBe(false);
+  });
+
   test("clears storage without a document cookie origin", async () => {
     const app = appFor(driver());
     await app.openLink("about:blank");
