@@ -14,7 +14,7 @@ import { parseWebHierarchy } from "./playwright-parser.js";
 import { makePlaywrightDriver } from "./playwright.js";
 import type { RawDriverService } from "./raw-driver.js";
 
-function conformancePage(reactive: boolean): string {
+function conformancePage(reactive: boolean, lateFrame: boolean): string {
   return `<!doctype html><html><body style="margin:0;min-height:1600px">
   <form data-testid="checkout-form" class="checkout" aria-label="Checkout">
     <label data-testid="email-label" for="email">Email</label>
@@ -26,6 +26,8 @@ function conformancePage(reactive: boolean): string {
   <div id="shadow-host"></div>
   <iframe id="frame" data-testid="frame" title="payment frame" src="/frame-one"></iframe>
   <iframe id="frame-two" title="second payment frame" src="/frame-two"></iframe>
+  <iframe class="cross-frame" title="visible cross-origin frame" src="${crossBase}/frame-visible"></iframe>
+  <iframe class="cross-frame" title="hidden cross-origin frame" src="${crossBase}/frame-hidden" hidden></iframe>
   <div style="height:1100px"></div>
   <button data-testid="below-fold">Below fold</button>
   <script>
@@ -51,18 +53,29 @@ function conformancePage(reactive: boolean): string {
     }, 80);`
         : ""
     }
+    ${
+      lateFrame
+        ? `setTimeout(() => {
+      const frame = document.createElement('iframe');
+      frame.className = 'late-frame';
+      document.body.append(frame);
+    }, 80);`
+        : ""
+    }
   </script>
 </body></html>`;
 }
 
 let server: http.Server;
+let crossServer: http.Server;
 let base = "";
+let crossBase = "";
 let browser: DirectCdpBrowserHandle;
 let cdpDriver: RawDriverService;
 let pwDriver: RawDriverService;
 
 beforeAll(async () => {
-  server = http.createServer((req, res) => {
+  const handler: http.RequestListener = (req, res) => {
     res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
     if (req.url?.startsWith("/frame-one") === true) {
       res.end('<button data-testid="frame-save">Frame Save</button>');
@@ -72,12 +85,32 @@ beforeAll(async () => {
       res.end('<button data-testid="frame-save">Frame Save Two</button>');
       return;
     }
-    res.end(conformancePage(req.url?.includes("reactive=1") === true));
-  });
+    if (req.url?.startsWith("/frame-visible") === true) {
+      res.end("<html><body>Visible cross frame</body></html>");
+      return;
+    }
+    if (req.url?.startsWith("/frame-hidden") === true) {
+      res.end("<html><body>Hidden cross frame</body></html>");
+      return;
+    }
+    res.end(
+      conformancePage(
+        req.url?.includes("reactive=1") === true,
+        req.url?.includes("late-frame=1") === true,
+      ),
+    );
+  };
+  server = http.createServer(handler);
+  crossServer = http.createServer(handler);
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", () => resolve()));
+  await new Promise<void>((resolve) => crossServer.listen(0, "127.0.0.1", () => resolve()));
   const addr = server.address();
-  if (!addr || typeof addr === "string") throw new Error("Expected TCP server address");
+  const crossAddr = crossServer.address();
+  if (!addr || typeof addr === "string" || !crossAddr || typeof crossAddr === "string") {
+    throw new Error("Expected TCP server address");
+  }
   base = `http://127.0.0.1:${addr.port}`;
+  crossBase = `http://127.0.0.1:${crossAddr.port}`;
   browser = await launchDirectCdpBrowser({ headless: true, warmBrowser: false });
   cdpDriver = await runEffectPromise(
     makeLightweightCdpDriver({
@@ -97,6 +130,7 @@ afterAll(async () => {
   if (pwDriver) await runEffectPromise(pwDriver.killApp("")).catch(() => {});
   if (browser) await browser.close().catch(() => {});
   server?.close();
+  crossServer?.close();
 }, 20_000);
 
 const engines = [
@@ -137,6 +171,13 @@ function requireFillDom(channel: DomChannel): NonNullable<DomChannel["fillDom"]>
 function requireFocusDom(channel: DomChannel): NonNullable<DomChannel["focusDom"]> {
   if (!channel.focusDom) throw new Error(`DOM channel "${channel.kind}" is missing focusDom`);
   return channel.focusDom.bind(channel);
+}
+
+function requireEvaluateInFrame(channel: DomChannel): NonNullable<DomChannel["evaluateInFrame"]> {
+  if (!channel.evaluateInFrame) {
+    throw new Error(`DOM channel "${channel.kind}" is missing evaluateInFrame`);
+  }
+  return channel.evaluateInFrame.bind(channel);
 }
 
 function requireScrollIntoView(channel: DomChannel): NonNullable<DomChannel["scrollIntoView"]> {
@@ -212,6 +253,18 @@ describe.each(engines)("browser-backed DOM channel conformance — %s", (_name, 
     expect(await focusDom({ testID: "frame-save", frame: { css: "iframe.missing" } })).toBe(false);
   });
 
+  test("prefers the visible cross-origin iframe for indexed frame selectors", async () => {
+    const channel = await openConformancePage(getDriver());
+    const evaluateInFrame = requireEvaluateInFrame(channel);
+
+    expect(
+      await evaluateInFrame<string>(
+        { css: "iframe.cross-frame", last: true },
+        "window.location.pathname",
+      ),
+    ).toBe("/frame-visible");
+  });
+
   test("runs reactive selector, hidden, and text assertions in page", async () => {
     const channel = await openConformancePage(getDriver(), true);
     if (!channel.waitForSelector || !channel.waitForHidden || !channel.waitForMatch) {
@@ -254,4 +307,13 @@ describe.each(engines)("browser-backed DOM channel conformance — %s", (_name, 
     await check({ testID: "status" }).toContainText("Idle");
     await check({ testID: "save" }).toMatchText(/^save changes$/i);
   });
+});
+
+test("Playwright evaluateInFrame waits for a late-mounted iframe", async () => {
+  await runEffectPromise(pwDriver.openLink(`${base}/?late-frame=1`));
+  const channel = requireDomChannel(pwDriver);
+  await channel.connect();
+  const evaluateInFrame = requireEvaluateInFrame(channel);
+
+  expect(await evaluateInFrame<string>({ css: "iframe.late-frame" }, `"ready"`)).toBe("ready");
 });

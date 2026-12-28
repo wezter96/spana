@@ -774,13 +774,55 @@ function frameHandleIndex(frameSel: Selector, count: number): number {
   return 0;
 }
 
-async function frameElementHandle(page: Page, frameSel: Selector) {
+function frameElementLocator(page: Page, frameSel: Selector): Locator {
+  const locator = page.locator(selectorToFrameCss(frameSel));
+  if (typeof frameSel === "object" && !("point" in frameSel)) {
+    if (frameSel.first) return locator.first();
+    if (frameSel.last) return locator.last();
+    if (typeof frameSel.nth === "number" && frameSel.nth >= 0) return locator.nth(frameSel.nth);
+  }
+  return locator.first();
+}
+
+function usesFrameSliceSelector(frameSel: Selector): boolean {
+  return (
+    typeof frameSel === "object" &&
+    !("point" in frameSel) &&
+    (frameSel.first === true || frameSel.last === true || typeof frameSel.nth === "number")
+  );
+}
+
+async function frameElementHandle(
+  page: Page,
+  frameSel: Selector,
+  opts?: { waitForMount?: boolean },
+) {
+  if (opts?.waitForMount === true) {
+    const mounted = await frameElementLocator(page, frameSel)
+      .elementHandle()
+      .catch(() => null);
+    if (!mounted) return null;
+    await mounted.dispose().catch(() => undefined);
+  }
   const handles = await page
     .locator(selectorToFrameCss(frameSel))
     .elementHandles()
     .catch(() => []);
-  const index = frameHandleIndex(frameSel, handles.length);
-  const selected = index >= 0 && index < handles.length ? handles[index] : undefined;
+  let candidates = handles;
+  if (
+    usesFrameSliceSelector(frameSel) &&
+    typeof frameSel === "object" &&
+    !("point" in frameSel) &&
+    !("includeHidden" in frameSel && frameSel.includeHidden)
+  ) {
+    const visibility = await Promise.all(
+      handles.map((handle) => handle.isVisible().catch(() => false)),
+    );
+    const visibleHandles = handles.filter((_handle, index) => visibility[index] === true);
+    if (visibleHandles.length > 0) candidates = visibleHandles;
+  }
+  const index = frameHandleIndex(frameSel, candidates.length);
+  const selected = index >= 0 && index < candidates.length ? candidates[index] : undefined;
   await Promise.all(
     handles
       .filter((handle) => handle !== selected)
@@ -2436,7 +2478,9 @@ export const makePlaywrightDriver: (
               ) {
                 return parentRes.value;
               }
-              const iframeHandle = await frameElementHandle(page, frameSelector);
+              const iframeHandle = await frameElementHandle(page, frameSelector, {
+                waitForMount: true,
+              });
               const cf = iframeHandle ? await iframeHandle.contentFrame().catch(() => null) : null;
               if (!cf) {
                 throw new Error(`Iframe matching ${JSON.stringify(frameSelector)} not found`);
