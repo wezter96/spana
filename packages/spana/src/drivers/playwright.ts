@@ -783,12 +783,16 @@ function usesFrameSliceSelector(frameSel: Selector): boolean {
 }
 
 async function waitForFrameMount(page: Page, frameSel: Selector): Promise<boolean> {
-  const handle = await page
-    .waitForSelector(selectorToFrameCss(frameSel), { state: "attached" })
-    .catch(() => null);
-  if (!handle) return false;
-  await handle.dispose().catch(() => undefined);
-  return true;
+  const locator = page.locator(selectorToFrameCss(frameSel));
+  let indexed = locator.first();
+  if (typeof frameSel === "object" && !("point" in frameSel)) {
+    if (frameSel.last === true) indexed = locator.last();
+    else if (typeof frameSel.nth === "number") indexed = locator.nth(frameSel.nth);
+  }
+  return indexed.waitFor({ state: "attached" }).then(
+    () => true,
+    () => false,
+  );
 }
 
 async function frameElementHandle(

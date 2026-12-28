@@ -321,6 +321,31 @@ test("Playwright evaluateInFrame waits for a late-mounted iframe", async () => {
   expect(await evaluateInFrame<string>({ css: "iframe.late-frame" }, `"ready"`)).toBe("ready");
 });
 
+test("Playwright evaluateInFrame waits for a late-mounted indexed iframe", async () => {
+  const channel = await openConformancePage(pwDriver);
+  const evaluateInFrame = requireEvaluateInFrame(channel);
+  await channel.evaluate(`(() => {
+    const first = document.createElement('iframe');
+    first.className = 'late-indexed-pair';
+    first.src = '${crossBase}/frame-visible';
+    document.body.append(first);
+    setTimeout(() => {
+      const second = document.createElement('iframe');
+      second.className = 'late-indexed-pair';
+      second.src = '${crossBase}/frame-hidden';
+      document.body.append(second);
+    }, 80);
+    return true;
+  })()`);
+
+  expect(
+    await evaluateInFrame<string>(
+      { css: "iframe.late-indexed-pair", nth: 1 },
+      "window.location.pathname",
+    ),
+  ).toBe("/frame-hidden");
+});
+
 test("Playwright evaluateInFrame reaches a cross-origin iframe inside an open shadow root", async () => {
   const channel = await openConformancePage(pwDriver);
   const evaluateInFrame = requireEvaluateInFrame(channel);
