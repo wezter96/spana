@@ -2692,7 +2692,8 @@ export function createPromiseApp<T extends string = string, R extends string = s
           await driver.domChannel.clearStorage(opts);
           return;
         }
-        const serialized = JSON.stringify(opts ?? {});
+        const clearOpts = opts ?? {};
+        const serialized = JSON.stringify(clearOpts);
         await runEffectPromise(
           driver.evaluate(
             `((clearOpts) => {
@@ -2701,6 +2702,15 @@ export function createPromiseApp<T extends string = string, R extends string = s
               }
               if (clearOpts.sessionStorage !== false) {
                 try { window.sessionStorage.clear(); } catch {}
+              }
+              if (clearOpts.cookies !== false) {
+                for (const pair of document.cookie.split(';')) {
+                  const eqIdx = pair.indexOf('=');
+                  const name = (eqIdx >= 0 ? pair.slice(0, eqIdx) : pair).trim();
+                  if (name) {
+                    document.cookie = name + '=; expires=Thu, 01 Jan 1970 00:00:00 GMT; path=/';
+                  }
+                }
               }
             })(${serialized})`,
           ),

@@ -369,13 +369,14 @@ describe.each(engines)("storage, network, and navigation parity — %s", (_name,
       ]`),
     ).toEqual(["local", "session", expect.stringContaining("parity-auth=cookie")]);
 
-    await app.clearStorage({ localStorage: true, sessionStorage: true });
+    await app.clearStorage({ localStorage: true, sessionStorage: true, cookies: true });
     expect(
       await app.evaluate<(string | null)[]>(`[
         window.localStorage.getItem('parity-token'),
         window.sessionStorage.getItem('parity-step')
       ]`),
     ).toEqual([null, null]);
+    expect(await app.evaluate<string>(`document.cookie`)).not.toContain("parity-auth=");
   });
 
   test("mocks fetch responses and blocks subresources before they reach the server", async () => {
