@@ -500,6 +500,15 @@ function settleResolvedElement<T extends string, R extends string>(
   });
 }
 
+function canBlockCrossChannelPolling(platform: Platform | undefined): boolean {
+  return (
+    platform === "web" ||
+    platform === "electron" ||
+    platform === "electrobun" ||
+    platform === "wasm"
+  );
+}
+
 function tryReactivePollWait<T extends string, R extends string>(
   driver: RawDriverService<T, R>,
   reactiveDomSelector: Selector | null,
@@ -510,7 +519,12 @@ function tryReactivePollWait<T extends string, R extends string>(
   opts?: WaitOptions,
 ): Effect.Effect<"mounted" | "fail-fast" | "continue"> {
   const domChannel = driver.domChannel;
-  if (reactiveDomSelector === null || !domChannel?.isConnected() || !domChannel.waitForSelector) {
+  if (
+    reactiveDomSelector === null ||
+    !canBlockCrossChannelPolling(opts?.platform) ||
+    !domChannel?.isConnected() ||
+    !domChannel.waitForSelector
+  ) {
     return Effect.succeed("continue");
   }
   const remaining = Math.max(0, timeout - (Date.now() - start));
@@ -910,7 +924,12 @@ export function waitForNotVisible<T extends string = string, R extends string = 
     const domChannel = driver.domChannel;
     const hiddenDomSelector = asReactiveDomSelector(selector, opts?.platform);
 
-    if (hiddenDomSelector !== null && domChannel?.isConnected() && domChannel.waitForHidden) {
+    if (
+      hiddenDomSelector !== null &&
+      canBlockCrossChannelPolling(opts?.platform) &&
+      domChannel?.isConnected() &&
+      domChannel.waitForHidden
+    ) {
       const hidden = yield* tryReactiveWaitForHidden(
         domChannel,
         hiddenDomSelector,

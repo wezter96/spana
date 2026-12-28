@@ -517,3 +517,89 @@ describe("hierarchy cache integration", () => {
     expect(getDumpCount()).toBe(1);
   });
 });
+
+describe("hybrid native fallback", () => {
+  test("does not block mobile native polling behind a DOM-only reactive wait", async () => {
+    let waitForSelectorCalls = 0;
+    const target = createElement({ id: "native-control", text: "Native ready" });
+    const start = Date.now();
+    const { driver } = createDriver([createElement()]);
+    const driverWithDom = {
+      ...driver,
+      dumpHierarchy: Effect.sync(() =>
+        JSON.stringify(
+          Date.now() - start >= 30 ? createElement({ children: [target] }) : createElement(),
+        ),
+      ),
+      domChannel: {
+        kind: "bridge" as const,
+        isConnected: () => true,
+        connect: async () => {},
+        disconnect: async () => {},
+        evaluate: async () => {
+          throw new Error("not implemented");
+        },
+        query: async () => [],
+        waitForSelector: async () => {
+          waitForSelectorCalls += 1;
+          await new Promise((resolve) => setTimeout(resolve, 150));
+          return [];
+        },
+        tapDom: async () => false,
+      },
+    };
+
+    const element = await runEffectPromise(
+      waitForElement(driverWithDom, { testID: "native-control" }, parse, {
+        timeout: 180,
+        pollInterval: 20,
+        initialPollInterval: 20,
+        platform: "android",
+        diagnoseOnTimeout: false,
+      }),
+    );
+
+    expect(element.text).toBe("Native ready");
+    expect(waitForSelectorCalls).toBe(0);
+  });
+
+  test("does not accept a DOM-only hidden result while a mobile native control remains visible", async () => {
+    let waitForHiddenCalls = 0;
+    const target = createElement({ id: "loading-native", text: "Native loading" });
+    const { driver } = createDriver([createElement({ children: [target] })]);
+    const driverWithDom = {
+      ...driver,
+      domChannel: {
+        kind: "bridge" as const,
+        isConnected: () => true,
+        connect: async () => {},
+        disconnect: async () => {},
+        evaluate: async () => {
+          throw new Error("not implemented");
+        },
+        query: async () => [],
+        waitForHidden: async () => {
+          waitForHiddenCalls += 1;
+          await new Promise((resolve) => setTimeout(resolve, 10));
+          return true;
+        },
+        tapDom: async () => false,
+      },
+    };
+
+    const result = await runEffectPromise(
+      Effect.result(
+        waitForNotVisible(driverWithDom, { testID: "loading-native" }, parse, {
+          timeout: 40,
+          pollInterval: 5,
+          initialPollInterval: 5,
+          platform: "ios",
+        }),
+      ),
+    );
+
+    const failure = unwrapFailure(result);
+    expect(failure).toBeInstanceOf(WaitTimeoutError);
+    expect(waitForHiddenCalls).toBe(0);
+  });
+});
