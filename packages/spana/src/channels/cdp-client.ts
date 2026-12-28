@@ -388,6 +388,51 @@ function parseJsonRecord(raw: string): CdpJsonObject | null {
   return isCdpJsonObject(parsed) ? parsed : null;
 }
 
+const MAX_CACHED_INIT_SCRIPTS = 16;
+const cachedInitScriptSources = new Map<string, string>();
+
+function serializeInitScriptSource(source: string): string {
+  const hit = cachedInitScriptSources.get(source);
+  if (hit !== undefined) return hit;
+  const encoded = JSON.stringify(source);
+  if (cachedInitScriptSources.size >= MAX_CACHED_INIT_SCRIPTS) {
+    const oldest = cachedInitScriptSources.keys().next().value;
+    if (oldest !== undefined) cachedInitScriptSources.delete(oldest);
+  }
+  cachedInitScriptSources.set(source, encoded);
+  return encoded;
+}
+
+function serializeCdpCommandPayload(
+  payload: CdpCommandPayload | CdpJsonObject,
+  id: number,
+  method: string,
+  sessionId: string | undefined,
+): string {
+  if (method === "Page.addScriptToEvaluateOnNewDocument") {
+    const rawParams: unknown = "params" in payload ? payload.params : undefined;
+    if (isRecord(rawParams)) {
+      const keys = Object.keys(rawParams);
+      const source = rawParams["source"];
+      if (
+        keys.length === 1 &&
+        keys[0] === "source" &&
+        typeof source === "string" &&
+        source.length >= 1024
+      ) {
+        const encodedSource = serializeInitScriptSource(source);
+        return sessionId !== undefined
+          ? `{"id":${id},"method":"Page.addScriptToEvaluateOnNewDocument","params":{"source":${encodedSource}},"sessionId":${JSON.stringify(sessionId)}}`
+          : `{"id":${id},"method":"Page.addScriptToEvaluateOnNewDocument","params":{"source":${encodedSource}}}`;
+      }
+    }
+  }
+  if ("id" in payload) {
+    payload.id = id;
+  }
+  return JSON.stringify(payload);
+}
+
 function extractParsedWsMessage(event: MinimalWebSocketEvent): CdpJsonObject | null {
   if (isCdpJsonObject(event.parsed)) {
     return event.parsed;
@@ -712,8 +757,7 @@ export class CdpWebSocketMultiplexer {
       ...ifDefined(sessionId, (value) => ({ sessionId: value })),
       ...ifDefined(browserContextId, (value) => ({ browserContextId: value })),
     });
-    parsed["id"] = globalId;
-    const serialized = JSON.stringify(parsed);
+    const serialized = serializeCdpCommandPayload(parsed, globalId, method, sessionId);
 
     if (this.realWs && this.state === WS_OPEN) {
       this.realWs.send(serialized);
@@ -2094,7 +2138,7 @@ export class CdpDomChannel implements DomChannel {
     if (ws.sendParsed) {
       ws.sendParsed(payload);
     } else {
-      ws.send(JSON.stringify(payload));
+      ws.send(serializeCdpCommandPayload(payload, payload.id, payload.method, payload.sessionId));
     }
   }
 

@@ -3,6 +3,7 @@ import { createHmac, randomBytes } from "node:crypto";
 import type { Schema } from "effect";
 import { z } from "zod";
 import { createCdpDomChannel, selectCdpTarget, type MinimalWebSocket } from "./cdp-client.js";
+import { buildEvaluateExpression, SPANA_INJECTED_RUNTIME_SCRIPT } from "./dom-channel.js";
 import {
   createAndroidWebViewCdpChannel,
   parseAndroidWebViewSockets,
@@ -590,6 +591,67 @@ describe("SpanaBridgeChannel real RFC 6455 WebSocket server round-trip", () => {
       createWebSocket: () => fakeSocket,
     });
     expect(await cdp.evaluate<number>("3 + 4")).toBe(7);
+    await cdp.disconnect();
+  });
+
+  test("buildEvaluateExpression preserves top-level return wrapping and skips IIFE/async", () => {
+    expect(buildEvaluateExpression("return 1 + 2")).toBe("(function(){ return 1 + 2 })()");
+    expect(buildEvaluateExpression("(() => { return 42; })()")).toBe("(() => { return 42; })()");
+    expect(buildEvaluateExpression("async () => { return 42; }")).toBe(
+      "async () => { return 42; }",
+    );
+    expect(buildEvaluateExpression("document.title")).toBe("document.title");
+  });
+
+  test("CdpDomChannel serializes repeated large addScriptToEvaluateOnNewDocument payloads identically", async () => {
+    const sent: string[] = [];
+    const listeners = new Map<string, Array<WsListener>>();
+    const emit = (type: string, event: { data?: string } = {}) => {
+      for (const fn of listeners.get(type) ?? []) fn(event);
+    };
+    const fakeSocket: MinimalWebSocket = {
+      readyState: 1,
+      addEventListener(type, listener) {
+        const list = listeners.get(type) ?? [];
+        list.push(listener);
+        listeners.set(type, list);
+      },
+      send(data: string) {
+        sent.push(data);
+        const parsed = parseRpcRequest(data);
+        queueMicrotask(() =>
+          emit("message", { data: JSON.stringify({ id: parsed.id, result: { identifier: "1" } }) }),
+        );
+      },
+      close() {
+        emit("close");
+      },
+    };
+    const cdp = createCdpDomChannel({
+      endpointUrl: "http://127.0.0.1:9222",
+      webSocketUrl: "ws://127.0.0.1:9222/page/1",
+      createWebSocket: () => fakeSocket,
+    });
+    await cdp.sendCommand("Page.addScriptToEvaluateOnNewDocument", {
+      source: SPANA_INJECTED_RUNTIME_SCRIPT,
+    });
+    await cdp.sendCommand(
+      "Page.addScriptToEvaluateOnNewDocument",
+      { source: SPANA_INJECTED_RUNTIME_SCRIPT },
+      "sess-1",
+    );
+    expect(sent).toHaveLength(2);
+    expect(JSON.parse(sent[0] ?? "")).toEqual({
+      id: 1,
+      method: "Page.addScriptToEvaluateOnNewDocument",
+      params: { source: SPANA_INJECTED_RUNTIME_SCRIPT },
+    });
+    expect(JSON.parse(sent[1] ?? "")).toEqual({
+      id: 2,
+      method: "Page.addScriptToEvaluateOnNewDocument",
+      params: { source: SPANA_INJECTED_RUNTIME_SCRIPT },
+      sessionId: "sess-1",
+    });
     await cdp.disconnect();
   });
 });

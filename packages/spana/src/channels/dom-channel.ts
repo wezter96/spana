@@ -472,6 +472,7 @@ function skipCommentOrLiteral(code: string, index: number, ch: string): number |
 }
 
 function hasTopLevelReturn(code: string): boolean {
+  if (!code.includes("return")) return false;
   let depth = 0;
   for (let i = 0; i < code.length; i++) {
     const ch = code.charAt(i);
@@ -505,7 +506,7 @@ export function buildEvaluateExpression(
     return `(${script.toString()})(${serializedArgs})`;
   }
   const trimmed = script.trim();
-  if (hasTopLevelReturn(trimmed) && !trimmed.startsWith("(") && !trimmed.startsWith("async")) {
+  if (!trimmed.startsWith("(") && !trimmed.startsWith("async") && hasTopLevelReturn(trimmed)) {
     const serializedArgs = args.map((a) => serializeEvaluateArg(a)).join(", ");
     return `(function(){ ${trimmed} })(${serializedArgs})`;
   }
@@ -3858,7 +3859,31 @@ export const SPANA_RUNTIME_MISSING_SENTINEL = "__SPANA_RT_MISSING__";
  * Cuts per-action CDP `Runtime.evaluate` payload by ~100× (~8 KB → ~70 bytes)
  * and lets V8 TurboFan JIT-compile the selector & actionability helpers once.
  */
-export const SPANA_INJECTED_RUNTIME_SCRIPT = `(function() {
+function compactInjectedScript(source: string): string {
+  const bunObj: unknown = Reflect.get(globalThis, "Bun");
+  if (bunObj && typeof bunObj === "object") {
+    const TranspilerCtor: unknown = Reflect.get(bunObj, "Transpiler");
+    if (typeof TranspilerCtor === "function") {
+      try {
+        const transpiler: unknown = Reflect.construct(TranspilerCtor, [
+          { loader: "js", minifyWhitespace: true },
+        ]);
+        if (transpiler && typeof transpiler === "object") {
+          const transformSync: unknown = Reflect.get(transpiler, "transformSync");
+          if (typeof transformSync === "function") {
+            const out: unknown = Reflect.apply(transformSync, transpiler, [source]);
+            if (typeof out === "string" && out.length > 0) return out;
+          }
+        }
+      } catch {
+        // Fallback to raw source if transpiler is unavailable or fails
+      }
+    }
+  }
+  return source;
+}
+
+export const SPANA_INJECTED_RUNTIME_SCRIPT = compactInjectedScript(`(function() {
   if (typeof window === "undefined") return true;
   if (typeof location === "undefined" || location.href !== "about:blank") {
     ${SPANA_WASM_HOOK_SCRIPT}
@@ -4903,7 +4928,7 @@ export const SPANA_INJECTED_RUNTIME_SCRIPT = `(function() {
     runBatch: runBatch
   };
   return true;
-})();`;
+})();`);
 
 export type InjectedRuntimeMethod =
   | "query"
