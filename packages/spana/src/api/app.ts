@@ -2720,11 +2720,21 @@ export function createPromiseApp<T extends string = string, R extends string = s
               }
               if (clearOpts.cookies !== false) {
                 try {
+                  const pathname = window.location.pathname || '/';
+                  const paths = new Set(['/', pathname]);
+                  for (let i = 1; i < pathname.length; i++) {
+                    if (pathname[i] === '/') {
+                      paths.add(pathname.slice(0, i));
+                      paths.add(pathname.slice(0, i + 1));
+                    }
+                  }
                   for (const pair of document.cookie.split(';')) {
                     const eqIdx = pair.indexOf('=');
                     const name = (eqIdx >= 0 ? pair.slice(0, eqIdx) : pair).trim();
                     if (name) {
-                      document.cookie = name + '=; expires=Thu, 01 Jan 1970 00:00:00 GMT; path=/';
+                      for (const path of paths) {
+                        document.cookie = name + '=; expires=Thu, 01 Jan 1970 00:00:00 GMT; path=' + path;
+                      }
                     }
                   }
                 } catch {}
