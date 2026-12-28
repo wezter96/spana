@@ -279,6 +279,52 @@ describe("in-page actionability & zero-polling DOM waits", () => {
     ]);
   });
 
+  test("coordinator falls back to bridge query when CSP blocks reactive eval", async () => {
+    const match = {
+      id: "status",
+      tag: "div",
+      text: "Saved",
+      textContent: "Saved",
+      rect: { x: 0, y: 0, width: 100, height: 24 },
+      scrollX: 0,
+      scrollY: 0,
+      devicePixelRatio: 1,
+      viewportWidth: 1280,
+      viewportHeight: 720,
+      visible: true,
+      enabled: true,
+      clickable: true,
+    };
+    let waitForMatchCalls = 0;
+    const domChannel: DomChannel = {
+      kind: "bridge",
+      isConnected: () => true,
+      connect: async () => {},
+      disconnect: async () => {},
+      evaluate: async () => {
+        throw new Error("not implemented");
+      },
+      query: async () => [match],
+      waitForMatch: async () => {
+        waitForMatchCalls += 1;
+        throw new Error(
+          "EvalError: Evaluating a string as JavaScript violates the following Content Security Policy directive because 'unsafe-eval' is not allowed",
+        );
+      },
+      tapDom: async () => true,
+    };
+    const driver = createBaseDriver(domChannel);
+    const coord = createCoordinator(driver, {
+      parse: parseElement,
+      platform: "web",
+    });
+
+    await runEffectPromise(
+      coord.assertText({ testID: "status" }, "Saved", { timeout: 200, pollInterval: 10 }),
+    );
+    expect(waitForMatchCalls).toBe(1);
+  });
+
   test("coordinator.fill uses atomic 1-RTT domChannel.fillDom on web", async () => {
     const filled: Array<{ sel: unknown; val: string }> = [];
     const domChannel: DomChannel = {

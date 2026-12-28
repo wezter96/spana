@@ -297,6 +297,13 @@ function isMissingIframeError(msg: string | undefined): boolean {
   return msg !== undefined && /Iframe matching .* not found/i.test(msg);
 }
 
+function isDynamicCompilationBlockedError(msg: string | undefined): boolean {
+  return (
+    msg !== undefined &&
+    (/content security policy/i.test(msg) || /unsafe-eval/i.test(msg) || /\bEvalError\b/.test(msg))
+  );
+}
+
 function formatOptionalReactiveDetail(
   lastActual: string | undefined,
   lastReactiveError: string | undefined,
@@ -363,6 +370,8 @@ function runReactiveDomMatchLoop(params: {
           detail: ` (${lastReactiveError})`,
           selector: originalSelector,
         });
+      } else if (isDynamicCompilationBlockedError(lastReactiveError)) {
+        return "fallback";
       }
       if (Date.now() >= deadline) break;
       yield* sleepUntilDeadline(60, deadline);
