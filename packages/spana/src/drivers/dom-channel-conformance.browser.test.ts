@@ -24,7 +24,8 @@ function conformancePage(reactive: boolean): string {
     <div data-testid="spinner">Loading</div>
   </form>
   <div id="shadow-host"></div>
-  <iframe id="frame" data-testid="frame" title="payment frame"></iframe>
+  <iframe id="frame" data-testid="frame" title="payment frame" src="/frame-one"></iframe>
+  <iframe id="frame-two" title="second payment frame" src="/frame-two"></iframe>
   <div style="height:1100px"></div>
   <button data-testid="below-fold">Below fold</button>
   <script>
@@ -38,7 +39,6 @@ function conformancePage(reactive: boolean): string {
     email.addEventListener('change', () => window.__inputEvents.push('change'));
     const shadow = document.getElementById('shadow-host').attachShadow({ mode: 'open' });
     shadow.innerHTML = '<button data-testid="shadow-save">Shadow Save</button>';
-    document.getElementById('frame').srcdoc = '<button data-testid="frame-save">Frame Save</button>';
     ${
       reactive
         ? `setTimeout(() => {
@@ -62,9 +62,17 @@ let cdpDriver: RawDriverService;
 let pwDriver: RawDriverService;
 
 beforeAll(async () => {
-  server = http.createServer((_req, res) => {
+  server = http.createServer((req, res) => {
     res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
-    res.end(conformancePage(_req.url?.includes("reactive=1") === true));
+    if (req.url?.startsWith("/frame-one") === true) {
+      res.end('<button data-testid="frame-save">Frame Save</button>');
+      return;
+    }
+    if (req.url?.startsWith("/frame-two") === true) {
+      res.end('<button data-testid="frame-save">Frame Save Two</button>');
+      return;
+    }
+    res.end(conformancePage(req.url?.includes("reactive=1") === true));
   });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", () => resolve()));
   const addr = server.address();
@@ -76,9 +84,12 @@ beforeAll(async () => {
       cdpUrl: browser.browserWsUrl,
       baseUrl: base,
       useBrowserContexts: true,
+      waitUntil: "load",
     }),
   );
-  pwDriver = await runEffectPromise(makePlaywrightDriver({ headless: true, baseUrl: base }));
+  pwDriver = await runEffectPromise(
+    makePlaywrightDriver({ headless: true, baseUrl: base, waitUntil: "load" }),
+  );
 }, 30_000);
 
 afterAll(async () => {
@@ -156,8 +167,8 @@ describe.each(engines)("browser-backed DOM channel conformance — %s", (_name, 
     expect(shadowMatches[0]?.inShadowDom).toBe(true);
 
     const frameMatches = await channel.query({ testID: "frame-save" });
-    expect(frameMatches).toHaveLength(1);
-    expect(frameMatches[0]?.inIframe).toBe(true);
+    expect(frameMatches).toHaveLength(2);
+    expect(frameMatches.every((match) => match.inIframe)).toBe(true);
   });
 
   test("performs tap, fill, focus, and scroll-into-view DOM actions", async () => {
@@ -186,6 +197,19 @@ describe.each(engines)("browser-backed DOM channel conformance — %s", (_name, 
     const match = await scrollIntoView({ testID: "below-fold" });
     expect(match).toMatchObject({ id: "below-fold", visible: true });
     expect(await channel.evaluate<number>("window.scrollY")).toBeGreaterThan(0);
+  });
+
+  test("honors indexed frame selectors without blocking on missing frames", async () => {
+    const channel = await openConformancePage(getDriver());
+    const focusDom = requireFocusDom(channel);
+    expect(await focusDom({ testID: "frame-save", frame: { css: "iframe", nth: 1 } })).toBe(true);
+    expect(
+      await channel.evaluate<string>(
+        `document.querySelectorAll('iframe')[1].contentDocument.activeElement?.dataset.testid`,
+      ),
+    ).toBe("frame-save");
+
+    expect(await focusDom({ testID: "frame-save", frame: { css: "iframe.missing" } })).toBe(false);
   });
 
   test("runs reactive selector, hidden, and text assertions in page", async () => {

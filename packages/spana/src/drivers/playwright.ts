@@ -763,6 +763,32 @@ function splitFrameSelector(selector: Selector): { frame: Selector; inner: Selec
   return { frame, inner };
 }
 
+function frameHandleIndex(frameSel: Selector, count: number): number {
+  if (typeof frameSel === "object" && !("point" in frameSel)) {
+    if (frameSel.first) return 0;
+    if (frameSel.last) return count - 1;
+    if (typeof frameSel.nth === "number") {
+      return frameSel.nth < 0 ? count + frameSel.nth : frameSel.nth;
+    }
+  }
+  return 0;
+}
+
+async function frameElementHandle(page: Page, frameSel: Selector) {
+  const handles = await page
+    .locator(selectorToFrameCss(frameSel))
+    .elementHandles()
+    .catch(() => []);
+  const index = frameHandleIndex(frameSel, handles.length);
+  const selected = index >= 0 && index < handles.length ? handles[index] : undefined;
+  await Promise.all(
+    handles
+      .filter((handle) => handle !== selected)
+      .map((handle) => handle.dispose().catch(() => undefined)),
+  );
+  return selected ?? null;
+}
+
 function isDomElementMatch(value: unknown): value is DomElementMatch {
   if (!isRecord(value)) return false;
   const rect = value["rect"];
@@ -2292,12 +2318,7 @@ export const makePlaywrightDriver: (
       const split = splitFrameSelector(selector);
       if (!split) return [];
       const { frame: frameSel, inner: innerSel } = split;
-      const frameCss = selectorToFrameCss(frameSel);
-      const iframeHandle = await page
-        .locator(frameCss)
-        .first()
-        .elementHandle()
-        .catch(() => null);
+      const iframeHandle = await frameElementHandle(page, frameSel);
       if (!iframeHandle) return [];
       const [contentFrame, frameBox] = await Promise.all([
         iframeHandle.contentFrame().catch(() => null),
@@ -2415,11 +2436,7 @@ export const makePlaywrightDriver: (
               ) {
                 return parentRes.value;
               }
-              const iframeHandle = await page
-                .locator(selectorToFrameCss(frameSelector))
-                .first()
-                .elementHandle()
-                .catch(() => null);
+              const iframeHandle = await frameElementHandle(page, frameSelector);
               const cf = iframeHandle ? await iframeHandle.contentFrame().catch(() => null) : null;
               if (!cf) {
                 throw new Error(`Iframe matching ${JSON.stringify(frameSelector)} not found`);
@@ -2483,11 +2500,7 @@ export const makePlaywrightDriver: (
               if (res) return true;
               const split = splitFrameSelector(selector);
               if (split) {
-                const iframeHandle = await page
-                  .locator(selectorToFrameCss(split.frame))
-                  .first()
-                  .elementHandle()
-                  .catch(() => null);
+                const iframeHandle = await frameElementHandle(page, split.frame);
                 const cf = iframeHandle
                   ? await iframeHandle.contentFrame().catch(() => null)
                   : null;
@@ -2520,11 +2533,7 @@ export const makePlaywrightDriver: (
               if (res) return true;
               const split = splitFrameSelector(selector);
               if (split) {
-                const iframeHandle = await page
-                  .locator(selectorToFrameCss(split.frame))
-                  .first()
-                  .elementHandle()
-                  .catch(() => null);
+                const iframeHandle = await frameElementHandle(page, split.frame);
                 const cf = iframeHandle
                   ? await iframeHandle.contentFrame().catch(() => null)
                   : null;
@@ -2546,11 +2555,7 @@ export const makePlaywrightDriver: (
               if (res) return true;
               const split = splitFrameSelector(selector);
               if (split) {
-                const iframeHandle = await page
-                  .locator(selectorToFrameCss(split.frame))
-                  .first()
-                  .elementHandle()
-                  .catch(() => null);
+                const iframeHandle = await frameElementHandle(page, split.frame);
                 const cf = iframeHandle
                   ? await iframeHandle.contentFrame().catch(() => null)
                   : null;
