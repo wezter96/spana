@@ -36,7 +36,11 @@ describe("createRedactor", () => {
     const r = createRedactor({ redactEnv: false });
     expect(r.redact("token=eyJhbGciOiJIUzI1NiJ9.payload.signature")).toBe("token=***");
     expect(r.redact("token=ab12cd34ef56.gh78ij90kl12.mn34op56qr78")).toBe("token=***");
+    expect(r.redact("authToken=ab12cd34ef56.gh78ij90kl12.mn34op56qr78")).toBe("authToken=***");
     expect(r.redact("key: checkout.payment.submit")).toBe("key: checkout.payment.submit");
+    expect(r.redact("designToken: color.background.primary")).toBe(
+      "designToken: color.background.primary",
+    );
   });
 
   it("redacts literal secrets added via addSecret", () => {
