@@ -41,7 +41,7 @@ function conformancePage(reactive: boolean, lateFrame: boolean): string {
     email.addEventListener('input', () => window.__inputEvents.push('input'));
     email.addEventListener('change', () => window.__inputEvents.push('change'));
     const shadow = document.getElementById('shadow-host').attachShadow({ mode: 'open' });
-    shadow.innerHTML = '<button data-testid="shadow-save">Shadow Save</button><iframe class="shadow-cross-frame" src="${crossBase}/frame-visible"></iframe>';
+    shadow.innerHTML = '<button data-testid="shadow-save">Shadow Save</button><iframe class="shadow-cross-frame nested-order-frame" src="${crossBase}/frame-visible"></iframe>';
     ${
       reactive
         ? `setTimeout(() => {
@@ -79,7 +79,9 @@ beforeAll(async () => {
   const handler: http.RequestListener = (req, res) => {
     res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
     if (req.url?.startsWith("/frame-one") === true) {
-      res.end('<button data-testid="frame-save">Frame Save</button>');
+      res.end(
+        `<button data-testid="frame-save">Frame Save</button><iframe class="nested-cross-frame nested-order-frame" src="${crossBase}/frame-visible"></iframe>`,
+      );
       return;
     }
     if (req.url?.startsWith("/frame-two") === true) {
@@ -359,4 +361,28 @@ test("Playwright evaluateInFrame falls back to a hidden indexed iframe when none
       "window.location.pathname",
     ),
   ).toBe("/frame-hidden");
+});
+
+test("Playwright evaluateInFrame matches a descendant iframe inside an open shadow root", async () => {
+  const channel = await openConformancePage(pwDriver);
+  const evaluateInFrame = requireEvaluateInFrame(channel);
+
+  expect(
+    await evaluateInFrame<string>(
+      { css: "#shadow-host iframe.shadow-cross-frame" },
+      "window.location.pathname",
+    ),
+  ).toBe("/frame-visible");
+});
+
+test("Playwright evaluateInFrame does not let nested iframe probes block a top-level indexed frame", async () => {
+  const channel = await openConformancePage(pwDriver);
+  const evaluateInFrame = requireEvaluateInFrame(channel);
+
+  expect(
+    await evaluateInFrame<string>(
+      { css: "iframe.nested-order-frame", last: true },
+      "window.location.pathname",
+    ),
+  ).toBe("/frame-visible");
 });
