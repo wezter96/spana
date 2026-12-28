@@ -35,7 +35,12 @@ import type {
   VirtualCredential,
   VirtualCredentialInput,
 } from "./raw-driver.js";
-import { CdpDomChannel, type CdpJsonObject, type CdpJsonValue } from "../channels/cdp-client.js";
+import {
+  CdpDomChannel,
+  INJECTED_RUNTIME_PARAMS,
+  type CdpJsonObject,
+  type CdpJsonValue,
+} from "../channels/cdp-client.js";
 import { navigateWithStallRecovery } from "./cdp-navigate.js";
 import {
   buildDomAriaSnapshotScript,
@@ -854,7 +859,11 @@ export const makeLightweightCdpDriver = Effect.fn("Spana.makeLightweightCdpDrive
 
   const addInitScriptBestEffort = (sessionId: string | null, source: string) =>
     cdpChannel
-      .sendCommand("Page.addScriptToEvaluateOnNewDocument", { source }, sessionId)
+      .sendCommand(
+        "Page.addScriptToEvaluateOnNewDocument",
+        source === SPANA_INJECTED_RUNTIME_SCRIPT ? INJECTED_RUNTIME_PARAMS : { source },
+        sessionId,
+      )
       .catch(() => {});
 
   const resolveSessionViewportMetrics = (includeFlowState: boolean) =>

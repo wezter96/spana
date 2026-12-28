@@ -2,7 +2,12 @@ import { describe, expect, test } from "bun:test";
 import { createHmac, randomBytes } from "node:crypto";
 import type { Schema } from "effect";
 import { z } from "zod";
-import { createCdpDomChannel, selectCdpTarget, type MinimalWebSocket } from "./cdp-client.js";
+import {
+  createCdpDomChannel,
+  INJECTED_RUNTIME_PARAMS,
+  selectCdpTarget,
+  type MinimalWebSocket,
+} from "./cdp-client.js";
 import { buildEvaluateExpression, SPANA_INJECTED_RUNTIME_SCRIPT } from "./dom-channel.js";
 import {
   createAndroidWebViewCdpChannel,
@@ -632,22 +637,17 @@ describe("SpanaBridgeChannel real RFC 6455 WebSocket server round-trip", () => {
       webSocketUrl: "ws://127.0.0.1:9222/page/1",
       createWebSocket: () => fakeSocket,
     });
-    await cdp.sendCommand("Page.addScriptToEvaluateOnNewDocument", {
-      source: SPANA_INJECTED_RUNTIME_SCRIPT,
-    });
+    await cdp.sendCommand("Page.addScriptToEvaluateOnNewDocument", INJECTED_RUNTIME_PARAMS);
     await cdp.sendCommand(
       "Page.addScriptToEvaluateOnNewDocument",
-      { source: SPANA_INJECTED_RUNTIME_SCRIPT },
+      INJECTED_RUNTIME_PARAMS,
       "sess-1",
     );
     // Params that serialize themselves keep every field they return.
-    class IsolatedRuntime {
-      source = SPANA_INJECTED_RUNTIME_SCRIPT;
-      toJSON() {
-        return { source: this.source, worldName: "isolated" };
-      }
-    }
-    await cdp.sendCommand("Page.addScriptToEvaluateOnNewDocument", new IsolatedRuntime());
+    const custom = Object.defineProperty({ source: SPANA_INJECTED_RUNTIME_SCRIPT }, "toJSON", {
+      value: () => ({ source: SPANA_INJECTED_RUNTIME_SCRIPT, worldName: "isolated" }),
+    });
+    await cdp.sendCommand("Page.addScriptToEvaluateOnNewDocument", custom);
     expect(sent).toHaveLength(3);
     expect(JSON.parse(sent[2] ?? "")).toEqual({
       id: 3,

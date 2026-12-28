@@ -388,17 +388,9 @@ function parseJsonRecord(raw: string): CdpJsonObject | null {
   return isCdpJsonObject(parsed) ? parsed : null;
 }
 
-// Spana registers its own runtime on every target, so encode it once. User scripts are never cached.
-let encodedInjectedRuntime: string | undefined;
-
-function isInjectedRuntimeParams(params: unknown): boolean {
-  return (
-    isRecord(params) &&
-    Object.getPrototypeOf(params) === Object.prototype &&
-    Object.keys(params).length === 1 &&
-    params["source"] === SPANA_INJECTED_RUNTIME_SCRIPT
-  );
-}
+/** Params that register Spana's own runtime. Matched by identity, so it is encoded only once. */
+export const INJECTED_RUNTIME_PARAMS = Object.freeze({ source: SPANA_INJECTED_RUNTIME_SCRIPT });
+let encodedInjectedRuntimeParams: string | undefined;
 
 function serializeCdpCommandPayload(
   payload: CdpCommandPayload | CdpJsonObject,
@@ -406,14 +398,10 @@ function serializeCdpCommandPayload(
   method: string,
   sessionId: string | undefined,
 ): string {
-  if (
-    method === "Page.addScriptToEvaluateOnNewDocument" &&
-    "params" in payload &&
-    isInjectedRuntimeParams(payload.params)
-  ) {
-    encodedInjectedRuntime ??= JSON.stringify(SPANA_INJECTED_RUNTIME_SCRIPT);
+  if (payload.params === INJECTED_RUNTIME_PARAMS) {
+    encodedInjectedRuntimeParams ??= JSON.stringify(INJECTED_RUNTIME_PARAMS);
     const session = sessionId === undefined ? "" : `,"sessionId":${JSON.stringify(sessionId)}`;
-    return `{"id":${id},"method":"${method}","params":{"source":${encodedInjectedRuntime}}${session}}`;
+    return `{"id":${id},"method":${JSON.stringify(method)},"params":${encodedInjectedRuntimeParams}${session}}`;
   }
   if ("id" in payload) {
     payload.id = id;
