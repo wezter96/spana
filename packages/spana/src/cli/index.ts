@@ -779,15 +779,27 @@ if (command === "test") {
   } catch {}
 
   if (jsonMode) {
+    const data = {
+      path,
+      valid: errorCount === 0,
+      flowCount,
+      errorCount,
+      warningCount,
+      issues: results,
+    };
     printMachinePayload(
-      createMachineSuccess("validate", {
-        path,
-        valid: errorCount === 0,
-        flowCount,
-        errorCount,
-        warningCount,
-        issues: results,
-      }),
+      errorCount === 0
+        ? createMachineSuccess("validate", data)
+        : createMachineFailure(
+            "validate",
+            {
+              errorCode: "VALIDATION_FAILED",
+              message: `${errorCount} validation error(s) found in ${path}.`,
+              suggestedFix: "Fix the reported flow validation errors, then rerun `spana validate`.",
+              docsUrl: buildDocsUrl("/cli/agent-commands"),
+            },
+            data,
+          ),
     );
   } else if (errorCount === 0 && warningCount === 0) {
     console.log(`✓ ${flowCount} flow(s) valid`);

@@ -1183,14 +1183,29 @@ export async function runDoctorCommand(options: DoctorOptions): Promise<boolean>
   const report = await collectDoctorReport(options);
 
   if (options.json) {
-    const { createMachineSuccess, printMachinePayload } = await import("../machine.js");
+    const { buildDocsUrl, createMachineFailure, createMachineSuccess, printMachinePayload } =
+      await import("../machine.js");
+    const data = {
+      allGood: report.allGood,
+      checks: report.checks,
+      matrix: report.matrix,
+      warmDaemons: report.warmDaemons,
+    };
+    const failedCount = report.checks.filter((check) => check.status === "fail").length;
     printMachinePayload(
-      createMachineSuccess("doctor", {
-        allGood: report.allGood,
-        checks: report.checks,
-        matrix: report.matrix,
-        warmDaemons: report.warmDaemons,
-      }),
+      report.allGood
+        ? createMachineSuccess("doctor", data)
+        : createMachineFailure(
+            "doctor",
+            {
+              errorCode: "DOCTOR_CHECKS_FAILED",
+              message: `${failedCount} doctor check(s) failed.`,
+              suggestedFix:
+                "Inspect the failed checks, apply their fixes, then rerun `spana doctor`.",
+              docsUrl: buildDocsUrl("/cli/commands"),
+            },
+            data,
+          ),
       options.pretty,
     );
   } else {

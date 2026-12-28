@@ -28,8 +28,18 @@ export function createMachineSuccess(
   return { schemaVersion: MACHINE_SCHEMA_VERSION, command, success: true, data };
 }
 
-export function createMachineFailure(command: string, error: MachineError): MachinePayload {
-  return { schemaVersion: MACHINE_SCHEMA_VERSION, command, success: false, error };
+export function createMachineFailure(
+  command: string,
+  error: MachineError,
+  data?: Record<string, unknown>,
+): MachinePayload {
+  return {
+    schemaVersion: MACHINE_SCHEMA_VERSION,
+    command,
+    success: false,
+    error,
+    ...(data === undefined ? {} : { data }),
+  };
 }
 
 export function printMachinePayload(payload: MachinePayload, pretty?: boolean): void {
