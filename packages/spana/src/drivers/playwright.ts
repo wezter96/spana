@@ -786,7 +786,8 @@ async function waitForFrameMount(page: Page, frameSel: Selector): Promise<boolea
   const locator = page.locator(selectorToFrameCss(frameSel));
   let indexed = locator.first();
   if (typeof frameSel === "object" && !("point" in frameSel)) {
-    if (frameSel.last === true) indexed = locator.last();
+    if (frameSel.first === true) indexed = locator.first();
+    else if (frameSel.last === true) indexed = locator.last();
     else if (typeof frameSel.nth === "number") indexed = locator.nth(frameSel.nth);
   }
   return indexed.waitFor({ state: "attached" }).then(

@@ -388,6 +388,18 @@ test("Playwright evaluateInFrame falls back to a hidden indexed iframe when none
   ).toBe("/frame-hidden");
 });
 
+test("Playwright evaluateInFrame gives first precedence over an out-of-range index", async () => {
+  const channel = await openConformancePage(pwDriver);
+  const evaluateInFrame = requireEvaluateInFrame(channel);
+
+  expect(
+    await evaluateInFrame<string>(
+      { css: "iframe.cross-frame", first: true, nth: 99 },
+      "window.location.pathname",
+    ),
+  ).toBe("/frame-visible");
+});
+
 test("Playwright evaluateInFrame matches a descendant iframe inside an open shadow root", async () => {
   const channel = await openConformancePage(pwDriver);
   const evaluateInFrame = requireEvaluateInFrame(channel);
