@@ -222,6 +222,44 @@ describe("createFailureBundle", () => {
     }
   });
 
+  test("keeps counts and recent errors from valid diagnostics larger than the read guard", () => {
+    const dir = mkdtempSync(join(tmpdir(), "spana-failure-bundle-large-valid-"));
+    try {
+      writeFileSync(
+        join(dir, "console-logs.json"),
+        JSON.stringify([
+          { type: "error", text: "first failure" },
+          { type: "log", text: "x".repeat(300_000) },
+          { type: "error", text: "last failure" },
+        ]),
+      );
+      const steps: StepResult[] = [
+        {
+          command: "tap",
+          selector: { testID: "x" },
+          status: "failed",
+          durationMs: 1,
+          error: "boom",
+        },
+      ];
+      const bundle = createFailureBundle(
+        "large diagnostics",
+        "web",
+        steps,
+        { message: "boom", category: "unknown" },
+        dir,
+      );
+
+      expect(bundle.runtimeDiagnostics?.consoleErrorCount).toBe(2);
+      expect(bundle.runtimeDiagnostics?.recentConsoleErrors).toEqual([
+        "first failure",
+        "last failure",
+      ]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   test("ignores malformed or huge unreadable diagnostic JSON without leaking raw contents", () => {
     const dir = mkdtempSync(join(tmpdir(), "spana-failure-bundle-malformed-"));
     try {

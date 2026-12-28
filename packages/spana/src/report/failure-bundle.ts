@@ -1,13 +1,5 @@
 import { Option, Schema } from "effect";
-import {
-  closeSync,
-  existsSync,
-  openSync,
-  readFileSync,
-  readSync,
-  statSync,
-  writeFileSync,
-} from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join, basename } from "node:path";
 import { ifDefined, ifTruthy } from "../core/compact.js";
 import { isRecord } from "../core/type-guards.js";
@@ -269,22 +261,11 @@ function findStepPair(steps: StepResult[]): StepPair {
   };
 }
 
-function readOptionalFile(path: string, maxBytes?: number): string | null {
+function readOptionalFile(path: string): string | null {
   if (!existsSync(path)) return null;
   let content: string | null = null;
   try {
-    if (maxBytes !== undefined && statSync(path).size > maxBytes) {
-      const fd = openSync(path, "r");
-      try {
-        const buffer = Buffer.alloc(maxBytes);
-        const bytesRead = readSync(fd, buffer, 0, maxBytes, 0);
-        content = buffer.toString("utf8", 0, bytesRead);
-      } finally {
-        closeSync(fd);
-      }
-    } else {
-      content = readFileSync(path, "utf-8");
-    }
+    content = readFileSync(path, "utf-8");
   } catch (err) {
     if (process.env["SPANA_DEBUG"]) {
       process.stderr.write(`[spana] Failed to read optional file ${path}: ${String(err)}\n`);
@@ -293,7 +274,6 @@ function readOptionalFile(path: string, maxBytes?: number): string | null {
   return content;
 }
 
-const MAX_DIAGNOSTIC_FILE_BYTES = 256 * 1024;
 const MAX_DIAGNOSTIC_ENTRY_CHARS = 500;
 
 function sanitizeDiagnosticText(text: string): string {
@@ -341,7 +321,7 @@ function classifyConsoleLogEntry(entry: Schema.Json): ClassifiedConsoleEntry {
 }
 
 function parseConsoleLogDiagnostics(consolePath: string): ConsoleLogDiagnostics {
-  const raw = readOptionalFile(consolePath, MAX_DIAGNOSTIC_FILE_BYTES);
+  const raw = readOptionalFile(consolePath);
   if (!raw) return { errorCount: 0, warnCount: 0, recentErrors: [] };
 
   let errorCount = 0;
@@ -372,7 +352,7 @@ function formatJsErrorEntry(entry: Schema.Json): string | undefined {
 }
 
 function parseJsErrorDiagnostics(jsErrPath: string): JsErrorDiagnostics {
-  const raw = readOptionalFile(jsErrPath, MAX_DIAGNOSTIC_FILE_BYTES);
+  const raw = readOptionalFile(jsErrPath);
   if (!raw) return { errorCount: 0, recentErrors: [] };
 
   const parsed = Schema.decodeOption(JsonFromString)(raw);
