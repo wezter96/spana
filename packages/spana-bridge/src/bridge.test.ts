@@ -403,4 +403,31 @@ describe("Capacitor & Electron spana-bridge wrappers", () => {
 
     bridge.destroy();
   });
+
+  test("text selectors match button-like input values but not ordinary field values", () => {
+    const env = createFakeEnv();
+    const textInput: FakeDomElement = {
+      tagName: "INPUT",
+      value: "user@example.com",
+      childNodes: [],
+      getAttribute: (name: string) => (name === "type" ? "text" : null),
+    };
+    const submitInput: FakeDomElement = {
+      tagName: "INPUT",
+      value: "Send form",
+      childNodes: [],
+      getAttribute: (name: string) => (name === "type" ? "submit" : null),
+    };
+    env.fakeDoc.querySelectorAll = (sel: string) => (sel === "*" ? [textInput, submitInput] : []);
+
+    const bridge = initSpanaBridge({
+      reconnectDelayMs: 0,
+      env: { window: env.fakeWin, document: env.fakeDoc },
+    });
+
+    expect(bridge.query("user@example.com")).toHaveLength(0);
+    expect(bridge.query("Send form")).toHaveLength(1);
+
+    bridge.destroy();
+  });
 });

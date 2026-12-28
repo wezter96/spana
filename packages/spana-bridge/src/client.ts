@@ -577,7 +577,9 @@ function extractDirectText(node: BridgeDomElementLike): string {
 function matchesTextNode(node: BridgeDomElementLike, needle: string): boolean {
   const trimmed = extractDirectText(node);
   if (trimmed && trimmed.includes(needle)) return true;
-  if (node.tagName !== "INPUT" && node.tagName !== "BUTTON") return false;
+  if (node.tagName !== "INPUT") return false;
+  const type = (node.getAttribute?.("type") ?? "").toLowerCase();
+  if (type !== "button" && type !== "submit" && type !== "reset") return false;
   const inputVal = toBridgeString(node.value).toLowerCase();
   return Boolean(inputVal && inputVal.includes(needle));
 }
