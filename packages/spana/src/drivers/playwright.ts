@@ -12,6 +12,7 @@ import { basename, join } from "node:path";
 import { Effect, Option, Stream, Predicate, Schema } from "effect";
 import {
   buildDomFillScript,
+  buildDomFocusScript,
   buildDomFrameEvaluateScript,
   buildDomQueryScript,
   buildDomTapScript,
@@ -2508,6 +2509,32 @@ export const makePlaywrightDriver: (
                 res = await page.evaluate(callExpr);
               }
               return isDomElementMatch(res) ? res : null;
+            },
+            focusDom: async (selector) => {
+              const callExpr = buildInjectedCallScript("focus", selector);
+              let res = await page.evaluate(callExpr);
+              if (res === SPANA_RUNTIME_MISSING_SENTINEL) {
+                await page.evaluate(SPANA_INJECTED_RUNTIME_SCRIPT);
+                res = await page.evaluate(callExpr);
+              }
+              if (res) return true;
+              const split = splitFrameSelector(selector);
+              if (split) {
+                const iframeHandle = await page
+                  .locator(selectorToFrameCss(split.frame))
+                  .first()
+                  .elementHandle()
+                  .catch(() => null);
+                const cf = iframeHandle
+                  ? await iframeHandle.contentFrame().catch(() => null)
+                  : null;
+                if (cf) {
+                  return Boolean(
+                    await cf.evaluate(buildDomFocusScript(split.inner)).catch(() => false),
+                  );
+                }
+              }
+              return false;
             },
             tapDom: async (selector) => {
               const callExpr = buildInjectedCallScript("tap", selector);
