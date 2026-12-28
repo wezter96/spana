@@ -18,7 +18,7 @@ const builtinPatterns: RegExp[] = [
   /(?<=(?:Authorization|authorization)[:\s]+(?:Basic|Bearer)\s+)[A-Za-z0-9+/=_.-]+/g,
   // bs://app-id references are not secrets, but bstack access keys look like hex strings after ':'
   // Generic API key patterns: long hex/base64 strings following common key names
-  /(?<=(?:key|token|secret|password|apiKey|api_key|accessKey|access_key)[=:\s"']+)[A-Za-z0-9+/=_-]{16,}/gi,
+  /(?<=(?:key|token|secret|password|apiKey|api_key|accessKey|access_key)[=:\s"']+)[A-Za-z0-9+/=_.-]{16,}/gi,
 ];
 
 /** Environment variable name patterns that indicate secrets. */

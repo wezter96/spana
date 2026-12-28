@@ -1,8 +1,17 @@
 import { Option, Schema } from "effect";
-import { writeFileSync, readFileSync, existsSync } from "node:fs";
+import {
+  closeSync,
+  existsSync,
+  openSync,
+  readFileSync,
+  readSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import { join, basename } from "node:path";
 import { ifDefined, ifTruthy } from "../core/compact.js";
 import { isRecord } from "../core/type-guards.js";
+import { browserRedactor } from "./redact.js";
 import type { StepResult, FlowError, Attachment } from "./types.js";
 
 interface BundleStep {
@@ -239,7 +248,10 @@ function toBundleStep(
     durationMs: entry.durationMs,
   };
   return includeError
-    ? { ...base, ...ifDefined(entry.error, (defined) => ({ error: defined })) }
+    ? {
+        ...base,
+        ...ifDefined(entry.error, (defined) => ({ error: browserRedactor.redact(defined) })),
+      }
     : base;
 }
 
@@ -257,17 +269,37 @@ function findStepPair(steps: StepResult[]): StepPair {
   };
 }
 
-function readOptionalFile(path: string): string | null {
+function readOptionalFile(path: string, maxBytes?: number): string | null {
   if (!existsSync(path)) return null;
   let content: string | null = null;
   try {
-    content = readFileSync(path, "utf-8");
+    if (maxBytes !== undefined && statSync(path).size > maxBytes) {
+      const fd = openSync(path, "r");
+      try {
+        const buffer = Buffer.alloc(maxBytes);
+        const bytesRead = readSync(fd, buffer, 0, maxBytes, 0);
+        content = buffer.toString("utf8", 0, bytesRead);
+      } finally {
+        closeSync(fd);
+      }
+    } else {
+      content = readFileSync(path, "utf-8");
+    }
   } catch (err) {
     if (process.env["SPANA_DEBUG"]) {
       process.stderr.write(`[spana] Failed to read optional file ${path}: ${String(err)}\n`);
     }
   }
   return content;
+}
+
+const MAX_DIAGNOSTIC_FILE_BYTES = 256 * 1024;
+const MAX_DIAGNOSTIC_ENTRY_CHARS = 500;
+
+function sanitizeDiagnosticText(text: string): string {
+  const redacted = browserRedactor.redact(text);
+  if (redacted.length <= MAX_DIAGNOSTIC_ENTRY_CHARS) return redacted;
+  return `${redacted.slice(0, MAX_DIAGNOSTIC_ENTRY_CHARS)}... truncated`;
 }
 
 function buildSelectorContext(
@@ -309,7 +341,7 @@ function classifyConsoleLogEntry(entry: Schema.Json): ClassifiedConsoleEntry {
 }
 
 function parseConsoleLogDiagnostics(consolePath: string): ConsoleLogDiagnostics {
-  const raw = readOptionalFile(consolePath);
+  const raw = readOptionalFile(consolePath, MAX_DIAGNOSTIC_FILE_BYTES);
   if (!raw) return { errorCount: 0, warnCount: 0, recentErrors: [] };
 
   let errorCount = 0;
@@ -323,7 +355,7 @@ function parseConsoleLogDiagnostics(consolePath: string): ConsoleLogDiagnostics 
     const classified = classifyConsoleLogEntry(entry);
     if (classified.kind === "error") {
       errorCount++;
-      if (classified.text) recentErrors.push(classified.text);
+      if (classified.text) recentErrors.push(sanitizeDiagnosticText(classified.text));
     } else if (classified.kind === "warn") {
       warnCount++;
     }
@@ -340,7 +372,7 @@ function formatJsErrorEntry(entry: Schema.Json): string | undefined {
 }
 
 function parseJsErrorDiagnostics(jsErrPath: string): JsErrorDiagnostics {
-  const raw = readOptionalFile(jsErrPath);
+  const raw = readOptionalFile(jsErrPath, MAX_DIAGNOSTIC_FILE_BYTES);
   if (!raw) return { errorCount: 0, recentErrors: [] };
 
   const parsed = Schema.decodeOption(JsonFromString)(raw);
@@ -351,7 +383,7 @@ function parseJsErrorDiagnostics(jsErrPath: string): JsErrorDiagnostics {
   const recentErrors: string[] = [];
   for (const e of errs.slice(-5)) {
     const msg = formatJsErrorEntry(e);
-    if (msg) recentErrors.push(msg);
+    if (msg) recentErrors.push(sanitizeDiagnosticText(msg));
   }
   return { errorCount: errs.length, recentErrors };
 }
@@ -406,15 +438,17 @@ export function createFailureBundle(
       selector: s.selector ?? null,
       durationMs: s.durationMs,
       status: s.status,
-      ...ifDefined(s.error, (v) => ({ error: v })),
+      ...ifDefined(s.error, (v) => ({ error: browserRedactor.redact(v) })),
     })),
     error: {
-      message: error.message,
+      message: browserRedactor.redact(error.message),
       category: error.category,
-      ...ifDefined(error.suggestion, (defined) => ({ suggestion: defined })),
+      ...ifDefined(error.suggestion, (defined) => ({
+        suggestion: browserRedactor.redact(defined),
+      })),
       ...ifDefined(error.errorCode, (defined) => ({ errorCode: defined })),
       ...ifTruthy(error.location, (v) => ({ location: v })),
-      ...ifTruthy(error.codeFrame, (v) => ({ codeFrame: v })),
+      ...ifTruthy(error.codeFrame, (v) => ({ codeFrame: browserRedactor.redact(v) })),
     },
     ...ifDefined(selectorContext, (value) => ({ selectorContext: value })),
     ...ifTruthy(runtimeDiagnostics, (v) => ({ runtimeDiagnostics: v })),
