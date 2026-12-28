@@ -782,13 +782,23 @@ function usesFrameSliceSelector(frameSel: Selector): boolean {
   );
 }
 
+function frameElementLocator(page: Page, frameSel: Selector): Locator {
+  const base = page.locator(selectorToFrameCss(frameSel));
+  const objectSel = typeof frameSel === "object" && !("point" in frameSel) ? frameSel : null;
+  const preferVisible =
+    usesFrameSliceSelector(frameSel) &&
+    objectSel !== null &&
+    !("includeHidden" in objectSel && objectSel.includeHidden);
+  const candidates = preferVisible ? base.filter({ visible: true }) : base;
+  if (objectSel?.first) return candidates.first();
+  if (objectSel?.last) return candidates.last();
+  if (typeof objectSel?.nth === "number") return candidates.nth(objectSel.nth);
+  return candidates.first();
+}
+
 async function waitForFrameMount(page: Page, frameSel: Selector): Promise<boolean> {
-  const probe = buildDomQueryScript(frameSel);
-  const handle = await page
-    .waitForFunction(`(() => {
-      const matches = ${probe};
-      return matches.length > 0;
-    })()`)
+  const handle = await frameElementLocator(page, frameSel)
+    .elementHandle()
     .catch(() => null);
   if (!handle) return false;
   await handle.dispose().catch(() => undefined);

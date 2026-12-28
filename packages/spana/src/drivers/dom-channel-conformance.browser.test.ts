@@ -326,3 +326,24 @@ test("Playwright evaluateInFrame reaches a cross-origin iframe inside an open sh
     await evaluateInFrame<string>({ css: "iframe.shadow-cross-frame" }, "window.location.pathname"),
   ).toBe("/frame-visible");
 });
+
+test("Playwright evaluateInFrame accepts CSS string frame selectors", async () => {
+  const channel = await openConformancePage(pwDriver);
+  const evaluateInFrame = requireEvaluateInFrame(channel);
+
+  expect(await evaluateInFrame<string>("iframe.cross-frame", "window.location.pathname")).toBe(
+    "/frame-visible",
+  );
+});
+
+test("Playwright evaluateInFrame matches iframe titles as accessibility labels", async () => {
+  const channel = await openConformancePage(pwDriver);
+  const evaluateInFrame = requireEvaluateInFrame(channel);
+
+  expect(
+    await evaluateInFrame<string>(
+      { accessibilityLabel: "visible cross-origin frame" },
+      "window.location.pathname",
+    ),
+  ).toBe("/frame-visible");
+});
