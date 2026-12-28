@@ -14,7 +14,8 @@ import { parseWebHierarchy } from "./playwright-parser.js";
 import { makePlaywrightDriver } from "./playwright.js";
 import type { RawDriverService } from "./raw-driver.js";
 
-const CONFORMANCE_PAGE = `<!doctype html><html><body style="margin:0;min-height:1600px">
+function conformancePage(reactive: boolean): string {
+  return `<!doctype html><html><body style="margin:0;min-height:1600px">
   <form data-testid="checkout-form" class="checkout" aria-label="Checkout">
     <label data-testid="email-label" for="email">Email</label>
     <input id="email" data-testid="email" type="email" autocomplete="off">
@@ -38,16 +39,21 @@ const CONFORMANCE_PAGE = `<!doctype html><html><body style="margin:0;min-height:
     const shadow = document.getElementById('shadow-host').attachShadow({ mode: 'open' });
     shadow.innerHTML = '<button data-testid="shadow-save">Shadow Save</button>';
     document.getElementById('frame').srcdoc = '<button data-testid="frame-save">Frame Save</button>';
-    setTimeout(() => {
+    ${
+      reactive
+        ? `setTimeout(() => {
       const late = document.createElement('div');
       late.dataset.testid = 'late';
       late.textContent = 'Late ready';
       document.body.append(late);
       document.querySelector('[data-testid="spinner"]').remove();
       document.querySelector('[data-testid="status"]').textContent = 'Saved';
-    }, 80);
+    }, 80);`
+        : ""
+    }
   </script>
 </body></html>`;
+}
 
 let server: http.Server;
 let base = "";
@@ -58,7 +64,7 @@ let pwDriver: RawDriverService;
 beforeAll(async () => {
   server = http.createServer((_req, res) => {
     res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
-    res.end(CONFORMANCE_PAGE);
+    res.end(conformancePage(_req.url?.includes("reactive=1") === true));
   });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", () => resolve()));
   const addr = server.address();
@@ -102,8 +108,11 @@ function requireDomChannel(driver: RawDriverService): DomChannel {
   return driver.domChannel;
 }
 
-async function openConformancePage(driver: RawDriverService): Promise<DomChannel> {
-  await runEffectPromise(driver.openLink(base));
+async function openConformancePage(
+  driver: RawDriverService,
+  reactive = false,
+): Promise<DomChannel> {
+  await runEffectPromise(driver.openLink(reactive ? `${base}/?reactive=1` : base));
   const channel = requireDomChannel(driver);
   await channel.connect();
   return channel;
@@ -180,7 +189,7 @@ describe.each(engines)("browser-backed DOM channel conformance — %s", (_name, 
   });
 
   test("runs reactive selector, hidden, and text assertions in page", async () => {
-    const channel = await openConformancePage(getDriver());
+    const channel = await openConformancePage(getDriver(), true);
     if (!channel.waitForSelector || !channel.waitForHidden || !channel.waitForMatch) {
       throw new Error(`DOM channel "${channel.kind}" is missing reactive wait methods`);
     }
