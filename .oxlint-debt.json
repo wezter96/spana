@@ -1,8 +1,6 @@
 {
   "$schema": "./node_modules/oxlint/configuration_schema.json",
   "extends": ["./.oxlintrc.json"],
-  "rules": {
-    "typescript/no-unnecessary-type-parameters": "error"
-  },
+  "rules": {},
   "ignorePatterns": ["apps/web/src/routeTree.gen.ts", "tools/oxlint/anti-slop/**"]
 }
