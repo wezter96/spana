@@ -783,33 +783,11 @@ function usesFrameSliceSelector(frameSel: Selector): boolean {
 }
 
 async function waitForFrameMount(page: Page, frameSel: Selector): Promise<boolean> {
-  const objectSel = typeof frameSel === "object" && !("point" in frameSel) ? frameSel : null;
-  const spec = JSON.stringify({
-    css: selectorToFrameCss(frameSel),
-    sliced: usesFrameSliceSelector(frameSel),
-    first: objectSel?.first === true,
-    last: objectSel?.last === true,
-    nth: objectSel?.nth,
-    includeHidden: objectSel !== null && "includeHidden" in objectSel && objectSel.includeHidden,
-  });
+  const probe = buildDomQueryScript(frameSel);
   return page
     .waitForFunction(`(() => {
-      const spec = ${spec};
-      const all = Array.from(document.querySelectorAll(spec.css));
-      let candidates = all;
-      if (spec.sliced && !spec.includeHidden) {
-        const visible = all.filter((el) => {
-          const rect = el.getBoundingClientRect();
-          const style = window.getComputedStyle(el);
-          return rect.width > 0 && rect.height > 0 && style.visibility !== "hidden" && style.display !== "none";
-        });
-        if (visible.length > 0) candidates = visible;
-      }
-      let index = 0;
-      if (spec.first) index = 0;
-      else if (spec.last) index = candidates.length - 1;
-      else if (typeof spec.nth === "number") index = spec.nth < 0 ? candidates.length + spec.nth : spec.nth;
-      return index >= 0 && index < candidates.length;
+      const matches = ${probe};
+      return matches.length > 0;
     })()`)
     .then(() => true)
     .catch(() => false);

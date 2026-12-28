@@ -40,7 +40,7 @@ function conformancePage(reactive: boolean, lateFrame: boolean): string {
     email.addEventListener('input', () => window.__inputEvents.push('input'));
     email.addEventListener('change', () => window.__inputEvents.push('change'));
     const shadow = document.getElementById('shadow-host').attachShadow({ mode: 'open' });
-    shadow.innerHTML = '<button data-testid="shadow-save">Shadow Save</button>';
+    shadow.innerHTML = '<button data-testid="shadow-save">Shadow Save</button><iframe class="shadow-cross-frame" src="${crossBase}/frame-visible"></iframe>';
     ${
       reactive
         ? `setTimeout(() => {
@@ -316,4 +316,13 @@ test("Playwright evaluateInFrame waits for a late-mounted iframe", async () => {
   const evaluateInFrame = requireEvaluateInFrame(channel);
 
   expect(await evaluateInFrame<string>({ css: "iframe.late-frame" }, `"ready"`)).toBe("ready");
+});
+
+test("Playwright evaluateInFrame reaches a cross-origin iframe inside an open shadow root", async () => {
+  const channel = await openConformancePage(pwDriver);
+  const evaluateInFrame = requireEvaluateInFrame(channel);
+
+  expect(
+    await evaluateInFrame<string>({ css: "iframe.shadow-cross-frame" }, "window.location.pathname"),
+  ).toBe("/frame-visible");
 });
