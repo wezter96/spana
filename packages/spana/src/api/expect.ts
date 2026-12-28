@@ -475,13 +475,9 @@ export function createPromiseExpect<T extends string = string, R extends string 
     runStep: typeof runSelectorStep,
   ): NegatedPromiseExpectation => ({
     toBeVisible: (opts) =>
-      runStep("expect.not.toBeVisible", selector, () =>
-        runEffectPromise(coord.assertHidden(selector, opts)),
-      ),
+      runStep("expect.not.toBeVisible", selector, () => coord.fast.assertHidden(selector, opts)),
     toBeHidden: (opts) =>
-      runStep("expect.not.toBeHidden", selector, () =>
-        runEffectPromise(coord.assertVisible(selector, opts)).then(() => undefined),
-      ),
+      runStep("expect.not.toBeHidden", selector, () => coord.fast.assertVisible(selector, opts)),
     toBeAttached: (opts) =>
       runStep("expect.not.toBeAttached", selector, () =>
         runEffectPromise(coord.assertAttached(selector, opts, true)),
@@ -492,43 +488,39 @@ export function createPromiseExpect<T extends string = string, R extends string 
       ),
     toHaveText: (expected, opts) =>
       runStep(`expect.not.toHaveText(${formatExpectedLabel(expected)})`, selector, () =>
-        runEffectPromise(coord.assertText(selector, expected, opts, true)),
+        coord.fast.assertText(selector, expected, opts, true),
       ),
     toMatchText: (pattern, opts) =>
       runStep(`expect.not.toMatchText(${pattern})`, selector, () =>
-        runEffectPromise(coord.assertMatchesText(selector, pattern, opts, true)),
+        coord.fast.assertMatchesText(selector, pattern, opts, true),
       ),
     toHaveValue: (expected, opts) =>
       runStep(`expect.not.toHaveValue(${formatExpectedLabel(expected)})`, selector, () =>
-        runEffectPromise(coord.assertValue(selector, expected, opts, true)),
+        coord.fast.assertValue(selector, expected, opts, true),
       ),
     toHaveAttribute: (name, value, opts) =>
       runStep(`expect.not.toHaveAttribute(${JSON.stringify(name)})`, selector, () =>
-        runEffectPromise(coord.assertAttribute(selector, name, value, opts, true)),
+        coord.fast.assertAttribute(selector, name, value, opts, true),
       ),
     toHaveJSProperty: (name, value, opts) =>
       runStep(`expect.not.toHaveJSProperty(${JSON.stringify(name)})`, selector, () =>
         runEffectPromise(coord.assertJSProperty(selector, name, value, opts, true)),
       ),
     toBeEnabled: (opts) =>
-      runStep("expect.not.toBeEnabled", selector, () =>
-        runEffectPromise(coord.assertDisabled(selector, opts)),
-      ),
+      runStep("expect.not.toBeEnabled", selector, () => coord.fast.assertDisabled(selector, opts)),
     toBeDisabled: (opts) =>
-      runStep("expect.not.toBeDisabled", selector, () =>
-        runEffectPromise(coord.assertEnabled(selector, opts)),
-      ),
+      runStep("expect.not.toBeDisabled", selector, () => coord.fast.assertEnabled(selector, opts)),
     toContainText: (expected, opts) =>
       runStep(`expect.not.toContainText(${JSON.stringify(expected)})`, selector, () =>
-        runEffectPromise(coord.assertContainsText(selector, expected, opts, true)),
+        coord.fast.assertContainsText(selector, expected, opts, true),
       ),
     toHaveCount: (expected, opts) =>
       runStep(`expect.not.toHaveCount(${expected})`, selector, () =>
-        runEffectPromise(coord.assertCount(selector, expected, opts, true)),
+        coord.fast.assertCount(selector, expected, opts, true),
       ),
     toHaveVisibleCount: (expected, opts) =>
       runStep(`expect.not.toHaveVisibleCount(${expected})`, selector, () =>
-        runEffectPromise(coord.assertCount(selector, expected, { ...opts, visible: true }, true)),
+        coord.fast.assertCount(selector, expected, { ...opts, visible: true }, true),
       ),
     toBeFocused: (opts) =>
       runStep("expect.not.toBeFocused", selector, () =>
@@ -536,7 +528,7 @@ export function createPromiseExpect<T extends string = string, R extends string 
       ),
     toBeChecked: (opts) =>
       runStep("expect.not.toBeChecked", selector, () =>
-        runEffectPromise(coord.assertChecked(selector, opts, true)),
+        coord.fast.assertChecked(selector, opts, true),
       ),
     toBeEditable: (opts) =>
       runStep("expect.not.toBeEditable", selector, () =>
@@ -744,13 +736,9 @@ export function createPromiseExpect<T extends string = string, R extends string 
     runStep: typeof runSelectorStep,
   ): PromiseExpectation<T> => ({
     toBeVisible: (opts) =>
-      runStep("expect.toBeVisible", selector, () =>
-        runEffectPromise(coord.assertVisible(selector, opts)).then(() => undefined),
-      ),
+      runStep("expect.toBeVisible", selector, () => coord.fast.assertVisible(selector, opts)),
     toBeHidden: (opts) =>
-      runStep("expect.toBeHidden", selector, () =>
-        runEffectPromise(coord.assertHidden(selector, opts)),
-      ),
+      runStep("expect.toBeHidden", selector, () => coord.fast.assertHidden(selector, opts)),
     toBeAttached: (opts) =>
       runStep("expect.toBeAttached", selector, () =>
         runEffectPromise(coord.assertAttached(selector, opts)),
@@ -761,52 +749,46 @@ export function createPromiseExpect<T extends string = string, R extends string 
       ),
     toHaveText: (expected, opts) =>
       runStep(`expect.toHaveText(${formatExpectedLabel(expected)})`, selector, () =>
-        runEffectPromise(coord.assertText(selector, expected, opts)),
+        coord.fast.assertText(selector, expected, opts),
       ),
     toMatchText: (pattern, opts) =>
       runStep(`expect.toMatchText(${pattern})`, selector, () =>
-        runEffectPromise(coord.assertMatchesText(selector, pattern, opts)),
+        coord.fast.assertMatchesText(selector, pattern, opts),
       ),
     toHaveValue: (expected, opts) =>
       runStep(`expect.toHaveValue(${formatExpectedLabel(expected)})`, selector, () =>
-        runEffectPromise(coord.assertValue(selector, expected, opts)),
+        coord.fast.assertValue(selector, expected, opts),
       ),
     toHaveAttribute: (name, value, opts) =>
       runStep(`expect.toHaveAttribute(${JSON.stringify(name)})`, selector, () =>
-        runEffectPromise(coord.assertAttribute(selector, name, value, opts)),
+        coord.fast.assertAttribute(selector, name, value, opts),
       ),
     toHaveJSProperty: (name, value, opts) =>
       runStep(`expect.toHaveJSProperty(${JSON.stringify(name)})`, selector, () =>
         runEffectPromise(coord.assertJSProperty(selector, name, value, opts)),
       ),
     toBeEnabled: (opts) =>
-      runStep("expect.toBeEnabled", selector, () =>
-        runEffectPromise(coord.assertEnabled(selector, opts)),
-      ),
+      runStep("expect.toBeEnabled", selector, () => coord.fast.assertEnabled(selector, opts)),
     toBeDisabled: (opts) =>
-      runStep("expect.toBeDisabled", selector, () =>
-        runEffectPromise(coord.assertDisabled(selector, opts)),
-      ),
+      runStep("expect.toBeDisabled", selector, () => coord.fast.assertDisabled(selector, opts)),
     toContainText: (expected, opts) =>
       runStep(`expect.toContainText(${JSON.stringify(expected)})`, selector, () =>
-        runEffectPromise(coord.assertContainsText(selector, expected, opts)),
+        coord.fast.assertContainsText(selector, expected, opts),
       ),
     toHaveCount: (expected, opts) =>
       runStep(`expect.toHaveCount(${expected})`, selector, () =>
-        runEffectPromise(coord.assertCount(selector, expected, opts)),
+        coord.fast.assertCount(selector, expected, opts),
       ),
     toHaveVisibleCount: (expected, opts) =>
       runStep(`expect.toHaveVisibleCount(${expected})`, selector, () =>
-        runEffectPromise(coord.assertCount(selector, expected, { ...opts, visible: true })),
+        coord.fast.assertCount(selector, expected, { ...opts, visible: true }),
       ),
     toBeFocused: (opts) =>
       runStep("expect.toBeFocused", selector, () =>
         runEffectPromise(coord.assertFocused(selector, opts)),
       ),
     toBeChecked: (opts) =>
-      runStep("expect.toBeChecked", selector, () =>
-        runEffectPromise(coord.assertChecked(selector, opts)),
-      ),
+      runStep("expect.toBeChecked", selector, () => coord.fast.assertChecked(selector, opts)),
     toBeEditable: (opts) =>
       runStep("expect.toBeEditable", selector, () =>
         runEffectPromise(coord.assertEditable(selector, opts)),

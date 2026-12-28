@@ -21,7 +21,6 @@ import {
   TextMismatchError,
   WaitTimeoutError,
 } from "../errors.js";
-import { withDriverSpan } from "../drivers/driver-tracing.js";
 import type {
   RawDriverService,
   LaunchOptions,
@@ -1040,37 +1039,26 @@ export function createPromiseApp<T extends string = string, R extends string = s
     options.onActiveDriver?.(driver);
     const tapMethod = TAP_LIKE_STEP.exec(command)?.[1];
     if (tapMethod) warnIfInRetryScope(tapMethod);
-    const traced = () =>
-      runEffectPromise(
-        withDriverSpan(
-          Effect.tryPromise({
-            try: action,
-            catch: (error) => {
-              if (
-                Schema.is(ElementNotFoundError)(error) ||
-                Schema.is(TextMismatchError)(error) ||
-                Schema.is(WaitTimeoutError)(error) ||
-                Schema.is(DriverError)(error) ||
-                Schema.is(DeviceDisconnectedError)(error) ||
-                Schema.is(AppCrashedError)(error) ||
-                Schema.is(AppNotInstalledError)(error) ||
-                Schema.is(ConfigError)(error)
-              ) {
-                return error;
-              }
-              return new DriverError({
-                message: Predicate.isError(error) ? error.message : String(error),
-                cause: error,
-              });
-            },
-          }),
-          {
-            service: "App",
-            method: command.split("(")[0] ?? command,
-          },
-        ),
-      );
-    const result = recorder ? recorder.runStep(command, traced, opts) : traced();
+    const runAction = () =>
+      action().catch((error: unknown): never => {
+        if (
+          Schema.is(ElementNotFoundError)(error) ||
+          Schema.is(TextMismatchError)(error) ||
+          Schema.is(WaitTimeoutError)(error) ||
+          Schema.is(DriverError)(error) ||
+          Schema.is(DeviceDisconnectedError)(error) ||
+          Schema.is(AppCrashedError)(error) ||
+          Schema.is(AppNotInstalledError)(error) ||
+          Schema.is(ConfigError)(error)
+        ) {
+          throw error;
+        }
+        throw new DriverError({
+          message: Predicate.isError(error) ? error.message : String(error),
+          cause: error,
+        });
+      });
+    const result = recorder ? recorder.runStep(command, runAction, opts) : runAction();
     if (!command.startsWith("waitFor")) return result;
     return result.then(async (value) => {
       await verifyPendingReplays(command.split("(")[0] ?? "waitFor");
@@ -1727,12 +1715,12 @@ export function createPromiseApp<T extends string = string, R extends string = s
         ),
       ),
     fill: (selector, value, opts) =>
-      runStep("fill", () => runEffectPromise(coord.fill(selector, value, opts)), {
+      runStep("fill", () => coord.fast.fill(selector, value, opts), {
         selector,
         captureScreenshot: true,
       }),
     clear: (selector, opts) =>
-      runStep("clear", () => runEffectPromise(coord.fill(selector, "", opts)), {
+      runStep("clear", () => coord.fast.fill(selector, "", opts), {
         selector,
         captureScreenshot: true,
       }),

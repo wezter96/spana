@@ -24,8 +24,13 @@ import {
   type DomWaitForMatchOptions,
   type SelectOptionInput,
 } from "../channels/dom-channel.js";
-import type { TextMismatchError, WaitTimeoutError } from "../errors.js";
-import { DriverError, ElementNotFoundError } from "../errors.js";
+import {
+  DriverError,
+  ElementNotFoundError,
+  TextMismatchError,
+  WaitTimeoutError,
+} from "../errors.js";
+import { runEffectPromise } from "../effect/runtime.js";
 import { splitGraphemes } from "../core/graphemes.js";
 import { centerOf, findElements, formatSelector } from "./element-matcher.js";
 import {
@@ -35,7 +40,7 @@ import {
   waitForResolvedElementResult,
   type WaitOptions,
 } from "./auto-wait.js";
-import { resolveElementAcrossChannels } from "./channel-resolver.js";
+import { isNonRetryableDomError, resolveElementAcrossChannels } from "./channel-resolver.js";
 import {
   createHierarchyCache,
   type HierarchyCacheConfig,
@@ -48,6 +53,7 @@ import {
   formatAttributeMismatchError,
   getConnectedDomChannel,
   isCheckedElement,
+  isDomSelector,
   isRelativeSelectorLike,
   isWebPlatform,
   pickLastPreferVisible,
@@ -472,6 +478,71 @@ export function createCoordinator<T extends string = string, R extends string = 
         .filter((el) => el.visible !== false)
         .map((el) => el.bounds);
     });
+
+  const runDomMatchPromise = async (
+    selector: ExtendedSelector,
+    opts: WaitOptions | undefined,
+    domMatchSpec: Omit<DomWaitForMatchOptions, "timeoutMs">,
+    negate: boolean,
+    formatError: (
+      actual: string | undefined,
+      timeout: number,
+    ) => { message: string; expected: string },
+    fallback: () => Effect.Effect<
+      void,
+      ElementNotFoundError | WaitTimeoutError | TextMismatchError | DriverError
+    >,
+  ): Promise<void> => {
+    const domChannel = driver.domChannel;
+    const platform = opts?.platform ?? config.platform;
+    if (
+      isWebPlatform(platform) &&
+      domChannel?.isConnected() &&
+      domChannel.waitForMatch &&
+      isDomSelector(selector)
+    ) {
+      const timeout = opts?.timeout ?? defaults?.timeout ?? 5000;
+      const deadline = Date.now() + timeout;
+      let lastActual: string | undefined;
+      let lastError: string | undefined;
+      let sawResult = false;
+      try {
+        const res = await domChannel.waitForMatch(selector, {
+          ...domMatchSpec,
+          ...whenObj(negate, { negate: true }),
+          timeoutMs: Math.max(10, timeout),
+        });
+        if (res.matched) return;
+        sawResult = true;
+        lastActual = res.actual;
+      } catch (err) {
+        const msg = Predicate.isError(err) ? err.message : String(err);
+        if (isNonRetryableDomError(err) || /context closed/i.test(msg)) {
+          throw new DriverError({ message: msg });
+        }
+        lastError = msg;
+      }
+      if (sawResult && Date.now() >= deadline) {
+        const err = formatError(lastActual, timeout);
+        throw new TextMismatchError({
+          message: err.message,
+          expected: err.expected,
+          actual: lastActual,
+          selector,
+        });
+      }
+      if (lastError && /Iframe matching .* not found/i.test(lastError)) {
+        const err = formatError(lastActual, timeout);
+        throw new TextMismatchError({
+          message: `${err.message} (${lastError})`,
+          expected: err.expected,
+          actual: lastActual,
+          selector,
+        });
+      }
+    }
+    return runEffectPromise(fallback());
+  };
 
   const pollUntilMatch = (
     selector: ExtendedSelector,
@@ -1555,7 +1626,7 @@ export function createCoordinator<T extends string = string, R extends string = 
       options,
     });
 
-  return {
+  const api = {
     tap: (
       selector: ExtendedSelector,
       opts?: WaitOptions,
@@ -1969,4 +2040,327 @@ export function createCoordinator<T extends string = string, R extends string = 
 
     ...assertions,
   };
+
+  const fast = {
+    fill: async (selector: ExtendedSelector, text: string, opts?: WaitOptions): Promise<void> => {
+      if (!config.waitForIdleTimeout) {
+        const connected = getConnectedDomChannel(driver, selector);
+        if (connected?.domChannel.fillDom) {
+          const timeout = opts?.timeout ?? defaults?.timeout ?? 5000;
+          const verifyDelayMs = opts?.fillVerifyMs ?? defaults?.fillVerifyMs;
+          try {
+            const ok = await connected.domChannel.fillDom(connected.domSelector, text, {
+              timeoutMs: timeout,
+              ...ifDefined(verifyDelayMs, (value) => ({ verifyDelayMs: value })),
+            });
+            if (ok) {
+              cache.invalidate();
+              return;
+            }
+          } catch (err) {
+            if (isNonRetryableDomError(err)) {
+              throw new DriverError({
+                message: Predicate.isError(err) ? err.message : String(err),
+              });
+            }
+          }
+        }
+      }
+      return runEffectPromise(api.fill(selector, text, opts));
+    },
+
+    assertVisible: async (selector: ExtendedSelector, opts?: WaitOptions): Promise<void> => {
+      const domChannel = driver.domChannel;
+      const platform = opts?.platform ?? config.platform;
+      if (
+        isWebPlatform(platform) &&
+        domChannel?.isConnected() &&
+        domChannel.waitForSelector &&
+        isDomSelector(selector) &&
+        !opts?.force &&
+        !(opts?.settleTimeout ?? defaults?.settleTimeout)
+      ) {
+        const timeout = opts?.timeout ?? defaults?.timeout ?? 5000;
+        try {
+          const matches = await domChannel.waitForSelector(selector, {
+            timeoutMs: timeout,
+            forAction: false,
+          });
+          if (matches.length > 0) return;
+        } catch (err) {
+          if (isNonRetryableDomError(err)) {
+            throw new DriverError({
+              message: Predicate.isError(err) ? err.message : String(err),
+            });
+          }
+        }
+      }
+      await runEffectPromise(api.assertVisible(selector, opts));
+    },
+
+    assertHidden: async (selector: ExtendedSelector, opts?: WaitOptions): Promise<void> => {
+      const domChannel = driver.domChannel;
+      const platform = opts?.platform ?? config.platform;
+      if (
+        isWebPlatform(platform) &&
+        domChannel?.isConnected() &&
+        domChannel.waitForHidden &&
+        isDomSelector(selector)
+      ) {
+        const timeout = opts?.timeout ?? defaults?.timeout ?? 5000;
+        const start = Date.now();
+        try {
+          const hidden = await domChannel.waitForHidden(selector, { timeoutMs: timeout });
+          if (hidden) return;
+          if (Date.now() - start >= timeout) {
+            throw new WaitTimeoutError({
+              message: `Element still visible after ${timeout}ms — selector: ${formatSelector(selector)}`,
+              selector,
+              timeoutMs: timeout,
+            });
+          }
+        } catch (err) {
+          if (err instanceof WaitTimeoutError) throw err;
+          const msg = Predicate.isError(err) ? err.message : String(err);
+          if (isNonRetryableDomError(err) || /context closed/i.test(msg)) {
+            throw new DriverError({ message: msg });
+          }
+        }
+      }
+      return runEffectPromise(api.assertHidden(selector, opts));
+    },
+
+    assertText: (
+      selector: ExtendedSelector,
+      expected: string | RegExp,
+      opts?: WaitOptions,
+      negate = false,
+    ): Promise<void> => {
+      if (Predicate.isRegExp(expected)) {
+        return runDomMatchPromise(
+          selector,
+          opts,
+          { kind: "matchesText", patternSource: expected.source, patternFlags: expected.flags },
+          negate,
+          (actual, timeout) => ({
+            message: negate
+              ? `Expected text NOT to match ${expected} but got "${actual ?? "(no text)"}" after ${timeout}ms`
+              : `Expected text to match ${expected} but got "${actual ?? "(no text)"}" after ${timeout}ms`,
+            expected: negate ? `not ${String(expected)}` : String(expected),
+          }),
+          () => api.assertText(selector, expected, opts, negate),
+        );
+      }
+      return runDomMatchPromise(
+        selector,
+        opts,
+        { kind: "text", expected },
+        negate,
+        (actual, timeout) => ({
+          message: negate
+            ? `Expected text NOT to be "${expected}" after ${timeout}ms`
+            : `Expected text "${expected}" but got "${actual ?? "(no text)"}" after ${timeout}ms`,
+          expected: negate ? `not ${expected}` : expected,
+        }),
+        () => api.assertText(selector, expected, opts, negate),
+      );
+    },
+
+    assertContainsText: (
+      selector: ExtendedSelector,
+      expected: string,
+      opts?: WaitOptions & { ignoreCase?: boolean },
+      negate = false,
+    ): Promise<void> => {
+      const ignoreCase = Boolean(opts?.ignoreCase);
+      return runDomMatchPromise(
+        selector,
+        opts,
+        { kind: "containsText", expected, ...whenObj(ignoreCase, { ignoreCase: true }) },
+        negate,
+        (actual, timeout) => ({
+          message: negate
+            ? `Expected text NOT to contain "${expected}" but got "${actual ?? "(no text)"}" after ${timeout}ms`
+            : `Expected text to contain "${expected}" but got "${actual ?? "(no text)"}" after ${timeout}ms`,
+          expected: negate ? `not containing ${expected}` : expected,
+        }),
+        () => api.assertContainsText(selector, expected, opts, negate),
+      );
+    },
+
+    assertMatchesText: (
+      selector: ExtendedSelector,
+      pattern: RegExp,
+      opts?: WaitOptions,
+      negate = false,
+    ): Promise<void> =>
+      runDomMatchPromise(
+        selector,
+        opts,
+        { kind: "matchesText", patternSource: pattern.source, patternFlags: pattern.flags },
+        negate,
+        (actual, timeout) => ({
+          message: negate
+            ? `Expected text NOT to match ${pattern} but got "${actual ?? "(no text)"}" after ${timeout}ms`
+            : `Expected text to match ${pattern} but got "${actual ?? "(no text)"}" after ${timeout}ms`,
+          expected: negate ? `not ${String(pattern)}` : String(pattern),
+        }),
+        () => api.assertMatchesText(selector, pattern, opts, negate),
+      ),
+
+    assertEnabled: (selector: ExtendedSelector, opts?: WaitOptions): Promise<void> =>
+      runDomMatchPromise(
+        selector,
+        opts,
+        { kind: "enabled" },
+        false,
+        (actual, timeout) => ({
+          message: `Expected element to be enabled but it is ${actual ?? "disabled"} after ${timeout}ms — selector: ${formatSelector(selector)}`,
+          expected: "enabled",
+        }),
+        () => api.assertEnabled(selector, opts),
+      ),
+
+    assertDisabled: (selector: ExtendedSelector, opts?: WaitOptions): Promise<void> =>
+      runDomMatchPromise(
+        selector,
+        opts,
+        { kind: "enabled" },
+        true,
+        (actual, timeout) => ({
+          message: `Expected element to be disabled but it is ${actual ?? "enabled"} after ${timeout}ms — selector: ${formatSelector(selector)}`,
+          expected: "disabled",
+        }),
+        () => api.assertDisabled(selector, opts),
+      ),
+
+    assertValue: (
+      selector: ExtendedSelector,
+      expected: string | number | RegExp,
+      opts?: WaitOptions,
+      negate = false,
+    ): Promise<void> => {
+      const isRe = Predicate.isRegExp(expected);
+      const expectedStr = String(expected);
+      return runDomMatchPromise(
+        selector,
+        opts,
+        isRe
+          ? { kind: "value", patternSource: expected.source, patternFlags: expected.flags }
+          : { kind: "value", expected: expectedStr },
+        negate,
+        (actual, timeout) => ({
+          message: negate
+            ? `Expected value NOT to ${isRe ? "match" : "be"} ${isRe ? expectedStr : JSON.stringify(expectedStr)} after ${timeout}ms`
+            : `Expected value ${isRe ? expectedStr : JSON.stringify(expectedStr)} but got "${actual ?? "(no value)"}" after ${timeout}ms`,
+          expected: negate ? `not ${expectedStr}` : expectedStr,
+        }),
+        () => api.assertValue(selector, expected, opts, negate),
+      );
+    },
+
+    assertChecked: (
+      selector: ExtendedSelector,
+      opts?: WaitOptions,
+      negate = false,
+    ): Promise<void> =>
+      runDomMatchPromise(
+        selector,
+        opts,
+        { kind: "checked" },
+        negate,
+        (actual, timeout) => ({
+          message: negate
+            ? `Expected element NOT to be checked but it was "${actual ?? "checked"}" after ${timeout}ms — selector: ${formatSelector(selector)}`
+            : `Expected element to be checked but it was "${actual ?? "unchecked"}" after ${timeout}ms — selector: ${formatSelector(selector)}`,
+          expected: negate ? "unchecked" : "checked",
+        }),
+        () => api.assertChecked(selector, opts, negate),
+      ),
+
+    assertCount: async (
+      selector: ExtendedSelector,
+      expectedCount: number,
+      opts?: WaitOptions & { visible?: boolean },
+      negate = false,
+    ): Promise<void> => {
+      const domChannel = driver.domChannel;
+      const platform = opts?.platform ?? config.platform;
+      if (
+        isWebPlatform(platform) &&
+        domChannel?.isConnected() &&
+        domChannel.waitForMatch &&
+        isDomSelector(selector)
+      ) {
+        const timeout = opts?.timeout ?? defaults?.timeout ?? 5000;
+        const deadline = Date.now() + timeout;
+        const visibleOnly = Boolean(opts?.visible);
+        let lastActual: string | undefined;
+        let sawResult = false;
+        try {
+          const res = await domChannel.waitForMatch(selector, {
+            kind: "count",
+            expectedCount,
+            ...whenObj(visibleOnly, { visibleOnly: true }),
+            ...whenObj(negate, { negate: true }),
+            timeoutMs: Math.max(50, timeout),
+          });
+          if (res.matched) return;
+          sawResult = true;
+          lastActual = res.actual;
+        } catch (err) {
+          if (isNonRetryableDomError(err)) {
+            throw new DriverError({
+              message: Predicate.isError(err) ? err.message : String(err),
+            });
+          }
+        }
+        if (sawResult && Date.now() >= deadline) {
+          const qualifier = visibleOnly ? " visible" : "";
+          const got = lastActual ?? "-1";
+          throw new TextMismatchError({
+            message: negate
+              ? `Expected${qualifier} count NOT to be ${expectedCount} after ${timeout}ms — selector: ${formatSelector(selector)}`
+              : `Expected${qualifier} count ${expectedCount} but got ${got} after ${timeout}ms — selector: ${formatSelector(selector)}`,
+            expected: negate ? `not ${expectedCount}` : String(expectedCount),
+            actual: got,
+            selector,
+          });
+        }
+      }
+      return runEffectPromise(api.assertCount(selector, expectedCount, opts, negate));
+    },
+
+    assertAttribute: (
+      selector: ExtendedSelector,
+      name: string,
+      expectedValue?: string | RegExp,
+      opts?: WaitOptions,
+      negate = false,
+    ): Promise<void> => {
+      const isRe = Predicate.isRegExp(expectedValue);
+      return runDomMatchPromise(
+        selector,
+        opts,
+        isRe
+          ? {
+              kind: "attribute",
+              attributeName: name,
+              patternSource: expectedValue.source,
+              patternFlags: expectedValue.flags,
+            }
+          : {
+              kind: "attribute",
+              attributeName: name,
+              ...ifDefined(expectedValue, (value) => ({ expected: value })),
+            },
+        negate,
+        (actual, timeout) =>
+          formatAttributeMismatchError(name, expectedValue, actual, timeout, negate),
+        () => api.assertAttribute(selector, name, expectedValue, opts, negate),
+      );
+    },
+  };
+
+  return { ...api, fast };
 }

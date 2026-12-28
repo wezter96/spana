@@ -444,3 +444,50 @@ test("WASM replay records a single step and fails on stale, missing or divergent
   expect(stepErr).toBeInstanceOf(Error);
   expect(stepErr instanceof Error ? stepErr.message : "").toContain("step 2");
 });
+
+test("web reactive expect fast path uses domChannel.waitForMatch once without double-waiting on timeout", async () => {
+  const { driver } = createDriver([createElement()]);
+  let waitForMatchCalls = 0;
+  let waitForHiddenCalls = 0;
+  const domChannel = {
+    isConnected: () => true,
+    query: async () => [],
+    tapDom: async () => false,
+    evaluate: async () => undefined,
+    waitForIdle: async () => true,
+    setStorage: async () => {},
+    clearStorage: async () => {},
+    getConsoleLogs: async () => [],
+    disconnect: async () => {},
+    waitForMatch: async (_sel: unknown, opts: { expected?: string; timeoutMs: number }) => {
+      waitForMatchCalls += 1;
+      if (opts.expected === "Ready") return { matched: true, actual: "Ready" };
+      await new Promise((r) => setTimeout(r, opts.timeoutMs + 5));
+      return { matched: false, actual: "Loading" };
+    },
+    waitForHidden: async () => {
+      waitForHiddenCalls += 1;
+      return true;
+    },
+  };
+  const webDriver = { ...driver, domChannel };
+  const expectFor = createPromiseExpect(webDriver, { parse, platform: "web" });
+
+  await expectFor({ testID: "status" }).toHaveText("Ready");
+  expect(waitForMatchCalls).toBe(1);
+
+  await expectFor({ testID: "spinner" }).not.toBeVisible();
+  expect(waitForHiddenCalls).toBe(1);
+
+  const err = await expectFor({ testID: "status" })
+    .toHaveText("Done", { timeout: 25 })
+    .then(
+      () => null,
+      (cause: unknown) => cause,
+    );
+  expect(err).toBeInstanceOf(Error);
+  expect(err instanceof Error ? err.message : "").toContain(
+    'Expected text "Done" but got "Loading" after 25ms',
+  );
+  expect(waitForMatchCalls).toBe(2);
+});
