@@ -784,13 +784,15 @@ function usesFrameSliceSelector(frameSel: Selector): boolean {
 
 async function waitForFrameMount(page: Page, frameSel: Selector): Promise<boolean> {
   const probe = buildDomQueryScript(frameSel);
-  return page
+  const handle = await page
     .waitForFunction(`(() => {
       const matches = ${probe};
       return matches.length > 0;
     })()`)
-    .then(() => true)
-    .catch(() => false);
+    .catch(() => null);
+  if (!handle) return false;
+  await handle.dispose().catch(() => undefined);
+  return true;
 }
 
 async function frameElementHandle(
