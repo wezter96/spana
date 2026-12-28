@@ -640,7 +640,20 @@ describe("SpanaBridgeChannel real RFC 6455 WebSocket server round-trip", () => {
       { source: SPANA_INJECTED_RUNTIME_SCRIPT },
       "sess-1",
     );
-    expect(sent).toHaveLength(2);
+    // Params that serialize themselves keep every field they return.
+    class IsolatedRuntime {
+      source = SPANA_INJECTED_RUNTIME_SCRIPT;
+      toJSON() {
+        return { source: this.source, worldName: "isolated" };
+      }
+    }
+    await cdp.sendCommand("Page.addScriptToEvaluateOnNewDocument", new IsolatedRuntime());
+    expect(sent).toHaveLength(3);
+    expect(JSON.parse(sent[2] ?? "")).toEqual({
+      id: 3,
+      method: "Page.addScriptToEvaluateOnNewDocument",
+      params: { source: SPANA_INJECTED_RUNTIME_SCRIPT, worldName: "isolated" },
+    });
     expect(JSON.parse(sent[0] ?? "")).toEqual({
       id: 1,
       method: "Page.addScriptToEvaluateOnNewDocument",

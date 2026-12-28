@@ -78,7 +78,7 @@ export default defineConfig({
     "visual-worker": "src/core/visual-worker.ts",
   },
   format: ["esm"],
-  target: "node22",
+  target: "node20",
   dts: false,
   sourcemap: Boolean(process.env.SPANA_SOURCEMAP),
   clean: true,

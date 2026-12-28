@@ -388,19 +388,16 @@ function parseJsonRecord(raw: string): CdpJsonObject | null {
   return isCdpJsonObject(parsed) ? parsed : null;
 }
 
-const MAX_CACHED_INIT_SCRIPTS = 16;
-const cachedInitScriptSources = new Map<string, string>();
+// Spana registers its own runtime on every target, so encode it once. User scripts are never cached.
+let encodedInjectedRuntime: string | undefined;
 
-function serializeInitScriptSource(source: string): string {
-  const hit = cachedInitScriptSources.get(source);
-  if (hit !== undefined) return hit;
-  const encoded = JSON.stringify(source);
-  if (cachedInitScriptSources.size >= MAX_CACHED_INIT_SCRIPTS) {
-    const oldest = cachedInitScriptSources.keys().next().value;
-    if (oldest !== undefined) cachedInitScriptSources.delete(oldest);
-  }
-  cachedInitScriptSources.set(source, encoded);
-  return encoded;
+function isInjectedRuntimeParams(params: unknown): boolean {
+  return (
+    isRecord(params) &&
+    Object.getPrototypeOf(params) === Object.prototype &&
+    Object.keys(params).length === 1 &&
+    params["source"] === SPANA_INJECTED_RUNTIME_SCRIPT
+  );
 }
 
 function serializeCdpCommandPayload(
@@ -409,23 +406,14 @@ function serializeCdpCommandPayload(
   method: string,
   sessionId: string | undefined,
 ): string {
-  if (method === "Page.addScriptToEvaluateOnNewDocument") {
-    const rawParams: unknown = "params" in payload ? payload.params : undefined;
-    if (isRecord(rawParams)) {
-      const keys = Object.keys(rawParams);
-      const source = rawParams["source"];
-      if (
-        keys.length === 1 &&
-        keys[0] === "source" &&
-        typeof source === "string" &&
-        source.length >= 1024
-      ) {
-        const encodedSource = serializeInitScriptSource(source);
-        return sessionId !== undefined
-          ? `{"id":${id},"method":"Page.addScriptToEvaluateOnNewDocument","params":{"source":${encodedSource}},"sessionId":${JSON.stringify(sessionId)}}`
-          : `{"id":${id},"method":"Page.addScriptToEvaluateOnNewDocument","params":{"source":${encodedSource}}}`;
-      }
-    }
+  if (
+    method === "Page.addScriptToEvaluateOnNewDocument" &&
+    "params" in payload &&
+    isInjectedRuntimeParams(payload.params)
+  ) {
+    encodedInjectedRuntime ??= JSON.stringify(SPANA_INJECTED_RUNTIME_SCRIPT);
+    const session = sessionId === undefined ? "" : `,"sessionId":${JSON.stringify(sessionId)}`;
+    return `{"id":${id},"method":"${method}","params":{"source":${encodedInjectedRuntime}}${session}}`;
   }
   if ("id" in payload) {
     payload.id = id;
