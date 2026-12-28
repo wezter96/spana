@@ -774,16 +774,6 @@ function frameHandleIndex(frameSel: Selector, count: number): number {
   return 0;
 }
 
-function frameElementLocator(page: Page, frameSel: Selector): Locator {
-  const locator = page.locator(selectorToFrameCss(frameSel));
-  if (typeof frameSel === "object" && !("point" in frameSel)) {
-    if (frameSel.first) return locator.first();
-    if (frameSel.last) return locator.last();
-    if (typeof frameSel.nth === "number" && frameSel.nth >= 0) return locator.nth(frameSel.nth);
-  }
-  return locator.first();
-}
-
 function usesFrameSliceSelector(frameSel: Selector): boolean {
   return (
     typeof frameSel === "object" &&
@@ -792,18 +782,45 @@ function usesFrameSliceSelector(frameSel: Selector): boolean {
   );
 }
 
+async function waitForFrameMount(page: Page, frameSel: Selector): Promise<boolean> {
+  const objectSel = typeof frameSel === "object" && !("point" in frameSel) ? frameSel : null;
+  const spec = JSON.stringify({
+    css: selectorToFrameCss(frameSel),
+    sliced: usesFrameSliceSelector(frameSel),
+    first: objectSel?.first === true,
+    last: objectSel?.last === true,
+    nth: objectSel?.nth,
+    includeHidden: objectSel !== null && "includeHidden" in objectSel && objectSel.includeHidden,
+  });
+  return page
+    .waitForFunction(`(() => {
+      const spec = ${spec};
+      const all = Array.from(document.querySelectorAll(spec.css));
+      let candidates = all;
+      if (spec.sliced && !spec.includeHidden) {
+        const visible = all.filter((el) => {
+          const rect = el.getBoundingClientRect();
+          const style = window.getComputedStyle(el);
+          return rect.width > 0 && rect.height > 0 && style.visibility !== "hidden" && style.display !== "none";
+        });
+        if (visible.length > 0) candidates = visible;
+      }
+      let index = 0;
+      if (spec.first) index = 0;
+      else if (spec.last) index = candidates.length - 1;
+      else if (typeof spec.nth === "number") index = spec.nth < 0 ? candidates.length + spec.nth : spec.nth;
+      return index >= 0 && index < candidates.length;
+    })()`)
+    .then(() => true)
+    .catch(() => false);
+}
+
 async function frameElementHandle(
   page: Page,
   frameSel: Selector,
   opts?: { waitForMount?: boolean },
 ) {
-  if (opts?.waitForMount === true) {
-    const mounted = await frameElementLocator(page, frameSel)
-      .elementHandle()
-      .catch(() => null);
-    if (!mounted) return null;
-    await mounted.dispose().catch(() => undefined);
-  }
+  if (opts?.waitForMount === true && !(await waitForFrameMount(page, frameSel))) return null;
   const handles = await page
     .locator(selectorToFrameCss(frameSel))
     .elementHandles()

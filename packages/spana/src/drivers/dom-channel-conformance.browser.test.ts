@@ -259,7 +259,7 @@ describe.each(engines)("browser-backed DOM channel conformance — %s", (_name, 
 
     expect(
       await evaluateInFrame<string>(
-        { css: "iframe.cross-frame", last: true },
+        { css: "iframe.cross-frame", nth: -1 },
         "window.location.pathname",
       ),
     ).toBe("/frame-visible");
