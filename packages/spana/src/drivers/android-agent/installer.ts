@@ -74,7 +74,7 @@ function removeAdbForward(adb: string, serial: string, port: number): void {
   });
 }
 
-const KILL_AGENT = "pkill -f com.spana.agent.SpanaAgent 2>/dev/null || true";
+const KILL_AGENT = "pkill -f '[c]om.spana.agent.SpanaAgent' 2>/dev/null || true";
 
 /** Set or clear the hidden-API policies and stop any running agent, in one `adb shell` call. */
 function setHiddenApiPoliciesAndKillAgent(serial: string, action: "put" | "delete"): void {
@@ -83,23 +83,36 @@ function setHiddenApiPoliciesAndKillAgent(serial: string, action: "put" | "delet
   });
 }
 
-function pushAgentIfNeeded(adb: string, serial: string, localJar: string): void {
+/**
+ * Prepare hidden-API policies, stop any stale agent, and check whether the remote jar already
+ * matches `localJar`'s byte size — all in a single `adb shell` call (skipping a separate `stat`).
+ */
+function prepareDeviceAndPushAgent(adb: string, serial: string, localJar: string): void {
   const localSize = statSync(localJar).size;
+  let remoteMatches = false;
   try {
-    const remoteSizeStr = adbShell(serial, `stat -c %s ${REMOTE_AGENT_PATH} 2>/dev/null || true`)
-      .trim()
-      .split(/\s+/)[0];
-    if (remoteSizeStr && Number.parseInt(remoteSizeStr, 10) === localSize) {
-      return;
+    const out = adbShell(
+      serial,
+      `${hiddenApiPolicyCommand("put")}; ${KILL_AGENT}; stat -c %s ${REMOTE_AGENT_PATH} 2>/dev/null || true`,
+    );
+    const lines = out
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter(Boolean);
+    const sizeToken = lines.at(-1)?.split(/\s+/)[0];
+    if (sizeToken && Number.parseInt(sizeToken, 10) === localSize) {
+      remoteMatches = true;
     }
   } catch {
     // Fall through and push
   }
 
-  execFileSync(adb, ["-s", serial, "push", localJar, REMOTE_AGENT_PATH], {
-    stdio: "ignore",
-    timeout: 15_000,
-  });
+  if (!remoteMatches) {
+    execFileSync(adb, ["-s", serial, "push", localJar, REMOTE_AGENT_PATH], {
+      stdio: "ignore",
+      timeout: 15_000,
+    });
+  }
 }
 
 async function tryReuseWarmAndroidAgent(
@@ -154,7 +167,7 @@ async function pollAndroidAgentReady(
 ): Promise<boolean> {
   if (await probe.ping(300)) return true;
   if (Date.now() >= deadline) return false;
-  await new Promise((r) => setTimeout(r, 50));
+  await new Promise((r) => setTimeout(r, 20));
   return pollAndroidAgentReady(probe, deadline);
 }
 
@@ -237,10 +250,8 @@ export async function setupAndroidAgent(
 
   removeAdbForward(adb, serial, port);
   // Hidden APIs must be reachable for UiAutomationConnection reflection on Android 9-16+, and a
-  // stale agent must not keep holding the UiAutomation slot.
-  setHiddenApiPoliciesAndKillAgent(serial, "put");
-
-  pushAgentIfNeeded(adb, serial, jarPath);
+  // stale agent must not keep holding the UiAutomation slot. Combine with the remote jar size check.
+  prepareDeviceAndPushAgent(adb, serial, jarPath);
   const agentProc = spawnAndroidAgentProcess(adb, serial, devicePort);
   adbForward(serial, port, devicePort);
 

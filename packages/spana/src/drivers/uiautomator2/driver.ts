@@ -7,13 +7,13 @@ import {
   adbForceStop,
   adbClearApp,
   adbOpenLink,
+  adbRestartActivity,
   adbSetAirplaneMode,
   adbSetNetworkProfile,
   adbSetCustomNetwork,
   adbResetNetwork,
   adbSetWifi,
   adbSetData,
-  ADB_TIMEOUT_MS,
 } from "../../device/android.js";
 import { hasLaunchDeviceState } from "../launch-options.js";
 import { resolveAndroidKeyCode } from "../native-keys.js";
@@ -277,38 +277,6 @@ function warnUnsupportedAndroidLaunchOptions(opts?: LaunchOptions): void {
   }
 }
 
-async function launchAndroidActivity(
-  serial: string,
-  bundleId: string,
-  opts?: LaunchOptions,
-): Promise<void> {
-  const launchArgs = opts?.launchArguments;
-  if (!launchArgs || Object.keys(launchArgs).length === 0) {
-    adbLaunchApp(serial, bundleId);
-    return;
-  }
-  const { execFileSync } = await import("node:child_process");
-  const { findADB } = await import("../../device/android.js");
-  const adb = findADB();
-  if (!adb) throw new Error("adb not found");
-  const startArgs = [
-    "-s",
-    serial,
-    "shell",
-    "am",
-    "start",
-    "-a",
-    "android.intent.action.MAIN",
-    "-c",
-    "android.intent.category.LAUNCHER",
-    bundleId,
-  ];
-  for (const [k, v] of Object.entries(launchArgs)) {
-    startArgs.push("--es", k, String(v));
-  }
-  execFileSync(adb, startArgs, { stdio: "ignore", timeout: ADB_TIMEOUT_MS });
-}
-
 function launchUi2AppEffect(
   state: UiAutomator2State,
   bundleId: string,
@@ -323,6 +291,9 @@ function launchUi2AppEffect(
       if (Option.isSome(reset)) return;
     }
 
+    const needsColdRestart =
+      Boolean(opts?.clearState) || !state.hasLaunchedOnce || state.appStopped;
+
     yield* ui2Effect("Launch app failed", async () => {
       if (opts?.clearState) {
         await domChannel?.disconnect().catch(() => {});
@@ -333,14 +304,18 @@ function launchUi2AppEffect(
         adbOpenLink(state.serial, opts.deepLink, bundleId);
         return;
       }
-      // Disconnect old WebView CDP forward before force-stopping so dead
+      // Disconnect old WebView CDP forward before restarting so dead
       // `adb forward` entries don't leak across relaunches.
       await domChannel?.disconnect().catch(() => {});
-      adbForceStop(state.serial, bundleId);
-      await launchAndroidActivity(state.serial, bundleId, opts);
+      adbRestartActivity(state.serial, bundleId, {
+        coldRestart: needsColdRestart,
+        ...(opts?.launchArguments ? { launchArguments: opts.launchArguments } : {}),
+      });
     });
 
-    yield* waitForAndroidReady(state.client, opts?.deepLink ? 500 : 800);
+    if (needsColdRestart || opts?.deepLink) {
+      yield* waitForAndroidReady(state.client, opts?.deepLink ? 500 : 800);
+    }
     state.hasLaunchedOnce = true;
     state.appStopped = false;
   });

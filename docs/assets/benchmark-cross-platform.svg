@@ -86,8 +86,8 @@
       <text x="926" y="618" text-anchor="end" fill="#fbcfe8">63.7 s (6/6 ×3)</text>
 
       <text x="34" y="644">WDIO+Appium / Spana AVD (90s boot)</text>
-      <rect x="290" y="631" width="75" height="17" rx="4" fill="#fb923c"/>
-      <text x="926" y="644" text-anchor="end" fill="#cbd5e1">16.8 s WDIO warm · 17.9 s Spana</text>
+      <rect x="290" y="631" width="71" height="17" rx="4" fill="#fb923c"/>
+      <text x="926" y="644" text-anchor="end" fill="#cbd5e1">16.8 s WDIO · 8.6 s Spana cold · 3.3 s warm</text>
 
       <text x="34" y="670">Spana Android · apksim (0s boot)</text>
       <rect x="290" y="657" width="8" height="17" rx="4" fill="#22d3ee"/>

@@ -57,7 +57,7 @@ dependency (now also with `hot-cache` and `hydrated` isolation) using the exact 
         <th scope="row">Measured Benchmark (Real CLI)</th>
         <td>
           <div class="cmp-speed-val"><span>1.07 s</span><small>Web 40f, Linux 4w</small></div>
-          <span class="cmp-note">Web 40 flows (Linux 4w): <code>1.07 s</code> default <code>hot-cache</code> · <code>2.11 s</code> <code>fresh</code> · <code>0.93 s</code> <code>hydrated</code>* (opt-in). Electron 10f: <code>2.22 s</code>. Android 6f: <code>1.31 s</code> (<code>apksim</code>) / <code>4.64 s</code> (warm AVD) / <code>17.9 s</code> (AVD, per-flow).</span>
+          <span class="cmp-note">Web 40 flows (Linux 4w): <code>1.07 s</code> default <code>hot-cache</code> · <code>2.11 s</code> <code>fresh</code> · <code>0.93 s</code> <code>hydrated</code>* (opt-in). Electron 10f: <code>2.22 s</code>. Android 6f: <code>1.31 s</code> (<code>apksim</code>) / <code>3.31 s</code> (warm AVD) / <code>8.57 s</code> (cold AVD, per-flow).</span>
         </td>
         <td>
           <div class="cmp-speed-val"><span>2.34 s</span><small>Web 40f, Linux 4w</small></div>
@@ -136,7 +136,7 @@ dependency (now also with `hot-cache` and `hydrated` isolation) using the exact 
 
       <tr>
         <th scope="row">Android Apps (Emulators &amp; USB Devices)</th>
-        <td data-s="g"><span class="cmp-pill cmp-pill-g">Full</span><span class="cmp-note">Zero-VM <code>apksim</code> (<code>engine: "apksim"</code>; Compose subset, no Play Services/WebView/NDK) + Lean <code>app_process</code> agent (<code>4.64 s</code> warm AVD = 3.6× faster than Appium; <code>17.9 s</code> strict per-flow) + Direct UiAutomator2</span></td>
+        <td data-s="g"><span class="cmp-pill cmp-pill-g">Full</span><span class="cmp-note">Zero-VM <code>apksim</code> (<code>engine: "apksim"</code>; Compose subset, no Play Services/WebView/NDK) + Lean <code>app_process</code> agent (<code>3.31 s</code> warm AVD = 5.07× faster than Appium; <code>8.57 s</code> cold per-flow = 1.96× faster) + Direct UiAutomator2 (<code>10.71 s</code>)</span></td>
         <td data-s="y"><span class="cmp-pill cmp-pill-y">Partial</span><span class="cmp-note">Experimental Chrome &amp; WebView via ADB</span></td>
         <td data-s="r"><span class="cmp-pill cmp-pill-r">No</span><span class="cmp-note">No native Android driver</span></td>
         <td data-s="y"><span class="cmp-pill cmp-pill-y">Partial</span><span class="cmp-note">Full Android support, requires Appium server</span></td>
@@ -580,8 +580,10 @@ platforms and hosts, so compare runners within one table below, not across cells
 - **Maestro and Argent** AVD runs were recorded under elevated macOS host load (load average ~274),
   so treat them as upper bounds. Maestro passed on 2 of 3 runs.
 - **Appium's 16.8 s** is a warm run with one session shared by all 6 tests; with the matching warm
-  mode (`reuseRunningApp: true, warmAgent: true`), Spana's Lean Agent runs in **4.64 s** (**3.62×**
-  faster on the same AVD). With strict per-flow app relaunch, Spana's AVD engines take 17.9–19.3 s.
+  mode (`reuseRunningApp: true, warmAgent: true`), Spana's Lean Agent runs in **3.31 s** (**5.07×**
+  faster on the same AVD). Even with cold agent startup and per-flow activity resets, Spana's Lean
+  Agent (**8.57 s**, 1.96× faster) and Direct UiAutomator2 (**10.71 s**, 1.57× faster) both beat
+  Appium's warm median.
 - **`apksim`** is a zero-VM Compose simulator. It does not emulate Google Play Services, WebView or
   the NDK; apps that need those run on an AVD.
 - **`hydrated`\*** is an opt-in mode that keeps the booted SPA alive across flows; `fresh` and
@@ -628,10 +630,10 @@ _†`e2e` ran deterministic locators (0 LLM calls) on its pinned `playwright-cor
 | **Electron 35.7** (10 flows, M4 Pro)         | **Spana Electron Direct CDP**              |            **2,217 ms** | **2.50× faster** than WDIO; zero ChromeDriver                                      |
 | **Electron 35.7** (10 flows, M4 Pro)         | WebdriverIO `@wdio/electron-service`       |                5,537 ms | 10/10 pass                                                                         |
 | **Android** (6 Jetpack Compose flows)        | **Spana + `apksim` (`engine: "apksim"`)**  |            **1,309 ms** | **12.8× faster** than WDIO warm / **45.5×** cold; zero 90 s AVD boot               |
-| **Android** (6 Jetpack Compose flows)        | **Spana Lean Agent** (warm AVD `sokhem35`) |            **4,637 ms** | **3.62× faster** than WDIO warm (`reuseRunningApp: true, warmAgent: true`; 6/6)    |
-| **Android** (6 Jetpack Compose flows)        | **Spana Lean Agent** (AVD `sokhem35`)      |           **17,872 ms** | Cold agent per CLI run (per-flow lifecycle; 6/6 pass)                              |
-| **Android** (6 Jetpack Compose flows)        | **Spana Direct UiAutomator2** (AVD)        |           **19,309 ms** | Zero Appium server (per-flow lifecycle; 6/6 pass)                                  |
-| **Android** (6 Jetpack Compose flows)        | WebdriverIO + Appium UiAutomator2 (AVD)    |               16,800 ms | Warm median; **59.5 s** cold run 1; single shared session                          |
+| **Android** (6 Jetpack Compose flows)        | **Spana Lean Agent** (warm AVD `sokhem35`) |            **3,313 ms** | **5.07× faster** than WDIO warm (`reuseRunningApp: true, warmAgent: true`; 6/6)    |
+| **Android** (6 Jetpack Compose flows)        | **Spana Lean Agent** (AVD `sokhem35`)      |            **8,566 ms** | **1.96× faster** than WDIO warm; cold agent + per-flow activity reset (6/6 pass)   |
+| **Android** (6 Jetpack Compose flows)        | **Spana Direct UiAutomator2** (AVD)        |           **10,708 ms** | **1.57× faster** than WDIO warm; zero Appium server, per-flow reset (6/6 pass)     |
+| **Android** (6 Jetpack Compose flows)        | WebdriverIO + Appium UiAutomator2 (AVD)    |               16,800 ms | Warm median (`noReset: true`); **59.5 s** cold run 1; single shared session        |
 | **Android** (6 Jetpack Compose flows)        | Argent 0.39 (`argent e2e`, AVD)§           |               63,725 ms | Declarative v3 YAML replay, per-flow app launch; 6/6 on all 3 runs                 |
 | **Android** (6 Jetpack Compose flows)        | Maestro 1.40 (`maestro test`, AVD)§        |     85,838 / 133,091 ms | 6/6 on 2 of 3 runs (mean 109,465 ms); run 3 failed                                 |
 | **iOS 27.2 on Linux x64** (5 Settings flows) | **Spana + `agent-sim` (`x86Sim`)**         |           **21,221 ms** | Zero Mac (Apple simulator runtime, EULA caveat above); 13 s boot to Home; 5/5 pass |
@@ -714,7 +716,7 @@ Beyond removing the Appium HTTP proxy hop, Spana replaces the slow UiAutomator2 
 
 #### Android Emulator: Spana Lean Agent (`spana-android-agent`) vs UiAutomator2
 
-Measured live on an Android 15 emulator (`sokhem35`), zero APK install. These per-operation gains do not add up to a suite-level win on a warm AVD: in the 6-flow suite above, the Lean Agent's 17,872 ms median is level with WebdriverIO + Appium's warm 16,800 ms.
+Measured live on an Android 15 emulator (`sokhem35`), zero APK install. Combined with fast `--activity-clear-task` per-flow activity restarts and batched ADB startup, every Spana Android AVD mode now beats WebdriverIO + Appium's warm 16,800 ms median — **3,313 ms** (5.07× faster) warm, **8,566 ms** (1.96× faster) cold Lean Agent, and **10,708 ms** (1.57× faster) cold Direct UiAutomator2.
 
 | Operation                            |        Spana Lean Agent (`0.34.2+`) |    UiAutomator2 / Appium | Speedup                 |
 | ------------------------------------ | ----------------------------------: | -----------------------: | ----------------------- |

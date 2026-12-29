@@ -217,24 +217,38 @@ export async function setupUiAutomator2(
 
   const port = hostPort ?? (await allocateFreePort(8200));
 
-  if (!isUiAutomator2Installed(serial)) {
+  // Stop any stale UiAutomator2/SpanaAgent process (freeing the device's single UiAutomation slot),
+  // relax hidden-API policies, and check installation in one adb shell round-trip.
+  let installed = false;
+  try {
+    const out = adbShell(
+      serial,
+      "am force-stop io.appium.uiautomator2.server; am force-stop io.appium.uiautomator2.server.test; " +
+        "pkill -f '[c]om.spana.agent.SpanaAgent' 2>/dev/null || true; " +
+        `${hiddenApiPolicyCommand("put")}; pm list packages io.appium.uiautomator2.server`,
+    );
+    installed = out.includes("io.appium.uiautomator2.server");
+  } catch {
+    installed = isUiAutomator2Installed(serial);
+    relaxHiddenApiPolicy(serial);
+  }
+  if (!installed) {
     installUiAutomator2(serial);
   }
 
   const adb = findADB();
   removeAdbForward(adb, serial, port);
-  relaxHiddenApiPolicy(serial);
   startUiAutomator2Server(serial);
 
   const devicePort = 6790;
   adbForward(serial, port, devicePort);
 
-  // Poll /status every 250ms from the start instead of sleeping a fixed 2s.
+  // Poll /status every 75ms from the start instead of sleeping or polling slowly.
   const timeoutSec = 12;
   const ready = await pollHttpStatusReady(
     `http://localhost:${port}/status`,
     Date.now() + timeoutSec * 1000,
-    250,
+    75,
   );
 
   if (ready) {

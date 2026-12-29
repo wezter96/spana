@@ -41,9 +41,10 @@ Raw JSON: [`results.json`](./results.json)
 | Runner & Backend                               | Boot overhead      |        Median | Runs (ms)                    |   Pass    |
 | ---------------------------------------------- | ------------------ | ------------: | ---------------------------- | :-------: |
 | **Spana + `apksim` (`engine: "apksim"`)**      | **0 s** (included) |  **1,309 ms** | 1,309 / 1,997 / 1,077        |    6/6    |
+| **Spana Lean Agent** (AVD `sokhem35`, warm)    | 90 s AVD boot      |  **3,313 ms** | 3,313 / 2,824 / 6,758        |    6/6    |
+| **Spana Lean Agent** (AVD `sokhem35`)          | 90 s AVD boot      |  **8,566 ms** | 7,849 / 10,517 / 8,566       |    6/6    |
+| **Spana Direct UiAutomator2** (AVD `sokhem35`) | 90 s AVD boot      | **10,708 ms** | 10,708 / 11,305 / 9,373      |    6/6    |
 | WebdriverIO + Appium UiAutomator2 (AVD)        | 90 s AVD boot      |     16,800 ms | **59,503** / 16,800 / 13,341 |    6/6    |
-| **Spana Lean Agent** (AVD `sokhem35`)          | 90 s AVD boot      | **17,872 ms** | 17,872 / 19,953 / 13,107     |    6/6    |
-| **Spana Direct UiAutomator2** (AVD `sokhem35`) | 90 s AVD boot      | **19,309 ms** | 12,577 / 19,309 / 25,348     |    6/6    |
 | Argent 0.39 (`argent e2e`, AVD `sokhem35`)§    | 90 s AVD boot      |     63,725 ms | 64,870 / 63,725 / 50,900     |    6/6    |
 | Maestro 1.40 (`maestro test`, AVD `sokhem35`)§ | 90 s AVD boot      |    109,465 ms | 85,838 / 133,091             | 6/6 (2/3) |
 

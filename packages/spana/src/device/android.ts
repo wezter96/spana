@@ -543,6 +543,143 @@ export function adbInstall(serial: string, apkPath: string): void {
   });
 }
 
+const launcherActivityCache = new Map<string, string | null>();
+
+/** Clear cached launcher activity components (primarily for tests). */
+export function clearAndroidLauncherActivityCache(): void {
+  launcherActivityCache.clear();
+}
+
+/**
+ * Parse the primary `MAIN` + `LAUNCHER` activity component (`pkg/.Activity`) from
+ * `dumpsys package <pkg>` output. Returns `null` when none is declared.
+ */
+export function parseAndroidLauncherActivity(
+  dumpsysOutput: string,
+  packageName: string,
+): string | null {
+  const pkg = validateAndroidPackage(packageName);
+  const lines = dumpsysOutput.split(/\r?\n/);
+  const escapedPkg = pkg.replaceAll(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const componentRe = new RegExp(`\\b(${escapedPkg}/[A-Za-z0-9_$.]+)\\b`);
+
+  let inMainBlock = false;
+  let candidate: string | null = null;
+  let sawLauncherCategory = false;
+
+  for (const line of lines) {
+    if (/^\s*android\.intent\.action\.MAIN:\s*$/.test(line)) {
+      inMainBlock = true;
+      candidate = null;
+      sawLauncherCategory = false;
+      continue;
+    }
+    if (!inMainBlock) continue;
+    // Another top-level action block or section ends the MAIN block.
+    if (/^\s*android\.intent\.action\./.test(line) || /^\s*[A-Za-z][^:\s]*:\s*$/.test(line)) {
+      if (candidate && sawLauncherCategory) return candidate;
+      inMainBlock = false;
+      candidate = null;
+      sawLauncherCategory = false;
+      continue;
+    }
+    const compMatch = componentRe.exec(line);
+    if (compMatch?.[1]) {
+      if (candidate && sawLauncherCategory) return candidate;
+      candidate = compMatch[1];
+      sawLauncherCategory = false;
+      continue;
+    }
+    if (candidate && line.includes('Category: "android.intent.category.LAUNCHER"')) {
+      sawLauncherCategory = true;
+      return candidate;
+    }
+  }
+  return candidate && sawLauncherCategory ? candidate : null;
+}
+
+/**
+ * Resolve and cache the launcher activity component for `packageName` on `serial` so launches
+ * can use native `am start` directly instead of booting a `monkey` ART process per flow.
+ */
+function adbResolveLauncherActivity(
+  serial: string,
+  packageName: string,
+  deps?: AdbCommandDeps,
+): string | null {
+  const pkg = validateAndroidPackage(packageName);
+  const key = `${serial}\0${pkg}`;
+  if (!deps && launcherActivityCache.has(key)) {
+    return launcherActivityCache.get(key) ?? null;
+  }
+  let resolved: string | null = null;
+  try {
+    const dump = runAdb(serial, ["shell", "dumpsys", "package", pkg], deps);
+    resolved = parseAndroidLauncherActivity(dump, pkg);
+  } catch {
+    resolved = null;
+  }
+  if (!deps) {
+    launcherActivityCache.set(key, resolved);
+  }
+  return resolved;
+}
+
+function appendAmLaunchArgs(args: string[], launchArguments?: Record<string, unknown>): void {
+  if (!launchArguments) return;
+  for (const [k, v] of Object.entries(launchArguments)) {
+    if (typeof v === "boolean") {
+      args.push("--ez", k, v ? "true" : "false");
+    } else if (typeof v === "number") {
+      args.push(Number.isInteger(v) ? "--ei" : "--ef", k, String(v));
+    } else {
+      args.push("--es", k, String(v));
+    }
+  }
+}
+
+/**
+ * Fast Android activity launch/reset via native `am start`, avoiding `monkey`'s per-launch ART VM.
+ * - `coldRestart: true`: `am start -S -n <component>` (single-command force-stop + launch).
+ * - `coldRestart: false` (default): `am start -W --activity-clear-task -n <component>` (recreates
+ *   a fresh Activity and task stack in-process in ~300 ms without cold-booting ART/Compose).
+ */
+export function adbRestartActivity(
+  serial: string,
+  packageName: string,
+  opts?: {
+    coldRestart?: boolean | undefined;
+    launchArguments?: Record<string, unknown> | undefined;
+  },
+  deps?: AdbCommandDeps,
+): void {
+  const pkg = validateAndroidPackage(packageName);
+  const component = adbResolveLauncherActivity(serial, pkg, deps);
+  const cold = opts?.coldRestart ?? true;
+  if (!component) {
+    if (cold) adbForceStop(serial, pkg);
+    adbLaunchApp(serial, pkg);
+    return;
+  }
+  const amArgs = cold
+    ? ["shell", "am", "start", "-S", "-n", component]
+    : ["shell", "am", "start", "-W", "--activity-clear-task", "-n", component];
+  appendAmLaunchArgs(amArgs, opts?.launchArguments);
+  try {
+    runAdb(serial, amArgs, { command: quietAdbRun, ...deps });
+  } catch {
+    if (!cold) {
+      // Fallback to a cold restart if an OEM/device rejects `--activity-clear-task`.
+      const fallbackArgs = ["shell", "am", "start", "-S", "-n", component];
+      appendAmLaunchArgs(fallbackArgs, opts?.launchArguments);
+      runAdb(serial, fallbackArgs, { command: quietAdbRun, ...deps });
+      return;
+    }
+    adbForceStop(serial, pkg);
+    adbLaunchApp(serial, pkg);
+  }
+}
+
 /** Launch an installed app via the launcher intent */
 export function adbLaunchApp(serial: string, packageName: string): void {
   const adb = findADB();

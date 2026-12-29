@@ -165,17 +165,18 @@ December 21, 2026 — **3-run medians** using the real CLI of each framework (`s
 
 #### Desktop & Mobile — Electron (10 flows), Android Jetpack Compose (6 flows), Linux iOS `x86Sim` (5 flows)
 
-| Target & Suite                               | Runner / Simulator                      |        Median | Notes                                                              |
-| -------------------------------------------- | --------------------------------------- | ------------: | ------------------------------------------------------------------ |
-| **Electron 35.7** (10 flows, M4 Pro)         | **Spana Electron Direct CDP**           |  **2,217 ms** | **2.50× faster** than WDIO; zero ChromeDriver                      |
-| **Electron 35.7** (10 flows, M4 Pro)         | WebdriverIO `@wdio/electron-service`    |      5,537 ms | 10/10 pass                                                         |
-| **Android** (6 Jetpack Compose flows)        | **Spana + `apksim` (zero VM)**          |  **1,309 ms** | Skips 90 s AVD boot; Compose subset (no Play Services/WebView/NDK) |
-| **Android** (6 Jetpack Compose flows)        | WebdriverIO + Appium UiAutomator2 (AVD) |     16,800 ms | Warm median; **59.5 s** cold run 1; single shared session          |
-| **Android** (6 Jetpack Compose flows)        | **Spana Lean Agent** (AVD `sokhem35`)   | **17,872 ms** | Cold agent per CLI run (per-flow lifecycle; 6/6 pass)              |
-| **Android** (6 Jetpack Compose flows)        | **Spana Direct UiAutomator2** (AVD)     | **19,309 ms** | Zero Appium server (per-flow lifecycle; 6/6 pass)                  |
-| **Android** (6 Jetpack Compose flows)        | Argent 0.39 (`argent e2e`, AVD)§        |     63,725 ms | Declarative v3 YAML, 6/6 ×3 (elevated macOS host load)             |
-| **Android** (6 Jetpack Compose flows)        | Maestro 1.40 (`maestro test`, AVD)§     |    109,465 ms | 85.8 s / 133.1 s on 2 passing runs; run 3 failed under host load   |
-| **iOS 27.2 on Linux x64** (5 Settings flows) | **Spana + `agent-sim` (`x86Sim`)**      | **21,221 ms** | Zero Mac (subject to Apple EULA); 13 s boot; 5/5 pass              |
+| Target & Suite                               | Runner / Simulator                         |        Median | Notes                                                                       |
+| -------------------------------------------- | ------------------------------------------ | ------------: | --------------------------------------------------------------------------- |
+| **Electron 35.7** (10 flows, M4 Pro)         | **Spana Electron Direct CDP**              |  **2,217 ms** | **2.50× faster** than WDIO; zero ChromeDriver                               |
+| **Electron 35.7** (10 flows, M4 Pro)         | WebdriverIO `@wdio/electron-service`       |      5,537 ms | 10/10 pass                                                                  |
+| **Android** (6 Jetpack Compose flows)        | **Spana + `apksim` (zero VM)**             |  **1,309 ms** | Skips 90 s AVD boot; Compose subset (no Play Services/WebView/NDK)          |
+| **Android** (6 Jetpack Compose flows)        | **Spana Lean Agent** (warm AVD `sokhem35`) |  **3,313 ms** | **5.07× faster** than WDIO warm (`reuseRunningApp` + `warmAgent`; 6/6)      |
+| **Android** (6 Jetpack Compose flows)        | **Spana Lean Agent** (AVD `sokhem35`)      |  **8,566 ms** | **1.96× faster** than WDIO warm; cold agent + per-flow activity reset (6/6) |
+| **Android** (6 Jetpack Compose flows)        | **Spana Direct UiAutomator2** (AVD)        | **10,708 ms** | **1.57× faster** than WDIO warm; zero Appium server, per-flow reset (6/6)   |
+| **Android** (6 Jetpack Compose flows)        | WebdriverIO + Appium UiAutomator2 (AVD)    |     16,800 ms | Warm median (`noReset: true`); **59.5 s** cold run 1; single shared session |
+| **Android** (6 Jetpack Compose flows)        | Argent 0.39 (`argent e2e`, AVD)§           |     63,725 ms | Declarative v3 YAML, 6/6 ×3 (elevated macOS host load)                      |
+| **Android** (6 Jetpack Compose flows)        | Maestro 1.40 (`maestro test`, AVD)§        |    109,465 ms | 85.8 s / 133.1 s on 2 passing runs; run 3 failed under host load            |
+| **iOS 27.2 on Linux x64** (5 Settings flows) | **Spana + `agent-sim` (`x86Sim`)**         | **21,221 ms** | Zero Mac (subject to Apple EULA); 13 s boot; 5/5 pass                       |
 
 _\*`hydrated` is opt-in via reset hook. †`e2e` pins `playwright-core 1.65.1` (Chromium 159) with no `executablePath` override. ‡Cypress passed 40/40 only with `chromeWebSecurity: false` (39/40 default security on cross-origin iframe `07.2`). §Argent and Maestro AVD runs were recorded under elevated macOS host load (~274)._
 
