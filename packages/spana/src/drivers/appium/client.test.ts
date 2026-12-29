@@ -156,7 +156,7 @@ describe("Appium client", () => {
     });
   });
 
-  test("Android keyboard visibility uses the Appium mobile protocol", async () => {
+  test("Android keyboard visibility uses the dedicated Appium endpoint", async () => {
     queue.push(
       { body: { value: { sessionId: "s-keyboard", capabilities: {} } } },
       { body: { value: true } },
@@ -169,12 +169,9 @@ describe("Appium client", () => {
     const shown = await runEffectPromise(driver.isKeyboardShown);
 
     expect(shown).toBe(true);
-    expect(calls[1]?.method).toBe("POST");
-    expect(calls[1]?.path).toBe("/session/s-keyboard/execute/sync");
-    expect(JSON.parse(calls[1]?.body ?? "{}")).toEqual({
-      script: "mobile: isKeyboardShown",
-      args: [{}],
-    });
+    expect(calls[1]?.method).toBe("GET");
+    expect(calls[1]?.path).toBe("/session/s-keyboard/appium/device/is_keyboard_shown");
+    expect(calls[1]?.body).toBe("");
   });
 
   test("surfaces W3C errors from non-200 responses", async () => {
