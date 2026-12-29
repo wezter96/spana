@@ -306,6 +306,25 @@ describe("Verified Replay Cache (.spana/cache) & --strict-cache", () => {
     );
   });
 
+  test("replays when only surrounding goal whitespace changes", async () => {
+    const store = makeTempStore();
+    const key = buildReplayCacheKey("checkout", "ios", "submit payment");
+    store.set(validEntry(key));
+    const app = makeFakePromiseApp({
+      tap: async () => {},
+    });
+    const strictRun = new ReplaySession({
+      flowName: "checkout",
+      platform: "ios",
+      app,
+      store,
+      mode: "strict",
+    });
+
+    const outcome = await strictRun.act("  submit payment  ");
+    expect(outcome.status).toBe("replayed");
+  });
+
   test("markFailed discards an unverified live recording instead of persisting it", async () => {
     const store = makeTempStore();
     const app = makeFakePromiseApp({});

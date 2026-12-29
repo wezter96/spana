@@ -458,7 +458,7 @@ export class ReplaySession {
     const stored = this.mode === "off" || this.mode === "refresh" ? null : this.store.get(key);
     const cached =
       stored &&
-      stored.goal === goal &&
+      stored.goal.trim() === goal.trim() &&
       stored.flowName === this.flowName &&
       stored.platform === this.platform
         ? stored
