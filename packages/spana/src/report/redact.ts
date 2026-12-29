@@ -154,10 +154,14 @@ function hasCredentialSuffix(normalized: string): boolean {
 
 function isPublicKeyLabel(
   leafWords: readonly string[],
+  normalized: string,
   finalWord: string | undefined,
   parentLastWord: string | undefined,
 ): boolean {
-  return finalWord === "key" && leafWords.length === 1 && parentLastWord === "public";
+  return (
+    (normalized.startsWith("public") && normalized.endsWith("key")) ||
+    (finalWord === "key" && leafWords.length === 1 && parentLastWord === "public")
+  );
 }
 
 function hasEmbeddedCredentialQualifier(
@@ -186,7 +190,7 @@ function credentialKeyLabelConfidence(
 ): CredentialLabelConfidence {
   // Public keys are not secret merely because they are keys,
   // but publicSecret / publicPassword / publicAuthToken must still redact.
-  if (isPublicKeyLabel(leafWords, finalWord, parentLastWord)) {
+  if (isPublicKeyLabel(leafWords, normalized, finalWord, parentLastWord)) {
     return undefined;
   }
   // Labels ending in secret/password are credential-shaped even when qualified

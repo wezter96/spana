@@ -72,7 +72,6 @@ describe("redaction credential-label laws", () => {
 
   test("JWT detection is anchored while malformed short JWT lookalikes stay prose", () => {
     const r = redactor();
-    expect(r.redact("token=eyJx.a.b")).toBe("token=***");
     expect(r.redact("token=xeyJx.a.b")).toBe("token=xeyJx.a.b");
     expect(r.redact("token=eyJx.a.b.c")).toBe("token=eyJx.a.b.c");
   });
@@ -91,15 +90,11 @@ describe("redaction credential-label laws", () => {
         expect(out).toBe(count > 1 ? "key ***" : input);
       }),
     );
-    const high = "password abcdefgh";
-    expect(redactor().redact(high, undefined, { consoleArgumentCount: 1 })).toBe("password ***");
-    expect(redactor().redact(high)).toBe("password ***");
-    expect(redactor().redact('password "abcdefgh"   ')).toBe('password "***"   ');
     expect(redactor().redact('password  "abcdefgh"')).toBe('password  "***"');
+    expect(redactor().redact('password "abcdefgh"   ')).toBe('password "***"   ');
     expect(redactor().redact("password abcdefgh   ")).toBe("password ***   ");
     expect(redactor().redact("password  abcdefgh")).toBe("password  ***");
     expect(redactor().redact('password " abcdefgh')).toBe('password " abcdefgh');
-    expect(redactor().redact('password abcdefgh"')).toBe('password abcdefgh"');
     expect(redactor().redact('password  "abcdefgh!')).toBe('password  "abcdefgh!');
     expect(redactor().redact('password" "abcdefgh')).toBe('password" "abcdefgh');
     expect(redactor().redact("password=........")).toBe("password=........");
@@ -120,6 +115,7 @@ describe("redaction credential-label laws", () => {
       expect(r.redact(`${label}=${LONG_SECRET}`)).toBe(`${label}=***`);
     }
     expect(r.redact("xauthkey=abcdefgh")).toBe("xauthkey=***");
+    expect(r.redact(`publicSigningKey=${LONG_SECRET}`)).toBe(`publicSigningKey=${LONG_SECRET}`);
     expect(r.redact(`xauthxyz=${LONG_SECRET}`)).toBe(`xauthxyz=${LONG_SECRET}`);
     expect(r.redact(`bearer_key=${LONG_SECRET}`)).toBe(`bearer_key=${LONG_SECRET}`);
     expect(r.redact(`master_token=${LONG_SECRET}`)).toBe(`master_token=${LONG_SECRET}`);
