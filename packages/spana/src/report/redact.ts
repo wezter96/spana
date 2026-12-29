@@ -124,7 +124,9 @@ function redactKeyValueSecrets(input: string): string {
     const separatorStart = match.index + key.length;
     const separator = matchAt(KEY_SEPARATOR_CHARS, input, separatorStart);
     const valueStart = separatorStart + (separator?.length ?? 0);
-    const value = separator === undefined ? undefined : matchAt(KEY_VALUE_CHARS, input, valueStart);
+    const rawValue =
+      separator === undefined ? undefined : matchAt(KEY_VALUE_CHARS, input, valueStart);
+    const value = rawValue?.replace(/\.+$/, "");
     if (value && value.length >= 8 && isCredentialKeyLabel(key)) {
       const normalized = normalizeKeyLabel(key);
       const dotted = value.includes(".");
