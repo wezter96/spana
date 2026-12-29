@@ -65,6 +65,26 @@ Same run (`loadAverage: 78.56 → 70.34`):
 
 _(Note: `cdp-batch` counts the `14,640` granular `BatchStepOp` ops inside each flow; the Bun CLI counts `16,240` including `app.launch` + `app.batch` wrapper steps. Under quiet load `1.67`, Bun Spana CLI + Blood Browser ran in **555 ms** in [`benchmarks/platform-speedups/`](../platform-speedups/).)_
 
+## 5. How much a native runner still gains (2026-12-29)
+
+The same 800 flows on a second machine (Ryzen 7 255, 8 pinned CPUs, offline container, load 5,
+median of 5 interleaved rounds), one browser process unless noted:
+
+| Runner                                     |       Wall | Flows/s |
+| ------------------------------------------ | ---------: | ------: |
+| Spana CLI at `c67bb62`, 8 workers          |   1,689 ms |     474 |
+| Spana CLI with the browser-first start, 8  |   1,453 ms |     551 |
+| Spana CLI with the browser-first start, 16 |   1,335 ms |     599 |
+| FTLC `cdp-batch`, 8 workers                |     841 ms |     952 |
+| FTLC `cdp-batch`, 8, minified page script  | **812 ms** | **986** |
+| FTLC `cdp-batch`, 2 browsers, 16 workers   |     862 ms |     928 |
+
+A native runner is about 1.6× faster than the CLI here, and more browsers or workers do not help
+it: the browser is the limit. That gain only exists for flows that are known batches of steps
+before the run. A normal flow is a JavaScript function, so its steps cannot be handed to a native
+program ahead of time. FTLC therefore stays an optional tool for precompiled batches, not a part of
+`spana test`.
+
 ## Where FTLC Fits — and Where It Doesn't
 
 - **Best fit:** Optional standalone static accelerator (`packages/spana-ftlc/`, wrapped by `src/core/ftlc-accel.ts`) for sub-10 ms cold-process 800-flow SHA-256 cache checks, ultra-fast compiles (44 ms vs 2.6–3.2 s), `--facts` vectorization diagnostics, and native C++23 multi-threaded CDP batch execution.
