@@ -104,6 +104,17 @@ describe("element matcher laws", () => {
     );
   });
 
+  test("deeply nested selectors terminate instead of exhausting the call stack", () => {
+    let nested: Record<string, unknown> = { testID: "leaf" };
+    for (let i = 0; i < 20_000; i++) nested = { testID: "leaf", has: nested };
+    expect(
+      matchesSelector(
+        { id: "leaf", bounds: { x: 0, y: 0, width: 10, height: 10 }, children: [] },
+        corruptRuntimeType(nested),
+      ),
+    ).toBe(false);
+  });
+
   test("malformed and cyclic selectors fail to match without throwing", () => {
     const el: Element = { bounds: { x: 0, y: 0, width: 10, height: 10 }, children: [] };
     const cyclicAnyOf: { anyOf?: unknown[] } = {};

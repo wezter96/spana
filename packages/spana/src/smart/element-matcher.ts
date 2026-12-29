@@ -218,17 +218,22 @@ function compileIdentityMatcher(
 function compileBaseMatcher(
   selector: NonPointObjectSelector,
   visiting: Set<object>,
+  depth: number,
 ): (element: Element) => boolean {
   const identityMatcher = compileIdentityMatcher(selector);
   if (identityMatcher) return identityMatcher;
   if ("role" in selector && typeof selector.role === "string") return compileRoleMatcher(selector);
   if ("css" in selector) return () => false;
   if ("anyOf" in selector && Array.isArray(selector.anyOf)) {
-    const branches = selector.anyOf.map((branch) => compileSelectorMatcher(branch, visiting));
+    const branches = selector.anyOf.map((branch) =>
+      compileSelectorMatcher(branch, visiting, depth + 1),
+    );
     return (el) => branches.some((branch) => branch(el));
   }
   if ("allOf" in selector && Array.isArray(selector.allOf) && selector.allOf.length > 0) {
-    const branches = selector.allOf.map((branch) => compileSelectorMatcher(branch, visiting));
+    const branches = selector.allOf.map((branch) =>
+      compileSelectorMatcher(branch, visiting, depth + 1),
+    );
     return (el) => branches.every((branch) => branch(el));
   }
   return () => false;
@@ -237,6 +242,7 @@ function compileBaseMatcher(
 function compileModifierChecks(
   selector: SelectorModifiers,
   visiting: Set<object>,
+  depth: number,
 ): Array<(element: Element) => boolean> {
   const checks: Array<(element: Element) => boolean> = [];
   if (selector.hasText !== undefined) {
@@ -248,11 +254,11 @@ function compileModifierChecks(
     checks.push((el) => !matchCompiledTextSpec(el.text ?? el.accessibilityLabel ?? "", compiled));
   }
   if (selector.has !== undefined) {
-    const desc = compileSelectorMatcher(selector.has, visiting);
+    const desc = compileSelectorMatcher(selector.has, visiting, depth + 1);
     checks.push((el) => hasMatchingDescendant(el, desc));
   }
   if (selector.hasNot !== undefined) {
-    const desc = compileSelectorMatcher(selector.hasNot, visiting);
+    const desc = compileSelectorMatcher(selector.hasNot, visiting, depth + 1);
     checks.push((el) => !hasMatchingDescendant(el, desc));
   }
   return checks;
@@ -262,12 +268,13 @@ function compileModifierChecks(
 function compileSelectorMatcher(
   selector: Selector,
   visiting: Set<object> = new Set(),
+  depth = 0,
 ): (element: Element) => boolean {
   if (typeof selector === "string") {
     const compiled = compileTextSpec(selector, false);
     return (el) => el.text !== undefined && matchCompiledTextSpec(el.text, compiled);
   }
-  if (!isObjectSelector(selector) || visiting.has(selector)) return () => false;
+  if (!isObjectSelector(selector) || visiting.has(selector) || depth >= 128) return () => false;
   visiting.add(selector);
   try {
     if ("point" in selector) {
@@ -287,8 +294,8 @@ function compileSelectorMatcher(
         return x >= b.x && x <= b.x + b.width && y >= b.y && y <= b.y + b.height;
       };
     }
-    const baseMatcher = compileBaseMatcher(selector, visiting);
-    const modifierChecks = compileModifierChecks(selector, visiting);
+    const baseMatcher = compileBaseMatcher(selector, visiting, depth);
+    const modifierChecks = compileModifierChecks(selector, visiting, depth);
     if (modifierChecks.length === 0) return baseMatcher;
     return (el) => baseMatcher(el) && modifierChecks.every((check) => check(el));
   } finally {
