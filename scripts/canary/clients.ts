@@ -5,6 +5,7 @@
  * thin on. Budget: the whole set in about 15 minutes.
  */
 import { spawnSync } from "node:child_process";
+import { existsSync } from "node:fs";
 import { createServer } from "node:net";
 import { homedir } from "node:os";
 import { join } from "node:path";
@@ -46,6 +47,17 @@ export interface CanaryClient {
 }
 
 const home = homedir();
+
+const outreachRepo = existsSync(join(home, "wez-outreach"))
+  ? join(home, "wez-outreach")
+  : join(home, "repos/wez-outreach");
+
+const outreachRef =
+  spawnSync("git", ["-C", outreachRepo, "rev-parse", "--verify", "feat/spana-e2e"], {
+    stdio: "ignore",
+  }).status === 0
+    ? "feat/spana-e2e"
+    : "origin/main";
 
 const lastMatch = (log: string, re: RegExp): string => {
   const all = [...log.matchAll(re)];
@@ -94,9 +106,9 @@ export const clients: CanaryClient[] = [
   },
   {
     name: "wez-outreach-studio",
-    repo: join(home, "wez-outreach"),
-    // The spana migration lives on this local branch.
-    ref: "feat/spana-e2e",
+    repo: outreachRepo,
+    // The spana migration lives on feat/spana-e2e on jarvis-linux and origin/main on minipc.
+    ref: outreachRef,
     consumers: ["apps/studio"],
     covers: ["role names", "native dialogs", "iframes (OOPIF)", "screencast", "forms"],
     steps: async () => [
