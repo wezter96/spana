@@ -12,6 +12,7 @@ import { basename, join } from "node:path";
 import { Effect, Option, Predicate, Schema } from "effect";
 import {
   buildDomFillScript,
+  buildDomFocusScript,
   buildDomFrameEvaluateScript,
   buildDomQueryScript,
   buildDomTapScript,
@@ -760,6 +761,72 @@ function splitFrameSelector(selector: Selector): { frame: Selector; inner: Selec
   }
   const { frame, ...inner } = selector;
   return { frame, inner };
+}
+
+function frameHandleIndex(frameSel: Selector, count: number): number {
+  if (typeof frameSel === "object" && !("point" in frameSel)) {
+    if (frameSel.first) return 0;
+    if (frameSel.last) return count - 1;
+    if (typeof frameSel.nth === "number") {
+      return frameSel.nth < 0 ? count + frameSel.nth : frameSel.nth;
+    }
+  }
+  return 0;
+}
+
+function usesFrameSliceSelector(frameSel: Selector): boolean {
+  return (
+    typeof frameSel === "object" &&
+    !("point" in frameSel) &&
+    (frameSel.first === true || frameSel.last === true || typeof frameSel.nth === "number")
+  );
+}
+
+async function waitForFrameMount(page: Page, frameSel: Selector): Promise<boolean> {
+  const locator = page.locator(selectorToFrameCss(frameSel));
+  let indexed = locator.first();
+  if (typeof frameSel === "object" && !("point" in frameSel)) {
+    if (frameSel.first === true) indexed = locator.first();
+    else if (frameSel.last === true) indexed = locator.last();
+    else if (typeof frameSel.nth === "number") indexed = locator.nth(frameSel.nth);
+  }
+  return indexed.waitFor({ state: "attached" }).then(
+    () => true,
+    () => false,
+  );
+}
+
+async function frameElementHandle(
+  page: Page,
+  frameSel: Selector,
+  opts?: { waitForMount?: boolean },
+) {
+  if (opts?.waitForMount === true && !(await waitForFrameMount(page, frameSel))) return null;
+  const handles = await page
+    .locator(selectorToFrameCss(frameSel))
+    .elementHandles()
+    .catch(() => []);
+  let candidates = handles;
+  if (
+    usesFrameSliceSelector(frameSel) &&
+    typeof frameSel === "object" &&
+    !("point" in frameSel) &&
+    !("includeHidden" in frameSel && frameSel.includeHidden)
+  ) {
+    const visibility = await Promise.all(
+      handles.map((handle) => handle.isVisible().catch(() => false)),
+    );
+    const visibleHandles = handles.filter((_handle, index) => visibility[index] === true);
+    if (visibleHandles.length > 0) candidates = visibleHandles;
+  }
+  const index = frameHandleIndex(frameSel, candidates.length);
+  const selected = index >= 0 && index < candidates.length ? candidates[index] : undefined;
+  await Promise.all(
+    handles
+      .filter((handle) => handle !== selected)
+      .map((handle) => handle.dispose().catch(() => undefined)),
+  );
+  return selected ?? null;
 }
 
 function isDomElementMatch(value: unknown): value is DomElementMatch {
@@ -2291,12 +2358,7 @@ export const makePlaywrightDriver: (
       const split = splitFrameSelector(selector);
       if (!split) return [];
       const { frame: frameSel, inner: innerSel } = split;
-      const frameCss = selectorToFrameCss(frameSel);
-      const iframeHandle = await page
-        .locator(frameCss)
-        .first()
-        .elementHandle()
-        .catch(() => null);
+      const iframeHandle = await frameElementHandle(page, frameSel);
       if (!iframeHandle) return [];
       const [contentFrame, frameBox] = await Promise.all([
         iframeHandle.contentFrame().catch(() => null),
@@ -2414,11 +2476,9 @@ export const makePlaywrightDriver: (
               ) {
                 return parentRes.value;
               }
-              const iframeHandle = await page
-                .locator(selectorToFrameCss(frameSelector))
-                .first()
-                .elementHandle()
-                .catch(() => null);
+              const iframeHandle = await frameElementHandle(page, frameSelector, {
+                waitForMount: true,
+              });
               const cf = iframeHandle ? await iframeHandle.contentFrame().catch(() => null) : null;
               if (!cf) {
                 throw new Error(`Iframe matching ${JSON.stringify(frameSelector)} not found`);
@@ -2482,11 +2542,7 @@ export const makePlaywrightDriver: (
               if (res) return true;
               const split = splitFrameSelector(selector);
               if (split) {
-                const iframeHandle = await page
-                  .locator(selectorToFrameCss(split.frame))
-                  .first()
-                  .elementHandle()
-                  .catch(() => null);
+                const iframeHandle = await frameElementHandle(page, split.frame);
                 const cf = iframeHandle
                   ? await iframeHandle.contentFrame().catch(() => null)
                   : null;
@@ -2509,6 +2565,28 @@ export const makePlaywrightDriver: (
               }
               return isDomElementMatch(res) ? res : null;
             },
+            focusDom: async (selector) => {
+              const callExpr = buildInjectedCallScript("focus", selector);
+              let res = await page.evaluate(callExpr);
+              if (res === SPANA_RUNTIME_MISSING_SENTINEL) {
+                await page.evaluate(SPANA_INJECTED_RUNTIME_SCRIPT);
+                res = await page.evaluate(callExpr);
+              }
+              if (res) return true;
+              const split = splitFrameSelector(selector);
+              if (split) {
+                const iframeHandle = await frameElementHandle(page, split.frame);
+                const cf = iframeHandle
+                  ? await iframeHandle.contentFrame().catch(() => null)
+                  : null;
+                if (cf) {
+                  return Boolean(
+                    await cf.evaluate(buildDomFocusScript(split.inner)).catch(() => false),
+                  );
+                }
+              }
+              return false;
+            },
             tapDom: async (selector) => {
               const callExpr = buildInjectedCallScript("tap", selector);
               let res = await page.evaluate(callExpr);
@@ -2519,11 +2597,7 @@ export const makePlaywrightDriver: (
               if (res) return true;
               const split = splitFrameSelector(selector);
               if (split) {
-                const iframeHandle = await page
-                  .locator(selectorToFrameCss(split.frame))
-                  .first()
-                  .elementHandle()
-                  .catch(() => null);
+                const iframeHandle = await frameElementHandle(page, split.frame);
                 const cf = iframeHandle
                   ? await iframeHandle.contentFrame().catch(() => null)
                   : null;
