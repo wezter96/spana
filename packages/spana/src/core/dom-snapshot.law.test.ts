@@ -165,6 +165,8 @@ test("sanitizeSnapshotHtml keeps a style sheet's end and meaning, whatever text 
   expect(sanitizeSnapshotHtml(page("/* don't */ @media (400px<width) { a { b: c } }"))).toBe(
     page("/* don't */ @media (400px< width) { a { b: c } }"),
   );
+  const selfClosing = "<svg><style/></svg><main>Welcome</main>";
+  expect(sanitizeSnapshotHtml(selfClosing)).toBe(selfClosing);
   const svg = "<svg><style><img src=x onerror=alert(1)></style></svg>";
   expect(sanitizeSnapshotHtml(svg)).not.toContain("<img");
 });

@@ -90,6 +90,18 @@ describe("sanitizeSnapshotHtml", () => {
 });
 
 describe("createDomSnapshotStore", () => {
+  test("restores an iframe that follows a style sheet with a comment opener in a string", () => {
+    const store = createDomSnapshotStore();
+    const added = store.add(
+      raw(
+        `<body><style>.a::before { content: "<!--"; }</style>` +
+          `<iframe data-spana-iframe="1" data-spana-srcdoc="&lt;p&gt;inside&lt;/p&gt;"></iframe></body>`,
+      ),
+      1,
+    );
+    expect(store.snapshots[added.id ?? ""]?.html).toContain(' srcdoc="&lt;p&gt;inside');
+  });
+
   test("promotes data-spana-srcdoc on marked iframes after recursive sanitization up to depth 2", () => {
     const esc = (s: string) =>
       s

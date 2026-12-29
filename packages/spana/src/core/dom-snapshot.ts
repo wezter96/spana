@@ -451,32 +451,39 @@ type TagToken =
       rawValue: string;
     };
 
+interface TagBody {
+  tokens: TagToken[];
+  closed: boolean;
+  next: number;
+}
+
 const STYLE_END = /<\/style(?=[\t\n\f\r />])/gi;
 const TAG_OPENER = /<(?=[a-z/])/gi;
 const CSS_STRING_COMMENT_OR_OPENER =
   /"(?:\\[^]|[^"\\\n])*"?|'(?:\\[^]|[^'\\\n])*'?|\/\*[^]*?(?:\*\/|$)|<(?=[a-z/])/gi;
 
+/** Where the text of a style sheet ends, given its opening tag; `next` of the tag when it has none. */
+function styleSheetEnd(html: string, tagName: string, body: TagBody): number {
+  const last = body.tokens.at(-1);
+  const selfClosing = last?.kind === "sep" && last.raw === "/"; // `<svg><style/>`
+  if (tagName.toLowerCase() !== "style" || !body.closed || selfClosing) return body.next;
+  STYLE_END.lastIndex = body.next;
+  return STYLE_END.exec(html)?.index ?? html.length;
+}
+
 /**
- * The style sheet that starts at `start`, up to its end tag. A browser reads it as text, except
- * inside `<svg>`, where tags in it are live. So no "<" may touch a letter: in a string `\3c ` means
- * the same to CSS, elsewhere (`@media (400px<width)`) a space does.
+ * A browser reads a style sheet as text, except inside `<svg>`, where tags in it are live. So no "<"
+ * may touch a letter: in a string `\3c ` means the same to CSS, elsewhere (`@media (400px<width)`) a
+ * space does.
  */
-function scanStyleSheet(html: string, start: number): { css: string; next: number } {
-  STYLE_END.lastIndex = start;
-  const next = STYLE_END.exec(html)?.index ?? html.length;
-  const css = html
-    .slice(start, next)
-    .replaceAll(CSS_STRING_COMMENT_OR_OPENER, (part) =>
-      part === "<" ? "< " : part.replaceAll(TAG_OPENER, "\\3c "),
-    );
-  return { css, next };
+function escapeStyleSheet(css: string): string {
+  return css.replaceAll(CSS_STRING_COMMENT_OR_OPENER, (part) =>
+    part === "<" ? "< " : part.replaceAll(TAG_OPENER, "\\3c "),
+  );
 }
 
 /** Cuts a tag's attributes where the HTML standard's tokenizer does. */
-function scanTagBody(
-  input: string,
-  start: number,
-): { tokens: TagToken[]; closed: boolean; next: number } {
+function scanTagBody(input: string, start: number): TagBody {
   const tokens: TagToken[] = [];
   let i = start;
   const skipWhitespace = (): string => {
@@ -587,12 +594,8 @@ function sanitizePass(html: string): string {
       };
     }
     out += prefix + serializeTokens(body.tokens, body.closed);
-    i = body.next;
-    if (lowerTag === "style" && !isClosing && body.closed) {
-      const sheet = scanStyleSheet(html, i);
-      out += sheet.css;
-      i = sheet.next;
-    }
+    i = isClosing ? body.next : styleSheetEnd(html, tagName, body);
+    out += escapeStyleSheet(html.slice(body.next, i));
   }
   return out;
 }
@@ -684,7 +687,8 @@ function restoreSanitizedIframes(html: string, depth = 0): string {
     } else {
       out += html.slice(lt, body.next);
     }
-    i = body.next;
+    i = styleSheetEnd(html, tagName, body);
+    out += html.slice(body.next, i);
   }
   return out;
 }
