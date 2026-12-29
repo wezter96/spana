@@ -439,9 +439,9 @@ function createSessionWithRetry(
   targetBundleId?: string,
 ): Effect.Effect<string, DriverError> {
   return Effect.tryPromise({
-    try: () => client.createSession(targetBundleId),
+    try: () => createSessionAttempt(client, targetBundleId, 0),
     catch: (e) => new DriverError({ message: `Failed to create WDA session: ${formatError(e)}` }),
-  }).pipe(Effect.retry({ schedule: Schedule.spaced("1000 millis"), times: 4 }));
+  });
 }
 
 function recreateWdaSession(
@@ -464,8 +464,9 @@ async function createSessionAttempt(
   try {
     return await client.createSession(targetBundleId);
   } catch (error) {
-    if (attempt >= 4) throw error;
-    await sleep(1000);
+    if (attempt >= 4 || /invalid (?:argument|capabilities)|not installed/i.test(formatError(error)))
+      throw error;
+    await sleep(500 * 2 ** attempt);
     return createSessionAttempt(client, targetBundleId, attempt + 1);
   }
 }
@@ -686,14 +687,13 @@ function ensureWdaSessionEffect(
     if (reused) return;
 
     const createdId = yield* createSessionWithRetry(client, bundleId || undefined);
-    driverOptions?.onSessionCreated?.(createdId);
-
     yield* wdaEffect("Failed to configure WDA settings", () =>
       client.configureSessionSettings({
         snapshotMaxDepth,
         ...ifDefined(driverOptions?.screenshotFormat, (defined) => ({ screenshotFormat: defined })),
       }),
-    );
+    ).pipe(Effect.tapError(() => ignoreAsync(() => client.deleteSession())));
+    driverOptions?.onSessionCreated?.(createdId);
   });
 }
 
@@ -826,6 +826,7 @@ function prepareLaunchPreconditions(
       yield* ignoreAsync(async () => {
         const { execFileSync } = await import("node:child_process");
         execFileSync("xcrun", ["simctl", "privacy", simulatorUdid, "reset", "all", appBundleId], {
+          timeout: 30_000,
           stdio: "ignore",
         });
       });
@@ -1269,6 +1270,7 @@ function buildWdaService(state: WdaDriverState): RawDriverService {
             state.hidClient = null;
           }
           await domChannel.disconnect().catch(() => {});
+          if (!driverOptions?.onSessionCreated) await client.deleteSession().catch(() => {});
           return;
         }
         state.appStopped = true;

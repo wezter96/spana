@@ -25,6 +25,9 @@ import { deviceEffect } from "../device-controls.js";
 import type { RawDriverService, LaunchOptions, NetworkConditions } from "../raw-driver.js";
 import { resolveNetworkConditions } from "../network-profiles.js";
 import type { AppiumClient } from "./client.js";
+import { flattenElements } from "../../smart/element-matcher.js";
+import { launchInForeground } from "../android-agent/launch.js";
+import { parseAndroidHierarchy } from "../uiautomator2/pagesource.js";
 import { getAppiumWindowSize } from "./window-size.js";
 
 export function createAppiumAndroidDriver(
@@ -266,19 +269,44 @@ export function createAppiumAndroidDriver(
             );
           }
 
-          if (opts?.deepLink) {
-            // Deep link launches the app at the target route in one intent.
-            // Use mobile: deepLink (Android Appium 2.x) rather than W3C POST /url,
-            // which many cloud providers (BrowserStack) do not route to native apps.
-            await client.executeScript("mobile: deepLink", [
-              { url: opts.deepLink, package: bundleId },
-            ]);
-          } else {
-            // No deep link — activate the main intent.
-            await client.request("POST", client.sessionPath("/appium/device/activate_app"), {
-              appId: bundleId,
-            });
-          }
+          const hierarchy = async () =>
+            parseAndroidHierarchy(
+              await client.request<string>("GET", client.sessionPath("/source")),
+            );
+          await launchInForeground(bundleId, !!opts?.clearState, {
+            start: async (retry) => {
+              if (retry && opts?.clearState) {
+                await client.request("POST", client.sessionPath("/appium/device/terminate_app"), {
+                  appId: bundleId,
+                });
+              }
+              if (opts?.deepLink) {
+                await client.executeScript("mobile: deepLink", [
+                  { url: opts.deepLink, package: bundleId },
+                ]);
+              } else {
+                await client.request("POST", client.sessionPath("/appium/device/activate_app"), {
+                  appId: bundleId,
+                });
+              }
+            },
+            foreground: async (confirm) => {
+              // UiAutomator2 can report mFocusedApp behind an ANR. Confirm the
+              // window that actually receives input once on a cold launch.
+              if (confirm) {
+                const root = await hierarchy();
+                const owner = flattenElements(root).find((el) => el.attributes?.["package"]);
+                if (owner) return owner.attributes?.["package"] ?? "";
+              }
+              const owner = await client.request(
+                "GET",
+                client.sessionPath("/appium/device/current_package"),
+              );
+              return asOptString(owner) ?? "";
+            },
+            hierarchy,
+            tap: (x, y) => mobile("clickGesture", { x, y }),
+          });
         },
         catch: (e) => new DriverError({ message: `Launch app failed: ${formatError(e)}` }),
       }),

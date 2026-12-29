@@ -2,11 +2,14 @@ import { Predicate } from "effect";
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from "bun:test";
 import { createServer, type Server } from "node:http";
 import { WDAClient } from "./client.js";
-import { buildWdaNativePredicate } from "./driver.js";
+import { buildWdaNativePredicate, createWDADriver } from "./driver.js";
+import { pollWdaStatusReady } from "./installer.js";
+import { runEffectPromise } from "../../effect/runtime.js";
 import { systemUI } from "../../schemas/selector.js";
 
 interface QueuedResponse {
   status?: number;
+  stall?: boolean;
   body: unknown;
 }
 
@@ -38,6 +41,10 @@ beforeAll(async () => {
         return;
       }
       res.writeHead(next.status ?? 200, { "Content-Type": "application/json" });
+      if (next.stall) {
+        res.write("{");
+        return;
+      }
       res.end(typeof next.body === "string" ? next.body : JSON.stringify(next.body));
     });
   });
@@ -64,6 +71,85 @@ async function captureError(action: () => Promise<unknown>): Promise<Error> {
     return Predicate.isError(error) ? error : new Error(String(error));
   }
 }
+
+describe("WDA startup", () => {
+  test("requires readiness, even when the status endpoint already returns 200", async () => {
+    queue.push(
+      { status: 503, body: { value: { message: "booting" } } },
+      { body: { value: { ready: false, state: "success" } } },
+      { body: { value: { ready: true } } },
+    );
+    expect(await pollWdaStatusReady(port, Date.now() + 2000, 5)).toBe(true);
+    expect(calls.map((entry) => entry.path)).toEqual(["/status", "/status", "/status"]);
+  });
+
+  test("stops probing immediately when xcodebuild has already failed", async () => {
+    const runner = { exitCode: 65, signalCode: null };
+    await expect(pollWdaStatusReady(port, Date.now() + 300_000, 250, runner)).rejects.toThrow(
+      "xcodebuild exited before WebDriverAgent became ready (65)",
+    );
+    expect(calls).toHaveLength(0);
+  });
+
+  test("a stalled status body cannot outlive the startup deadline", async () => {
+    queue.push({ body: null, stall: true });
+    expect(await pollWdaStatusReady(port, Date.now() + 100, 5)).toBe(false);
+    expect(calls).toHaveLength(1);
+  });
+
+  test("a stalled session response aborts and leaves no attached session", async () => {
+    queue.push({ body: null, stall: true });
+    const client = new WDAClient("127.0.0.1", port, { requestTimeoutMs: 100 });
+    const error = await captureError(() => client.createSession("dev.spana.test"));
+    expect(error.name).toMatch(/TimeoutError|AbortError/);
+    expect(client.hasSession()).toBe(false);
+  });
+
+  test("deletes a stale warm session and retries a transient XCTest startup error", async () => {
+    queue.push(
+      { status: 404, body: { value: { error: "invalid session id" } } },
+      { body: { value: null } },
+      { status: 500, body: { value: { message: "XCTest is starting" } } },
+      { body: { value: { sessionId: "fresh" } } },
+      { body: { value: null } },
+    );
+    const created: string[] = [];
+    await runEffectPromise(
+      createWDADriver("127.0.0.1", port, "dev.spana.test", undefined, 100, {
+        warmSessionId: "stale",
+        onSessionCreated: (id) => created.push(id),
+      }),
+    );
+    expect(created).toEqual(["fresh"]);
+    expect(calls.map(({ method, path }) => `${method} ${path}`)).toEqual([
+      "GET /session/stale/window/size",
+      "DELETE /session/stale",
+      "POST /session",
+      "POST /session",
+      "POST /session/fresh/appium/settings",
+    ]);
+  });
+
+  test("failed configuration deletes the new session before it can be published", async () => {
+    queue.push(
+      { body: { value: { sessionId: "unconfigured" } } },
+      { status: 500, body: { value: { message: "settings rejected" } } },
+      { body: { value: null } },
+    );
+    const created: string[] = [];
+    const error = await captureError(() =>
+      runEffectPromise(
+        createWDADriver("127.0.0.1", port, "dev.spana.test", undefined, 100, {
+          onSessionCreated: (id) => created.push(id),
+        }),
+      ),
+    );
+    expect(error.message).toContain("settings rejected");
+    expect(created).toEqual([]);
+    expect(calls.at(-1)?.method).toBe("DELETE");
+    expect(calls.at(-1)?.path).toBe("/session/unconfigured");
+  });
+});
 
 describe("WDA client", () => {
   test("creates sessions, tracks session state, and decodes screenshots", async () => {

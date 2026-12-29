@@ -160,6 +160,8 @@ interface WdaAlwaysMatchCapabilities {
 }
 
 export interface WDAClientOptions {
+  /** Deadline for a single HTTP exchange, including the response body. */
+  requestTimeoutMs?: number;
   /**
    * Tap endpoint strategy:
    * - `"actions"` (default): W3C `POST /actions` (`XCSynthesizedEventRecord`), avoids `/wda/tap` overhead
@@ -183,6 +185,7 @@ function isUnsupportedActionsError(errorMessage: string): boolean {
 
 export class WDAClient {
   private baseUrl: string;
+  private readonly requestTimeoutMs: number;
   private sessionId: string | null = null;
   private inlineAttrsSessionId: string | null = null;
   private appliedScreenshotFormat: "jpeg" | "png" | null = null;
@@ -195,6 +198,7 @@ export class WDAClient {
 
   constructor(host: string, port: number, options?: WDAClientOptions) {
     this.baseUrl = `http://${host}:${port}`;
+    this.requestTimeoutMs = options?.requestTimeoutMs ?? 60_000;
     this.tapStrategy = options?.tapStrategy ?? "actions";
     this.screenshotFormat = options?.screenshotFormat ?? "png";
   }
@@ -210,6 +214,7 @@ export class WDAClient {
     const init: RequestInit = {
       method,
       headers: { "Content-Type": "application/json" },
+      signal: AbortSignal.timeout(this.requestTimeoutMs),
     };
     if (body !== undefined) {
       init.body = JSON.stringify(body);
@@ -255,6 +260,7 @@ export class WDAClient {
     const res = await fetch(`${this.baseUrl}/session`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
+      signal: AbortSignal.timeout(this.requestTimeoutMs),
       body: JSON.stringify({
         capabilities: { alwaysMatch },
       }),
@@ -265,7 +271,7 @@ export class WDAClient {
     const parsed = isJsonObject(rawParsed) ? rawParsed : {};
     const val = isJsonObject(parsed["value"]) ? parsed["value"] : undefined;
 
-    if (!res.ok) {
+    if (!res.ok || val?.["error"]) {
       const errMsg = asOptString(val?.["message"]);
       throw new Error(`WDA: failed to create session: ${errMsg ?? text}`);
     }
@@ -288,7 +294,10 @@ export class WDAClient {
     if (this.sessionId === null) return;
     const path = `/session/${this.sessionId}`;
     try {
-      await fetch(`${this.baseUrl}${path}`, { method: "DELETE" });
+      await fetch(`${this.baseUrl}${path}`, {
+        method: "DELETE",
+        signal: AbortSignal.timeout(Math.min(this.requestTimeoutMs, 5000)),
+      });
     } finally {
       this.sessionId = null;
       this.inlineAttrsSessionId = null;
@@ -320,8 +329,8 @@ export class WDAClient {
       await this.getWindowSize(true);
       return true;
     } catch {
-      this.sessionId = null;
-      this.cachedWindowSize = null;
+      // Clean up only the session we attached, even if the probe timed out.
+      await this.deleteSession().catch(() => {});
       return false;
     }
   }

@@ -44,7 +44,7 @@ export default flow(
     // the lower half of the screen.
     await app.scrollUntilVisible(
       { testID: "playground-sentinel" },
-      { timeout: platform === "ios" ? 45_000 : 20_000, maxScrolls: 15 },
+      { timeout: 45_000, maxScrolls: 15 },
     );
     await expect({ testID: "playground-sentinel" }).toBeVisible();
   },

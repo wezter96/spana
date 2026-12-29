@@ -384,7 +384,29 @@ export function adbAppState(
   const out = runAdb(serial, ["shell", script], deps);
   if (out.includes("__not_installed")) return "not_installed";
   if (out.includes("__not_running")) return "not_running";
-  return out.includes(`${pkg}/`) ? "foreground" : "background";
+  return focusedPackage(out) === pkg ? "foreground" : "background";
+}
+
+// mFocusedApp can still name the last activity while a system dialog or launcher owns input.
+function focusedPackage(output: string): string {
+  const focus =
+    /^\s*mCurrentFocus=(.*)$/m.exec(output)?.[1] ??
+    /^\s*mFocusedApp=(.*)$/m.exec(output)?.[1] ??
+    "";
+  if (
+    /Application (?:Not Responding|Error)|AppErrorDialog|AppNotRespondingDialog|DeprecatedTargetSdkVersionDialog/.test(
+      focus,
+    )
+  ) {
+    return "android";
+  }
+  return /(?:^|\s)([\w.]+)\//.exec(focus)?.[1] ?? "";
+}
+
+export function adbForegroundPackage(serial: string, deps?: AdbCommandDeps): string {
+  return focusedPackage(
+    runAdb(serial, ["shell", "dumpsys window | grep -E 'mCurrentFocus|mFocusedApp'; true"], deps),
+  );
 }
 
 /** Find the emulator binary */
@@ -544,44 +566,38 @@ export function adbInstall(serial: string, apkPath: string): void {
 }
 
 /** Launch an installed app via the launcher intent */
-export function adbLaunchApp(serial: string, packageName: string): void {
-  const adb = findADB();
-  if (!adb) throw new Error("adb not found");
-  execFileSync(
-    adb,
-    [
-      "-s",
-      serial,
-      "shell",
-      "monkey",
-      "-p",
-      packageName,
-      "-c",
-      "android.intent.category.LAUNCHER",
-      "1",
-    ],
-    { stdio: "ignore", timeout: ADB_TIMEOUT_MS },
-  );
+export function adbLaunchApp(
+  serial: string,
+  packageName: string,
+  args?: Record<string, unknown>,
+  deps?: AdbCommandDeps,
+): void {
+  const extras = Object.entries(args ?? {}).flatMap(([key, value]) => [
+    "--es",
+    shellQuote(key),
+    shellQuote(String(value)),
+  ]);
+  const command = [
+    "am start -W -a android.intent.action.MAIN -c android.intent.category.LAUNCHER",
+    ...extras,
+    validateAndroidPackage(packageName),
+  ];
+  runAdb(serial, ["shell", command.join(" ")], deps);
 }
 
 /** Force-stop an installed app */
-export function adbForceStop(serial: string, packageName: string): void {
-  const adb = findADB();
-  if (!adb) throw new Error("adb not found");
-  execFileSync(adb, ["-s", serial, "shell", "am", "force-stop", packageName], {
-    stdio: "ignore",
-    timeout: ADB_TIMEOUT_MS,
-  });
+export function adbForceStop(serial: string, packageName: string, deps?: AdbCommandDeps): void {
+  runAdb(serial, ["shell", "am", "force-stop", validateAndroidPackage(packageName)], deps);
 }
 
 /** Clear app data and cache */
-export function adbClearApp(serial: string, packageName: string): void {
-  const adb = findADB();
-  if (!adb) throw new Error("adb not found");
-  execFileSync(adb, ["-s", serial, "shell", "pm", "clear", packageName], {
-    stdio: "ignore",
-    timeout: ADB_TIMEOUT_MS,
-  });
+export function adbClearApp(serial: string, packageName: string, deps?: AdbCommandDeps): void {
+  const result = runAdb(
+    serial,
+    ["shell", "pm", "clear", validateAndroidPackage(packageName)],
+    deps,
+  );
+  if (result.trim() !== "Success") throw new Error(`pm clear ${packageName}: ${result.trim()}`);
 }
 
 // ── Network control helpers ──────────────────────────────────────────
@@ -671,10 +687,12 @@ export function adbResetNetwork(serial: string): void {
 }
 
 /** Open a deep link or URL on the device */
-export function adbOpenLink(serial: string, url: string, packageName?: string): void {
-  const adb = findADB();
-  if (!adb) throw new Error("adb not found");
-
+export function adbOpenLink(
+  serial: string,
+  url: string,
+  packageName?: string,
+  deps?: AdbCommandDeps,
+): void {
   // FLAG_ACTIVITY_CLEAR_TOP (0x04000000) + FLAG_ACTIVITY_NEW_TASK (0x10000000)
   // ensures the deeplink resets the navigation stack
   const flags = 0x04000000 | 0x10000000;
@@ -694,10 +712,7 @@ export function adbOpenLink(serial: string, url: string, packageName?: string): 
     command.push(shellQuote(packageName));
   }
 
-  execFileSync(adb, ["-s", serial, "shell", command.join(" ")], {
-    stdio: "ignore",
-    timeout: ADB_TIMEOUT_MS,
-  });
+  runAdb(serial, ["shell", command.join(" ")], deps);
 }
 
 // ── Mobile OS & hardware simulation helpers ─────────────────────────

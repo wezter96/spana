@@ -5,10 +5,8 @@ name: Driver conformance
 # two paths fails the job — this is the safety net for the cloud path
 # (BrowserStack et al.) that uses the Appium driver underneath.
 #
-# Runs post-merge on `main` (debounced via cancel-in-progress so rapid merges
-# only test the settled tip), on manual workflow_dispatch, or opt-in on a PR
-# by adding the `run-conformance` label. Heavy mobile simulator jobs never
-# block standard PR iteration.
+# Main runs finish while newer pushes queue. Manual dispatches run independently.
+# Pull requests opt in by adding the `run-conformance` label.
 #
 # See:
 #   - packages/spana/flows/conformance/README.md
@@ -20,6 +18,8 @@ on:
     branches: [main]
     paths:
       - "packages/spana/src/drivers/**"
+      - "packages/spana/src/device/android.ts"
+      - "packages/spana/src/device/ios.ts"
       - "packages/spana/android-agent/**"
       - "packages/spana/drivers/android/spana-android-agent.jar"
       - "packages/spana/src/runtime/appium**"
@@ -31,6 +31,8 @@ on:
     types: [opened, labeled, synchronize, reopened]
     paths:
       - "packages/spana/src/drivers/**"
+      - "packages/spana/src/device/android.ts"
+      - "packages/spana/src/device/ios.ts"
       - "packages/spana/android-agent/**"
       - "packages/spana/drivers/android/spana-android-agent.jar"
       - "packages/spana/src/runtime/appium**"
@@ -44,8 +46,8 @@ permissions:
   contents: read
 
 concurrency:
-  group: driver-conformance-${{ github.ref }}
-  cancel-in-progress: true
+  group: driver-conformance-${{ github.event_name == 'workflow_dispatch' && github.run_id || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   android-build:
@@ -102,7 +104,7 @@ jobs:
     name: Android — conformance (${{ matrix.mode }}, ${{ matrix.shard }})
     needs: android-build
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 40
     strategy:
       fail-fast: false
       matrix:
@@ -158,57 +160,27 @@ jobs:
             | sudo tee /etc/udev/rules.d/99-kvm4all.rules
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
+          sudo udevadm settle
+          mkdir -p packages/spana/spana-conformance-output/diagnostics
+          ls -l /dev/kvm | tee packages/spana/spana-conformance-output/diagnostics/kvm.txt
+          [[ -r /dev/kvm && -w /dev/kvm ]]
+          adb start-server
 
-      - name: Run conformance — direct Android agent
-        if: matrix.mode == 'direct'
+      - name: Run Android conformance
+        timeout-minutes: 32
         uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2
         env:
-          SPANA_OUTPUT_DIR: spana-conformance-output/direct-android-agent
+          SPANA_OUTPUT_DIR: spana-conformance-output/${{ matrix.mode }}-android
         with:
           api-level: 33
           target: google_apis
           arch: x86_64
           profile: pixel_7
-          force-avd-creation: false
+          emulator-boot-timeout: 300
           emulator-options: -no-snapshot -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
           disable-animations: true
           working-directory: packages/spana
-          script: >-
-            adb shell settings put global hidden_api_policy 1 &&
-            trap 'adb shell settings delete global hidden_api_policy' EXIT &&
-            bun ./dist/cli.js test
-            --driver local
-            --platform android
-            --shard ${{ matrix.shard }} --config ./conformance.config.ts ||
-            { status=$?; adb logcat -d -s ActivityTaskManager AndroidRuntime ReactNativeJS; exit "$status"; }
-
-      - name: Require direct Android agent results
-        if: matrix.mode == 'direct'
-        working-directory: packages/spana
-        run: |
-          if ! grep -Eq '^<testsuites name="spana" tests="[1-9][0-9]*"' spana-conformance-output/direct-android-agent/junit-report.xml; then
-            echo "::error::Direct Android agent conformance did not produce any test results"
-            exit 1
-          fi
-
-      - name: Run conformance — Appium (local server, auto-start)
-        if: matrix.mode == 'appium'
-        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2
-        with:
-          api-level: 33
-          target: google_apis
-          arch: x86_64
-          profile: pixel_7
-          force-avd-creation: false
-          emulator-options: -no-snapshot -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
-          disable-animations: true
-          working-directory: packages/spana
-          script: >-
-            bun ./dist/cli.js test
-            --driver appium
-            --appium-auto-start
-            --platform android
-            --shard ${{ matrix.shard }} --config ./conformance.config.ts
+          script: bash ./flows/conformance/run-android.sh ${{ matrix.mode }} ${{ matrix.shard }}
 
       - name: Upload conformance artifacts on failure
         if: failure()
@@ -220,13 +192,15 @@ jobs:
             packages/spana/spana-output/
           retention-days: 7
 
-  ios-build:
-    name: iOS — build framework-app Simulator .app (cached)
+  # A separate build plus three test jobs needed four successful ARM runner
+  # acquisitions. Run both transports on the runner that built the fixture.
+  ios:
+    name: iOS — conformance (direct and Appium)
     if: >-
       github.event_name != 'pull_request' ||
       contains(github.event.pull_request.labels.*.name, 'run-conformance')
     runs-on: macos-15
-    timeout-minutes: 75
+    timeout-minutes: 140
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
@@ -238,7 +212,11 @@ jobs:
           key: conformance-ios-app-v2-rncore-xcode26.3-${{ hashFiles('apps/native/**', 'patches/**', 'package.json', 'bun.lock') }}
 
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
-        if: steps.ios-app-cache.outputs.cache-hit != 'true'
+
+      - name: Install workspace deps & build spana
+        run: |
+          bun install --frozen-lockfile
+          (cd packages/spana && bun run tsup)
 
       - name: Cache CocoaPods
         if: steps.ios-app-cache.outputs.cache-hit != 'true'
@@ -249,13 +227,12 @@ jobs:
           restore-keys: conformance-cocoapods-v1-
 
       - name: Select Xcode
-        if: steps.ios-app-cache.outputs.cache-hit != 'true'
         run: sudo xcode-select -s /Applications/Xcode_26.3.app
 
       - name: Build framework-app for simulator
         if: steps.ios-app-cache.outputs.cache-hit != 'true'
+        timeout-minutes: 60
         run: |
-          bun install --frozen-lockfile
           cd apps/native
           bun run expo prebuild --platform ios --no-install
           cd ios
@@ -286,38 +263,6 @@ jobs:
           retention-days: 1
           if-no-files-found: error
 
-  ios-test:
-    name: iOS — conformance (${{ matrix.mode }}, ${{ matrix.shard }})
-    needs: ios-build
-    runs-on: macos-15
-    timeout-minutes: 30
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - { mode: appium, shard: 1/2, part: 1 }
-          - { mode: appium, shard: 2/2, part: 2 }
-          - { mode: direct, shard: 1/1, part: 1 }
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-
-      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
-
-      - name: Install workspace deps & build spana
-        run: |
-          bun install --frozen-lockfile
-          # The CLI consumes JS only. Declaration checks run in the package CI.
-          (cd packages/spana && bun run tsup)
-
-      - name: Select Xcode
-        run: sudo xcode-select -s /Applications/Xcode_26.3.app
-
-      - name: Download & extract framework-app simulator .app
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
-        with:
-          name: conformance-ios-app
-          path: apps/native/ios-artifact
-
       - name: Extract spana.app bundle
         run: tar -C apps/native/ios-artifact -xf apps/native/ios-artifact/spana.app.tar
 
@@ -329,7 +274,6 @@ jobs:
           key: appium-xcuitest-9.10.5-${{ runner.os }}
 
       - name: Install Appium + XCUITest driver
-        if: matrix.mode == 'appium' || steps.appium-cache.outputs.cache-hit != 'true'
         run: |
           npm install -g appium@2
           if [ "${{ steps.appium-cache.outputs.cache-hit }}" != "true" ]; then
@@ -346,15 +290,15 @@ jobs:
           echo "WDA_XCODEPROJ=$PROJ" >> "$GITHUB_ENV"
 
       - name: Cache prebuilt WebDriverAgent DerivedData
-        id: wda-cache
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: /tmp/wda-derived-data
           key: conformance-wda-v1-xcuitest9.10.5-xcode26.3
 
-      - name: Prebuild WebDriverAgent for simulator (on cache miss)
-        if: steps.wda-cache.outputs.cache-hit != 'true'
+      - name: Prebuild WebDriverAgent for simulator
+        timeout-minutes: 10
         run: |
+          if compgen -G "/tmp/wda-derived-data/Build/Products/*.xctestrun" > /dev/null; then exit 0; fi
           xcodebuild build-for-testing \
             -project "$WDA_XCODEPROJ" \
             -scheme WebDriverAgentRunner \
@@ -365,68 +309,86 @@ jobs:
             GCC_TREAT_WARNINGS_AS_ERRORS=0
 
       - name: Boot iOS simulator
+        timeout-minutes: 7
         run: |
           UDID=$(xcrun simctl create "spana-conformance" com.apple.CoreSimulator.SimDeviceType.iPhone-16 com.apple.CoreSimulator.SimRuntime.iOS-26-2)
-          xcrun simctl boot "$UDID"
-          xcrun simctl bootstatus "$UDID" -b
           echo "SPANA_IOS_UDID=$UDID" >> "$GITHUB_ENV"
+          xcrun simctl bootstatus "$UDID" -b
 
-      - name: Install app on simulator
+      - name: Install fixture and link prebuilt WDA
+        id: fixture
+        timeout-minutes: 5
         run: |
           APP_PATH="$GITHUB_WORKSPACE/apps/native/ios-artifact/spana.app"
+          BUNDLE_ID=$(/usr/libexec/PlistBuddy -c 'Print CFBundleIdentifier' "$APP_PATH/Info.plist")
           xcrun simctl install "$SPANA_IOS_UDID" "$APP_PATH"
-          echo "SPANA_IOS_BUNDLE_ID=$(/usr/libexec/PlistBuddy -c 'Print CFBundleIdentifier' "$APP_PATH/Info.plist")" >> "$GITHUB_ENV"
-
-      - name: Link prebuilt WDA DerivedData for direct driver
-        if: matrix.mode == 'direct'
-        run: |
-          mkdir -p packages/spana/drivers/.wda-builds
+          xcrun simctl get_app_container "$SPANA_IOS_UDID" "$BUNDLE_ID" app
+          echo "SPANA_IOS_BUNDLE_ID=$BUNDLE_ID" >> "$GITHUB_ENV"
+          mkdir -p packages/spana/drivers/.wda-builds packages/spana/spana-conformance-output/diagnostics
           ln -s /tmp/wda-derived-data "packages/spana/drivers/.wda-builds/$SPANA_IOS_UDID"
 
       - name: Run conformance — direct WDA
-        if: matrix.mode == 'direct'
+        timeout-minutes: 18
+        working-directory: packages/spana
         env:
-          SPANA_WDA_LAUNCH_TIMEOUT_SECONDS: "240"
+          SPANA_WDA_LAUNCH_TIMEOUT_SECONDS: "300"
+          SPANA_WDA_XCODE_LOG: spana-conformance-output/diagnostics/xcodebuild.log
           SPANA_OUTPUT_DIR: spana-conformance-output/direct-wda
         run: |
-          cd packages/spana
-          bun ./dist/cli.js test \
-            --driver local \
-            --platform ios \
-            --device "$SPANA_IOS_UDID" \
-            --shard ${{ matrix.shard }} --config ./conformance.config.ts
-          if ! grep -Eq '^<testsuites name="spana" tests="[1-9][0-9]*"' "$SPANA_OUTPUT_DIR/junit-report.xml"; then
-            echo "::error::Direct WDA conformance did not produce any test results"
-            exit 1
-          fi
+          set -o pipefail
+          bun ./dist/cli.js test --driver local --platform ios --device "$SPANA_IOS_UDID" \
+            --config ./conformance.config.ts 2>&1 | tee spana-conformance-output/diagnostics/wda.log
+          grep -Eq '^<testsuites name="spana" tests="[1-9][0-9]*"' "$SPANA_OUTPUT_DIR/junit-report.xml"
 
       - name: Run conformance — Appium (local server, auto-start)
-        if: matrix.mode == 'appium'
+        if: ${{ !cancelled() && steps.fixture.outcome == 'success' }}
+        timeout-minutes: 22
+        working-directory: packages/spana
+        env:
+          SPANA_OUTPUT_DIR: spana-conformance-output/appium-ios
         run: |
-          cd packages/spana
+          set -o pipefail
+          xcrun simctl terminate "$SPANA_IOS_UDID" com.facebook.WebDriverAgentRunner.xctrunner || true
+          # Each flow clears its own state. Skip the redundant XCUITest reset at session creation.
           CAPS=$(jq -nc --arg udid "$SPANA_IOS_UDID" --arg bundleId "$SPANA_IOS_BUNDLE_ID" \
             '{
               "appium:udid": $udid,
               "appium:bundleId": $bundleId,
               "appium:isHeadless": true,
+              "appium:noReset": true,
+              "appium:usePrebuiltWDA": true,
               "appium:derivedDataPath": "/tmp/wda-derived-data",
-              "appium:maxTypingFrequency": 20,
-              "appium:wdaLaunchTimeout": 240000,
+              "appium:maxTypingFrequency": 8,
+              "appium:wdaLaunchTimeout": 300000,
+              "appium:wdaStartupRetries": 2,
+              "appium:wdaStartupRetryInterval": 5000,
               "appium:showXcodeLog": true
             }')
-          bun ./dist/cli.js test \
-            --driver appium \
-            --appium-auto-start \
-            --platform ios \
-            --caps-json "$CAPS" \
-            --shard ${{ matrix.shard }} --config ./conformance.config.ts
+          bun ./dist/cli.js test --driver appium --appium-auto-start --platform ios \
+            --caps-json "$CAPS" --config ./conformance.config.ts 2>&1 | tee spana-conformance-output/diagnostics/appium.log
+          grep -Eq '^<testsuites name="spana" tests="[1-9][0-9]*"' "$SPANA_OUTPUT_DIR/junit-report.xml"
+
+      - name: Collect simulator and XCTest diagnostics
+        if: failure()
+        timeout-minutes: 3
+        run: |
+          logs=packages/spana/spana-conformance-output/diagnostics
+          mkdir -p "$logs"
+          xcrun simctl list devices > "$logs/devices.txt" || true
+          if [[ -n "${SPANA_IOS_UDID:-}" ]]; then
+            xcrun simctl io "$SPANA_IOS_UDID" screenshot "$logs/simulator.png" || true
+            xcrun simctl spawn "$SPANA_IOS_UDID" log show --last 10m --style compact \
+              --predicate 'process CONTAINS "WebDriverAgent" OR process == "testmanagerd" OR process == "SpringBoard"' \
+              > "$logs/simulator.log" || true
+          fi
 
       - name: Upload conformance artifacts on failure
         if: failure()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: ios-conformance-${{ matrix.mode }}-${{ matrix.part }}-artifacts
+          name: ios-conformance-artifacts
           path: |
             packages/spana/spana-conformance-output/
             packages/spana/spana-output/
+            /tmp/wda-derived-data/Logs/Test/
           retention-days: 7

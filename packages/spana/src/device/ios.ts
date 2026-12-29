@@ -231,27 +231,29 @@ export function ensureIOSSimulator(bundleId?: string): IOSSimulator | null {
 
 /** Boot a simulator by UDID */
 export function bootSimulator(udid: string): void {
-  try {
-    execFileSync("xcrun", ["simctl", "boot", udid], { stdio: "ignore" });
-  } catch {
-    // May already be booted — ignore
-  }
+  // -b boots a shutdown simulator and also waits for SpringBoard on an already booting one.
+  execFileSync("xcrun", ["simctl", "bootstatus", udid, "-b"], {
+    stdio: "ignore",
+    timeout: 300_000,
+  });
 }
 
 /** Install app on simulator */
 export function installOnSimulator(udid: string, appPath: string): void {
-  execFileSync("xcrun", ["simctl", "install", udid, appPath]);
+  execFileSync("xcrun", ["simctl", "install", udid, appPath], { timeout: 180_000 });
 }
 
 /** Launch app on simulator (with optional process launch arguments) */
 export function launchOnSimulator(udid: string, bundleId: string, args?: string[]): void {
   const cmdArgs = ["simctl", "launch", udid, bundleId, ...optionalItems(args)];
-  execFileSync("xcrun", cmdArgs);
+  execFileSync("xcrun", cmdArgs, { timeout: 60_000 });
 }
 
 /** Launch app on simulator with a deep link URL (bypasses system confirmation dialog) */
 export function launchWithUrlOnSimulator(udid: string, bundleId: string, url: string): void {
-  execFileSync("xcrun", ["simctl", "launch", udid, bundleId, "--open-url", url]);
+  execFileSync("xcrun", ["simctl", "launch", udid, bundleId, "--open-url", url], {
+    timeout: 60_000,
+  });
 }
 
 const UrlTypesJsonSchema = Schema.fromJsonString(
@@ -291,7 +293,10 @@ export function installedUrlSchemesOnSimulator(udid: string, bundleId: string): 
 /** Terminate app on simulator */
 export function terminateOnSimulator(udid: string, bundleId: string): void {
   try {
-    execFileSync("xcrun", ["simctl", "terminate", udid, bundleId], { stdio: "ignore" });
+    execFileSync("xcrun", ["simctl", "terminate", udid, bundleId], {
+      stdio: "ignore",
+      timeout: 30_000,
+    });
   } catch {
     // May not be running
   }

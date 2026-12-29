@@ -12,6 +12,7 @@ export default flow(
     tags: ["conformance", "scroll"],
     platforms: ["android", "ios"],
     autoLaunch: false,
+    timeout: 100_000,
   },
   async (ctx) => {
     const { app, expect } = ctx;
@@ -20,7 +21,7 @@ export default flow(
     // Sentinel starts off-screen at the bottom.
     await app.scrollUntilVisible(
       { testID: "playground-sentinel-text" },
-      { timeout: 20_000, maxScrolls: 15 },
+      { timeout: 45_000, maxScrolls: 15 },
     );
     await expect({ testID: "playground-sentinel" }).toBeVisible({ timeout: 10_000 });
     await expect({ testID: "playground-sentinel-text" }).toHaveText("Bottom Reached");

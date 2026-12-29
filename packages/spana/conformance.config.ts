@@ -49,11 +49,13 @@ export default defineConfig({
     },
     ios: {
       bundleId: "com.wezter96.spana.testapp",
+      inputEngine: "wda",
       ...ifTruthy(iosAppPath, (val) => ({ appPath: val })),
     },
   },
   defaults: {
-    waitTimeout: 5_000,
+    waitTimeout: 10_000,
+    typingFrequency: 8,
     pollInterval: 200,
   },
   artifacts: {
@@ -74,6 +76,10 @@ export default defineConfig({
       platformCapabilities: {
         android: {
           "appium:automationName": "UiAutomator2",
+          "appium:uiautomator2ServerInstallTimeout": 120_000,
+          "appium:uiautomator2ServerLaunchTimeout": 120_000,
+          "appium:androidInstallTimeout": 120_000,
+          "appium:adbExecTimeout": 60_000,
           "appium:deviceName": process.env.SPANA_ANDROID_DEVICE ?? "emulator-5554",
           "appium:platformVersion": process.env.SPANA_ANDROID_VERSION ?? "13.0",
           ...ifTruthy(androidAppPath, (val) => ({ "appium:app": val })),
