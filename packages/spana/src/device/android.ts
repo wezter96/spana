@@ -256,18 +256,21 @@ function legacyInputTargetOwnership(output: string, packageName: string): boolea
   return target === undefined ? undefined : packageOwnerPattern(packageName).test(target);
 }
 
+function containsPackageComponent(line: string): boolean {
+  return /[A-Za-z_][\w]*(?:\.[A-Za-z_][\w]*)+\//.test(line);
+}
+
 function focusedWindowOwnership(output: string, packageName: string): boolean {
   const owner = packageOwnerPattern(packageName);
   const currentFocus = [...output.matchAll(/^\s*mCurrentFocus=.*$/gm)].map((match) => match[0]);
-  if (currentFocus.length > 0) {
-    return currentFocus.some((line) => owner.test(line));
-  }
+  if (currentFocus.some((line) => owner.test(line))) return true;
+  if (currentFocus.some(containsPackageComponent)) return false;
 
   const focusedApp = [...output.matchAll(/^\s*mFocusedApp=.*$/gm)].map((match) => match[0]);
   if (focusedApp.length > 0) {
     return focusedApp.some((line) => owner.test(line));
   }
-  throw new Error("adb: dumpsys window did not contain the focused window");
+  throw new Error("adb: dumpsys window did not identify the focused window owner");
 }
 
 /** Query Android keyboard visibility, falling back to window focus for target ownership. */
