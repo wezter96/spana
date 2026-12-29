@@ -233,6 +233,12 @@ describe("other selector kinds", () => {
     ).toEqual(["row-1", "row-3"]);
   });
 
+  test("composition evaluation stops at the nested selector depth limit", () => {
+    let selector: Selector = { testID: "target" };
+    for (let i = 0; i < 130; i += 1) selector = { allOf: [selector] };
+    expect(findElements(tree(el({ id: "target" })), selector)).toEqual([]);
+  });
+
   test("point includes the edges of the bounds", () => {
     const e = el({ bounds: { x: 10, y: 20, width: 30, height: 40 } });
     expect(matchesSelector(e, { point: { x: 10, y: 20 } })).toBe(true);

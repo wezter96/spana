@@ -406,9 +406,10 @@ function evaluateSelectorSet(
   visiting: Set<object>,
   depth: number,
 ): Element[] {
-  if (!isOperativeCompositionSelector(selector) || visiting.has(selector) || depth >= 128) {
+  if (!isOperativeCompositionSelector(selector)) {
     return evaluateSimpleSelectorSet(root, selector);
   }
+  if (visiting.has(selector) || depth >= 128) return [];
 
   visiting.add(selector);
   try {
