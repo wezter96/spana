@@ -1,0 +1,161 @@
+{
+  "schemaVersion": 1,
+  "suite": "benchmarks/visual-gpu",
+  "provenance": {
+    "capturedAt": "2026-12-29T22:55:00.166Z",
+    "cpu": "Apple M4 Pro",
+    "cores": 12,
+    "ramBytes": 51539607552,
+    "os": "macOS 27.3 (darwin 27.3.0)",
+    "arch": "arm64",
+    "bun": "1.5.0",
+    "node": "v24.20.0",
+    "spana": "0.46.0",
+    "gitSha": "cef7509acc0200714285528e084aca102cef3ea9",
+    "gitDirty": false,
+    "loadAverage1m": 5.08
+  },
+  "workload": {
+    "width": 1920,
+    "height": 1080,
+    "threshold": 0.2,
+    "rounds": 5
+  },
+  "batches": [
+    {
+      "id": "rust-mt-simd",
+      "backend": "rust-mt-simd",
+      "frames": 100,
+      "changedRatio": 0.01,
+      "changedPixelsPerFrame": 20736,
+      "firstRunMs": 12.977,
+      "runsMs": [10.54, 12.173, 12.484, 12.598, 10.834],
+      "medianMs": 12.173,
+      "minMs": 10.54,
+      "maxMs": 12.598,
+      "perFrameMs": 0.122
+    },
+    {
+      "id": "rust-single-frame",
+      "backend": "rust-mt-simd",
+      "frames": 1,
+      "changedRatio": 0.01,
+      "changedPixelsPerFrame": 20736,
+      "firstRunMs": 0.206,
+      "runsMs": [0.227, 0.362, 0.228, 0.249, 0.222],
+      "medianMs": 0.228,
+      "minMs": 0.222,
+      "maxMs": 0.362,
+      "perFrameMs": 0.228
+    },
+    {
+      "id": "metal-sync",
+      "backend": "metal-gpu",
+      "frames": 100,
+      "changedRatio": 0.01,
+      "changedPixelsPerFrame": 20736,
+      "firstRunMs": 1616.239,
+      "runsMs": [778.748, 6803.464, 4795.557, 3239.334, 1076.017],
+      "medianMs": 3239.334,
+      "minMs": 778.748,
+      "maxMs": 6803.464,
+      "perFrameMs": 32.393
+    },
+    {
+      "id": "hybrid-async",
+      "backend": "hybrid-cpu-gpu",
+      "frames": 100,
+      "changedRatio": 0.01,
+      "changedPixelsPerFrame": 20736,
+      "firstRunMs": 758.923,
+      "runsMs": [1186.779, 4005.73, 3898.495, 4073.56, 2847.721],
+      "medianMs": 3898.495,
+      "minMs": 1186.779,
+      "maxMs": 4073.56,
+      "perFrameMs": 38.985
+    },
+    {
+      "id": "rust-mt-simd",
+      "backend": "rust-mt-simd",
+      "frames": 100,
+      "changedRatio": 0.5,
+      "changedPixelsPerFrame": 1036800,
+      "firstRunMs": 31.684,
+      "runsMs": [33.496, 35.499, 45.854, 34.702, 32.947],
+      "medianMs": 34.702,
+      "minMs": 32.947,
+      "maxMs": 45.854,
+      "perFrameMs": 0.347
+    },
+    {
+      "id": "rust-single-frame",
+      "backend": "rust-mt-simd",
+      "frames": 1,
+      "changedRatio": 0.5,
+      "changedPixelsPerFrame": 1036800,
+      "firstRunMs": 2.383,
+      "runsMs": [2.26, 2.374, 2.348, 2.309, 2.436],
+      "medianMs": 2.348,
+      "minMs": 2.26,
+      "maxMs": 2.436,
+      "perFrameMs": 2.348
+    },
+    {
+      "id": "metal-sync",
+      "backend": "metal-gpu",
+      "frames": 100,
+      "changedRatio": 0.5,
+      "changedPixelsPerFrame": 1036800,
+      "firstRunMs": 3128.079,
+      "runsMs": [4283.374, 4855.676, 3978.274, 4596.676, 4497.706],
+      "medianMs": 4497.706,
+      "minMs": 3978.274,
+      "maxMs": 4855.676,
+      "perFrameMs": 44.977
+    },
+    {
+      "id": "hybrid-async",
+      "backend": "hybrid-cpu-gpu",
+      "frames": 100,
+      "changedRatio": 0.5,
+      "changedPixelsPerFrame": 1036800,
+      "firstRunMs": 2999.274,
+      "runsMs": [2656.261, 3242.953, 3413.405, 3035.093, 2419.308],
+      "medianMs": 3035.093,
+      "minMs": 2419.308,
+      "maxMs": 3413.405,
+      "perFrameMs": 30.351
+    }
+  ],
+  "metalKernel": [
+    {
+      "device": "Apple M4 Pro",
+      "frames": 64,
+      "changedRatio": 0.01,
+      "medianMs": 4.333,
+      "perFrameMs": 0.068
+    },
+    {
+      "device": "Apple M4 Pro",
+      "frames": 100,
+      "changedRatio": 0.01,
+      "medianMs": 6.715,
+      "perFrameMs": 0.067
+    },
+    {
+      "device": "Apple M4 Pro",
+      "frames": 64,
+      "changedRatio": 0.5,
+      "medianMs": 4.332,
+      "perFrameMs": 0.068
+    },
+    {
+      "device": "Apple M4 Pro",
+      "frames": 100,
+      "changedRatio": 0.5,
+      "medianMs": 6.601,
+      "perFrameMs": 0.066
+    }
+  ],
+  "skipped": []
+}

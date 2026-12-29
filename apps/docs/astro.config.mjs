@@ -148,7 +148,9 @@ export default defineConfig({
             { label: "Device Setup", slug: "guides/device-setup" },
             { label: "Cloud Providers", slug: "guides/cloud-providers" },
             { label: "Remote Execution", slug: "guides/remote-execution" },
+            { label: "Migrating from Playwright", slug: "guides/migrating-from-playwright" },
             { label: "Write fast flows", slug: "guides/fast-flows" },
+            { label: "Virtual Clock", slug: "guides/virtual-clock" },
             { label: "Debugging", slug: "guides/debugging" },
             { label: "CI/CD Integration", slug: "guides/ci-integration" },
             { label: "Linux iOS & Android CI", slug: "guides/linux-mobile-ci" },
@@ -171,6 +173,7 @@ export default defineConfig({
           collapsed: true,
           items: [
             { label: "Feature matrix", slug: "compare" },
+            { label: "Spana vs Playwright", slug: "compare/spana-vs-playwright" },
             { label: "Spana vs Appium & WebdriverIO", slug: "compare/spana-vs-appium-webdriverio" },
             { label: "Spana vs Maestro & Detox", slug: "compare/spana-vs-maestro-detox" },
             { label: "High-Scale & Blood Benchmarks", slug: "compare/high-scale-and-blood" },

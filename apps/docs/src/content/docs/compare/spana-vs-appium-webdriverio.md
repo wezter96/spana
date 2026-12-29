@@ -59,4 +59,4 @@ measured against an existing production WebdriverIO + Appium suite:
   or **macOS/Windows native desktop** drivers.
 - Your team writes tests in **Java, Python, C#, or Ruby** rather than TypeScript.
 
-[See the full 9-framework comparison →](/compare/)
+[See the full 9-framework comparison →](/compare/) · [Spana vs Playwright →](/compare/spana-vs-playwright/)

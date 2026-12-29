@@ -1,13 +1,9 @@
 # spana Roadmap
 
-All items from the original v1 roadmap are complete.
+Last checked against the code: 2026-12-30, after 0.46.0.
 
-This roadmap resets around the next set of improvements surfaced by recent comparison work against WebdriverIO and maestro-runner, plus gaps in Spana's own docs and demo coverage.
-
-Reference notes:
-
-- `docs/superpowers/plans/2026-04-06-maestro-runner-comparison.md`
-- `demo-roadmap.md`
+Phases 5 to 13 have shipped. [Next priorities](#next-priorities) lists the open work. The phases below it
+are the record of what shipped.
 
 ## Guardrails
 
@@ -15,6 +11,47 @@ Reference notes:
 - Prefer fixing **real product gaps** over chasing every competitor checkbox
 - Treat **README/demo gaps** as serious product work when they hide shipped features
 - Borrow from WebdriverIO and maestro-runner selectively, without turning Spana into a clone of either
+- Publish only numbers that come from a recorded run, and say what they do not show
+
+---
+
+## Next priorities
+
+In rough order. An item is done when a test or a recorded run proves it.
+
+### Speed
+
+- [ ] **Send frames to the Metal diff without temporary files.** `diffRgbaBatch()` picks Metal for 8 or more
+      frames when the helper is compiled. For 100 frame pairs that takes seconds, and Rust takes 12 to 35 ms
+      ([measurements](./benchmarks/visual-gpu/README.md)). Until this is fixed, make Rust the default.
+- [ ] **Make `fresh` isolation faster with 4 or more workers.** It is only 1.11 times faster than Playwright
+      Test at 4 workers on Linux. `hot-cache` is 2.20 times faster.
+
+### Virtual clock
+
+- [ ] Give contexts from `app.newContext()` the flow's virtual clock.
+- [ ] Let `app.waitForIdle()` on Direct CDP wait for requests without `spana-bridge`.
+
+### Migration and web parity
+
+- [ ] Convert more in `spana migrate`: `test.extend()` fixtures, the `context` and `request` fixtures, and
+      `waitForEvent()` for downloads and popups. Take the order from the `TODO`s of real suites.
+- [ ] Help teams isolate app state per flow (database, cache, accounts). Today each team builds this from
+      `ctx.workerIndex`.
+
+### Proof on real systems
+
+- [ ] Run `spana explore` on physical iOS and Android devices. The mobile path is new and not proven there.
+- [ ] Run one smoke suite on BrowserStack and one on Sauce Labs, with the capabilities in `examples/caps`.
+- [ ] Record the Android comparison again with interleaved runners and at least 5 rounds. The Spana and
+      WebdriverIO rows come from different days, with 3 runs each.
+- [ ] Run `benchmarks/enterprise-repro/verify.test.ts` in CI, next to the existing claims check.
+- [ ] Read the Playwright and Chromium versions in `benchmarks/playwright-scale` from the installed tools.
+      They are fixed labels today.
+
+### Later
+
+- [ ] Hosted cloud browser pools (for example Browserless or E2B). Build this when a team asks for it.
 
 ---
 
@@ -44,9 +81,9 @@ Spana now has more capability than the top-level README and demo suite communica
 - [x] Add a visual-regression example flow that uses `toMatchScreenshot()` and `--update-baselines`, not just ad hoc screenshot capture
 - [x] Add a relative-selector showcase flow so `below`, `rightOf`, and `childOf` show up in runnable example suites instead of docs only
 - [x] Add accessibility showcase coverage: `toPassAccessibilityAudit()` on web plus cross-platform element-level accessibility assertions
-- [ ] Add a multi-device showcase run for the framework app that explicitly demonstrates `--parallel`, `--device`, and `--devices`
-- [ ] Expand Studio coverage further into artifact drill-in and deeper inspector interactions
-- [ ] Add one provider-backed showcase smoke using the framework app plus the example BrowserStack/Sauce capabilities
+- [x] Add a multi-device showcase run for the framework app that explicitly demonstrates `--parallel`, `--device`, and `--devices` (documented in the [CLI commands](apps/docs/src/content/docs/cli/commands.md))
+- [x] Expand Studio coverage further into artifact drill-in and deeper inspector interactions (failure details, trace player and DOM time travel, 0.43)
+- Moved to [Next priorities](#next-priorities): one provider-backed smoke with the example BrowserStack/Sauce capabilities
 
 ---
 
@@ -205,8 +242,8 @@ spana now supports custom reporters and cloud providers via config-path loading,
 - [x] Platform and status filtering in Studio runner results
 - [x] JSDoc on all public API exports for AI-driven automation
 - [x] Custom reporters documentation with examples
-- [ ] ~~Full plugin/service extension model~~ — deferred (hooks cover current use cases)
-- [ ] ~~LambdaTest / TestingBot cloud helpers~~ — dropped (no demand)
+- ~~Full plugin/service extension model~~ — deferred (hooks cover current use cases)
+- ~~LambdaTest / TestingBot cloud helpers~~ — dropped (no demand)
 
 ### Success criteria
 
@@ -218,7 +255,7 @@ spana now supports custom reporters and cloud providers via config-path loading,
 
 ---
 
-## Phase 10 — Agent & Developer Experience (v1.6.0)
+## Phase 10 — Agent & Developer Experience (v1.6.0) [complete]
 
 Spana's raw capability is now broad enough that the next big win is tightening the day-to-day loop: setup, discovery, authoring, iteration, and failure repair should feel deterministic, fast, and equally friendly to humans and AI agents.
 
@@ -266,9 +303,7 @@ Spana's raw capability is now broad enough that the next big win is tightening t
 - [x] Runtime selector guardrails — advisory warnings for coordinate taps, text-heavy flows, and bare string selectors (with `systemUI()` exemption)
 - [x] Auto-generated `llms-full.txt` with all documentation inlined for agent context packaging
 
-### Remaining in Phase 10
-
-- [ ] Studio visual starter `.flow.ts` generation from live screen state (CLI/MCP flow generation already ships via `spana mcp`)
+- [x] Studio recorder: record actions on the live screen, then generate and save a `.flow.ts` file (`spana mcp` does the same for agents)
 
 ### Success criteria
 
@@ -295,7 +330,7 @@ One `{ testID }` + `systemUI()` selector model across **Web, Android (Capacitor/
 
 ---
 
-## Phase 12 — Agent-Native Workflows, CI Filters & Deep Inspection (v1.8.0)
+## Phase 12 — Agent-Native Workflows, CI Filters & Deep Inspection (v1.8.0) [complete]
 
 Selective inspiration from AI-first E2E and agent tooling (`e2e-inc/e2e` and Software Mansion's `argent`), while keeping Spana's deterministic, zero-Appium, web-first speed advantage.
 
@@ -308,10 +343,28 @@ Selective inspiration from AI-first E2E and agent tooling (`e2e-inc/e2e` and Sof
 - [x] **Inline failure-bundle runtime diagnostics, layout-tolerant visual diffing & GitHub PR reporter** — `runtimeDiagnostics` in `failure-bundle.json`, `mode: "layout-tolerant"` in `compareScreenshots`, and built-in `--reporter github` (`github-pr-summary.md` + `$GITHUB_STEP_SUMMARY`)
 - [x] **Performance pack & lightweight CDP/Lightpanda adapter** — built-in zero-setup `PlaywrightDomChannel` (1–2 ms DOM queries + fast non-input clicks without 48 ms rAF sleep + `MutationObserver` reactive waits + optional `failFastWhenIdle`), `webViewFrame` caching + 0-dump web viewport fast-path, warm persistent Chromium daemon (`warmBrowser`) + speculative CLI browser pre-launch, CDP-direct `makeLightweightCdpDriver` (`engine: "cdp" | "lightpanda"`), native 1-token logprob decision judge (`createLogprobDecisionJudge`) with KV-cache prefix sharing, byte-identical screenshot fast-path, and Flashwright-inspired `instantAnimations`, `blockResources`, and auto-persisted longest-first parallel scheduling (`orderFlowsLongestFirst`)
 
-### Remaining in Phase 12
+- [x] **Mobile profiling** (0.43) — `app.profiler` and `expect.profile()` with Perfetto, Xcode Instruments, Hermes and Chrome CDP backends
+- Moved to [Next priorities](#next-priorities): hosted cloud browser pools
 
-- [ ] Optional Perfetto / Xcode Instruments / Hermes profiling hooks for mobile render-regression diagnostics
-- [ ] Hosted cloud sandbox providers (e.g. remote Lightpanda / Browserless / E2B managed pools)
+---
+
+## Phase 13 — Enterprise Readiness [complete]
+
+Speed, scale and proof for teams with large suites. Items without a version ship in the next release.
+
+### Delivered
+
+- [x] **Direct CDP by default** (0.22) — Chromium and Electron run without Playwright. Firefox over WebDriver BiDi and Safari through `safaridriver` followed in 0.43
+- [x] **`spana explore`** — goal-based exploratory testing with findings, bug-bash workflow and `.flow.ts` output
+- [x] **Agent steps in flows** — `agent.act()` and `agent.assert()`, replayed in CI with no model call (`--strict-cache`)
+- [x] **Run less** — `--changed-since` with a deterministic impact filter, and `--result-cache` for unchanged flows (0.45)
+- [x] **Batch visual diff** (0.46) — multithreaded Rust SIMD, and a Metal kernel that is fast alone but not yet through the public API
+- [x] **`spana migrate`** — converts Playwright specs and config without running them ([guide](apps/docs/src/content/docs/guides/migrating-from-playwright.md))
+- [x] **Virtual clock** — `--virtual-clock`, `defaults.virtualClock` and new `app.clock` methods ([guide](apps/docs/src/content/docs/guides/virtual-clock.md))
+- [x] **More than 4 workers** — `--processes` with one shared queue, `--max-contexts-per-browser`, `--bail` counted over the whole run, and no browsers left behind
+- [x] **Fast Android activity restarts** — median of 6 Compose flows: 3,313 ms warm, 8,566 ms cold, 10,708 ms on Direct UiAutomator2. WebdriverIO + Appium took 16,800 ms warm
+- [x] **Android and iOS conformance** — foreground check after launch, bounded iOS startup and a driver conformance workflow
+- [x] **Reproducible benchmarks** — commands, machine details and checks in [`benchmarks/enterprise-repro/`](./benchmarks/enterprise-repro/README.md)
 
 ---
 
@@ -349,9 +402,9 @@ The following phases were removed after competitive analysis showed they were un
 
 These are real areas where WebdriverIO is broader, but they are product-direction decisions rather than obvious next roadmap items.
 
-- Component and unit/browser-runner style test modes
 - Additional framework adapters beyond native TypeScript flows and Gherkin support
-- Broader protocol/runtime coverage closer to WebdriverIO's WebDriver/BiDi ecosystem
 - A larger plugin/service marketplace model
 
-Pursue these only if Spana deliberately expands beyond its current position as a TypeScript-native cross-platform E2E framework.
+Two earlier bets have shipped: component testing (`spana-test/component`) and Firefox over WebDriver BiDi, both in 0.43.
+
+Pursue the rest only if Spana deliberately expands beyond its current position as a TypeScript-native cross-platform E2E framework.

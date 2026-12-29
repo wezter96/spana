@@ -36,6 +36,7 @@ Coding agents exploring an app: use `spana mcp` first (one live session). Fall b
 - [Quick Start](https://raw.githubusercontent.com/wezter96/spana/main/apps/docs/src/content/docs/getting-started/quick-start.md): Install spana, add config, and run the first flow.
 - [Configuration](https://raw.githubusercontent.com/wezter96/spana/main/apps/docs/src/content/docs/getting-started/configuration.md): `defineConfig()` reference and core runtime settings.
 - [Compare with other tools](https://raw.githubusercontent.com/wezter96/spana/main/apps/docs/src/content/docs/compare.mdx): Spana vs Playwright, WebdriverIO, Maestro, Detox and Appium, with benchmark numbers.
+- [Spana vs Playwright](https://raw.githubusercontent.com/wezter96/spana/main/apps/docs/src/content/docs/compare/spana-vs-playwright.md): Measured speed, isolation modes, platforms, scaling, and where Playwright is stronger.
 - [High-Scale & Blood Benchmarks](https://raw.githubusercontent.com/wezter96/spana/main/apps/docs/src/content/docs/compare/high-scale-and-blood.md): 800-flow / 16,240-state ceiling ladder, Rust vs Blood v0.0.22 raw-RGBA kernel shootout, and O-negative / WASM benchmarks.
 
 ## Writing tests
@@ -43,6 +44,7 @@ Coding agents exploring an app: use `spana mcp` first (one live session). Fall b
 - [Flows](https://raw.githubusercontent.com/wezter96/spana/main/apps/docs/src/content/docs/writing-tests/flows.md): `flow()` API, `FlowConfig`, and the `app` helper surface.
 - [Selectors](https://raw.githubusercontent.com/wezter96/spana/main/apps/docs/src/content/docs/writing-tests/selectors.md): Selector types and cross-platform matching rules.
 - [Assertions](https://raw.githubusercontent.com/wezter96/spana/main/apps/docs/src/content/docs/writing-tests/assertions.md): `expect()` API and auto-wait behavior.
+- [Virtual Clock](https://raw.githubusercontent.com/wezter96/spana/main/apps/docs/src/content/docs/guides/virtual-clock.md): `--virtual-clock` and `app.clock`, to skip debounce, toast and session timers on web.
 - [Platform-Specific Tests](https://raw.githubusercontent.com/wezter96/spana/main/apps/docs/src/content/docs/writing-tests/platform-specific.md): Platform-aware flow patterns and config.
 - [Gherkin / BDD](https://raw.githubusercontent.com/wezter96/spana/main/apps/docs/src/content/docs/writing-tests/gherkin.md): `.feature` files and step-definition workflow.
 - [Varar (Markdown specs)](https://raw.githubusercontent.com/wezter96/spana/main/apps/docs/src/content/docs/writing-tests/varar.md): Run Varar Markdown documents in Vitest, with `connect()` driving the app.
@@ -57,6 +59,7 @@ Coding agents exploring an app: use `spana mcp` first (one live session). Fall b
 ## CLI and reporting
 
 - [CLI Commands](https://raw.githubusercontent.com/wezter96/spana/main/apps/docs/src/content/docs/cli/commands.md): Command reference for running tests, listing devices, validation, and reporting.
+- [Migrating from Playwright](https://raw.githubusercontent.com/wezter96/spana/main/apps/docs/src/content/docs/guides/migrating-from-playwright.md): `spana migrate` flags, config mapping, `TODO`s and rollout steps.
 - [Init](https://raw.githubusercontent.com/wezter96/spana/main/apps/docs/src/content/docs/cli/init.md): Project scaffolding and generated starter files.
 - [Reporters](https://raw.githubusercontent.com/wezter96/spana/main/apps/docs/src/content/docs/reference/reporters.md): Console, JSON, JUnit, HTML, and Allure output formats.
 

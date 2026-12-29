@@ -243,6 +243,38 @@ spana init-flow "checkout smoke" --preset smoke --platform web,android --tag smo
 spana init-flow "login auth" --preset auth --output flows/auth/login.flow.ts
 ```
 
+## `spana migrate`
+
+Convert Playwright Test specs and `playwright.config` to Spana. It reads the files without running them
+and keeps the originals.
+
+```bash
+spana migrate [targetDir] [options]
+```
+
+| Flag                | Description                                                                           |
+| ------------------- | ------------------------------------------------------------------------------------- |
+| `--from playwright` | Source framework (the default and only value)                                         |
+| `--dry-run`         | Report the planned files and `TODO`s without writing                                  |
+| `--write`           | Write `.flow.ts` files and `spana.config.ts` (default)                                |
+| `--out <dir>`       | Write to this folder with the same structure. Use it for suites with `.test.ts` files |
+| `--no-config`       | Skip the Playwright config                                                            |
+| `--overwrite`       | Replace existing files; without it they are reported as `skipped`                     |
+| `--json`            | Print a versioned JSON report                                                         |
+
+### Examples
+
+```bash
+spana migrate --dry-run
+spana migrate --out spana
+spana migrate e2e/checkout --no-config --out spana/checkout
+```
+
+Calls that Spana cannot convert become a `TODO(spana-migrate)` comment and an error, so an unfinished
+flow fails when you run it. `TODO`s do not change the exit code; a file that cannot be converted makes it
+`1`. See [Migrating from Playwright](/guides/migrating-from-playwright/) for the config mapping and a
+rollout plan.
+
 ## `spana devices`
 
 List connected devices and simulators.
@@ -256,7 +288,7 @@ Spana checks web, Android, iOS, Electron, and Electrobun targets. Output include
 ## `spana install`
 
 Download Chrome for Testing (`headless-shell`, `chrome`, or `all`), the pinned `obscura` light
-engine, or the pinned **Blood Browser** binary (`v0.1.1`, ~26 MB MIT-licensed browser written from
+engine, or the pinned **Blood Browser** binary (`v0.1.12`, ~26 MB MIT-licensed browser written from
 scratch in Blood, verified by SHA-256 checksum):
 
 ```bash

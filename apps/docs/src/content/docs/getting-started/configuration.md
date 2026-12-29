@@ -518,6 +518,7 @@ defaults: {
 - It does not speed up network requests, CSS transitions or `sleep()` in the flow.
 - It needs Direct CDP or Playwright. Firefox (BiDi) and Safari print a warning and run
   without it. `app.clock` still works there in the page that is open.
+- Examples and limits: [Virtual Clock](/guides/virtual-clock/).
 
 ## `artifacts`
 

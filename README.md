@@ -792,17 +792,13 @@ sources lets `bun run release:tag` and `release.yml` tag and publish. See [RELEA
 
 ## Roadmap
 
-Next, in rough order. Detailed history and older items: [ROADMAP.md](ROADMAP.md).
+Next, in rough order. All open items and what has shipped: [ROADMAP.md](ROADMAP.md).
 
-- **Wait less:** an opt-in virtual clock that skips idle timers, debounces and polling.
-- **Run more at once:** better scaling past 4 workers, and per-flow isolated app state.
-- **Run less:** run only the flows a change can affect, and reuse results for unchanged flows.
-- **Agent steps in flows:** goal-based steps next to normal selectors, cached and replayed in CI
-  with no model call.
-- **Exploratory testing:** `spana explore` with personas, saving the paths it finds as `.flow.ts`
-  files.
-- **`spana migrate`:** convert Playwright suites to Spana.
-- **Playwright parity:** keep closing the gaps that real migrations find.
+- **Faster visual diffs on Apple silicon:** send frames to Metal without temporary files.
+- **Faster `fresh` isolation** with 4 or more workers.
+- **Virtual clock everywhere:** in contexts from `app.newContext()`, and next to network waits.
+- **`spana migrate`:** convert custom fixtures, downloads and popups.
+- **Proof on real systems:** `spana explore` on physical devices, and smoke suites on device clouds.
 
 ## License
 

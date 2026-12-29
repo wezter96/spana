@@ -48,4 +48,4 @@ comparable or faster per-action speeds **without requiring React Native or custo
 - Pick **Detox** if you test **only** a pure React Native app and specifically want Detox's gray-box
   RN JS-thread / timer synchronization.
 
-[See the full 9-framework comparison →](/compare/) · [Linux iOS & Android CI guide →](/guides/linux-mobile-ci/)
+[See the full 9-framework comparison →](/compare/) · [Spana vs Playwright →](/compare/spana-vs-playwright/) · [Linux iOS & Android CI guide →](/guides/linux-mobile-ci/)

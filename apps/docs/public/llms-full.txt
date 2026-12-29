@@ -906,7 +906,9 @@ Measured on the same suites, so you do not have to:
 - **Virtual time** (Chrome's `Emulation.setVirtualTimePolicy`, timers ×20): −2% on the 138-flow
   suite, inside run-to-run noise, and it broke 1–3 flows per run (view transitions, polling,
   rAF-vs-timer logic). The waits were Node `sleep()` calls in the test, which page virtual time
-  cannot touch. Use `app.clock` when a flow needs to move the page's clock.
+  cannot touch. For waits inside the page (a debounce, a toast), use
+  [`defaults.virtualClock`](/getting-started/configuration/#virtual-clock) or `app.clock`: they jump
+  from timer to timer and leave Spana's own waits on real time.
 - **A microVM per flow** (Firecracker snapshot restored per flow, with its own database, API and
   browser): the restore takes ~5 ms, but a flow inside the VM runs 1.5–3× slower and starts cold.
   It was 1.7–4.6× slower than the normal setup at the same worker count. It buys isolation, not
@@ -936,6 +938,139 @@ Playwright):
 The gain is largest where Playwright spends time on browser start-up, actionability checks and
 cold caches, and smallest where the app itself is slow. If your gain is small, look for the
 app-side waits in sections 3–6, and at the time-sink report at the end of the run.
+
+---
+
+## Virtual Clock
+
+Many web tests wait for the page's own timers: a 500 ms search debounce, a 3 second toast, a 15 minute
+session timeout. The virtual clock jumps over those timers, so the test does not wait.
+
+There are two ways to use it:
+
+- **`--virtual-clock`** for the whole suite: `app.waitForIdle()` jumps over short timers.
+- **`app.clock`** in one flow: you decide when time moves.
+
+It works on web with Direct CDP (the default) and with Playwright. It is off by default.
+
+## For the whole suite
+
+```bash
+spana test --virtual-clock
+```
+
+Or in `spana.config.ts`:
+
+```ts
+import { defineConfig } from "spana-test";
+
+export default defineConfig({
+  platforms: ["web"],
+  apps: { web: { url: "http://localhost:3000" } },
+  defaults: { virtualClock: true },
+});
+```
+
+Each web flow then starts with a clock that is installed before the page's own scripts. The clock runs
+in real time until the flow calls `app.waitForIdle()`:
+
+```ts
+import { flow } from "spana-test";
+
+export default flow("search and save", async ({ app, expect }) => {
+  await app.fill({ testID: "search" }, "shoes");
+  await app.waitForIdle(); // jumps over the 500 ms debounce
+  await expect({ testID: "results" }).toHaveText("Results for shoes");
+
+  await app.tap({ testID: "save" });
+  await expect({ testID: "toast" }).toBeVisible(); // check it before the clock moves
+  await app.waitForIdle(); // jumps over the 3 second toast
+  await expect({ testID: "toast" }).toBeHidden();
+});
+```
+
+**Only `app.waitForIdle()` moves the clock.** Other steps wait in real time. A suite that never calls it
+gets no faster.
+
+### Settings
+
+Use an object in place of `true` to change the defaults. `--virtual-clock` keeps these settings.
+
+| Setting                    | Default | What it does                                                                 |
+| -------------------------- | ------- | ---------------------------------------------------------------------------- |
+| `time`                     | Now     | Page time at the start of each flow, for example `"2026-01-15T09:00:00Z"`    |
+| `autoAdvanceDebouncesMs`   | `5000`  | The furthest one `waitForIdle()` moves the clock                             |
+| `autoAdvanceOnWaitForIdle` | `true`  | `false` installs the clock but moves it only when the flow calls `app.clock` |
+
+The 5 second limit is there on purpose. It covers debounces and toasts, but does not trigger a session
+timeout by accident.
+
+## In one flow
+
+Call `app.clock.install()` first. You do not need `--virtual-clock`.
+
+```ts
+import { flow } from "spana-test";
+
+export default flow("the user is signed out after 15 minutes", async ({ app, expect }) => {
+  await app.clock.install();
+  await app.clock.flushTimers(); // runs timers up to one hour ahead
+  await expect({ testID: "session" }).toHaveText("Signed out");
+});
+```
+
+If the page starts its timers while it loads, install the clock before the page opens. Turn on
+`defaults.virtualClock`, or set `execution.web.autoLaunch: false` and call `app.openLink()` after
+`install()`. The clock stays installed when the page navigates.
+
+| Method                                                             | What it does                                                                                  |
+| ------------------------------------------------------------------ | --------------------------------------------------------------------------------------------- |
+| `install({ time? })`                                               | Start the clock. It runs in real time from `time` (default: now)                              |
+| `pendingTimers()`                                                  | List the page's timers: `{ count, nextDelayMs, maxDelayMs, timers }`. Moves nothing           |
+| `fastForwardIdle({ maxAdvanceMs?, maxSteps?, includeIntervals? })` | Jump from one `setTimeout` to the next until none is due within `maxAdvanceMs` (default 5000) |
+| `flushTimers({ maxAdvanceMs?, maxSteps? })`                        | The same for long timers. `maxAdvanceMs` is one hour by default                               |
+| `fastForward(ms)`                                                  | Jump ahead. Each due timer fires at most once                                                 |
+| `runFor(ms)`                                                       | Move ahead. Intervals fire on each due tick                                                   |
+| `setFixedTime(time)`, `pauseAt(time)`                              | Stop the clock at `time`                                                                      |
+| `resume()`                                                         | Let a stopped clock run again. On a running clock, give the page its real clock back          |
+
+`fastForwardIdle()` and `flushTimers()` return `{ advancedMs, firedCount, remainingTimers }`. They let the
+page render after each jump, so a timer that starts another timer also works. They do not move the clock
+for an interval alone, so a page with a ticker still finishes. Both stop after 1,000 jumps.
+
+If a test does not behave as you expect, look at the timers first:
+
+```ts
+console.log(await app.clock.pendingTimers());
+```
+
+## Isolation between flows
+
+- Each flow starts with the real clock, or with a new clock when `defaults.virtualClock` is on.
+- This also holds with [`contextIsolation: "hydrated"`](/compare/spana-vs-playwright/#isolation-fresh-hot-cache-and-hydrated),
+  where the page stays open between flows. A clock that one flow stopped does not stay in the next flow.
+- Spana's own timeouts always use real time. A stopped page clock cannot stop them.
+- If a flow stops the clock itself, `app.waitForIdle()` does not move it.
+
+## What it does not do
+
+- **It does not wait for the network.** On Direct CDP without `spana-bridge`, `app.waitForIdle()` jumps
+  timers but does not wait for requests. After an action that loads data, wait for the result with
+  `expect()`.
+- **`app.newContext()` does not get the clock.** Pages in a context that you open yourself run on real
+  time.
+- **It does not speed up** network requests, CSS transitions, or `sleep()` in the flow.
+- **It does not change your server.** Tokens, database times and cookies still use the server's clock. A
+  page time far from now can make a token look expired.
+- **Firefox (BiDi) and Safari** print a warning and ignore `defaults.virtualClock`. `app.clock` still
+  works there in the page that is open.
+- **iOS and Android** ignore it.
+
+## Related
+
+- [`defaults.virtualClock` in the configuration reference](/getting-started/configuration/#virtual-clock)
+- [`app.clock` in Flows](/writing-tests/flows/#page-clock)
+- [Write fast flows](/guides/fast-flows/)
 
 ---
 
@@ -1301,10 +1436,10 @@ Use `execution.web` to configure the local browser runtime for web flows.
 | `instantAnimations`     | Collapse CSS transitions and animations for faster, deterministic runs                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
 | `blockResources`        | Abort `image`, `font`, `media`, or `stylesheet` requests                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
 | `warmBrowser`           | Reuse a persistent warm Chromium process across runs (Chromium only; falls back to `warmDaemons.enabled`)                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
-| `warmBrowserScope`      | Key that isolates warm browsers between concurrent repos or runs                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| `warmBrowserScope`      | Key that isolates warm browsers between concurrent repos or runs. With `--processes`, a worker process keeps its browser after the run only when this or `warmBrowser: true` is set                                                                                                                                                                                                                                                                                                                                                                                                  |
 | `freshContextPerFlow`   | Isolate browser state between flows; defaults to `"hot-cache"` on Direct CDP (resets cookies, storage, OPFS, IDB, CacheStorage, service workers, permissions, geolocation, WebAuthn credentials, and flow-scoped init scripts/clock/bindings across visited & iframe/fetch origins while keeping HTTP/V8 caches warm)                                                                                                                                                                                                                                                                |
 | `contextIsolation`      | Direct CDP isolation strategy when `freshContextPerFlow` is enabled: `"hot-cache"` (default, ~4 ms reset) or `"fresh"` (brand-new `Target.createBrowserContext` per flow for strict cold caches)                                                                                                                                                                                                                                                                                                                                                                                     |
-| `maxContextsPerBrowser` | Max worker contexts sharing one browser process under `--parallel`. Default: `16` for `cdp`, or `2` for `cdp` with `contextIsolation: "fresh"` (since 0.46: one browser makes new contexts one at a time, so more browsers are faster there); `8` for `blood-browser`; `2` for `playwright`; `1` for `obscura`                                                                                                                                                                                                                                                                       |
+| `maxContextsPerBrowser` | Max worker contexts sharing one browser process under `--parallel`. Default: `16` for `cdp`, or `2` for `cdp` with `contextIsolation: "fresh"` (since 0.46: one browser makes new contexts one at a time, so more browsers are faster there); `8` for `blood-browser`; `2` for `playwright`; `1` for `obscura`. `--max-contexts-per-browser <n>` overrides it for one run                                                                                                                                                                                                            |
 | `gpu`                   | `"auto"` (default): software WebGL headless, `"hardware"` headed. Since 0.46 headless `"auto"` runs only WebGL on SwiftShader and draws the rest on the CPU, like Playwright's default, so a new page costs what `"disabled"` costs. `"swiftshader"`: WebGL, WebGPU and 2D canvas on deterministic ANGLE SwiftShader; each new page costs about 40 ms more GPU-process time (this was `"auto"` before 0.46, and still is with `webgpu: true`). `"disabled"`: `--disable-gpu`, no WebGL. `"hardware"`: the host GPU (full Chrome), with software WebGL as fallback when there is none |
 | `virtualAuthenticator`  | Attach a WebAuthn virtual authenticator (passkeys) to each new context; `true` or an options object                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
 | `storageState`          | Preload Playwright cookies and storage state from a JSON file                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
@@ -1366,6 +1501,8 @@ For `spana test`, CLI flags win over config values.
 | `--watch` / `--changed` / `--last-failed`      | CLI-only iteration controls                          |
 | `--update-baselines`                           | CLI-only screenshot and ARIA baseline control        |
 | `--js-coverage`                                | `artifacts.jsCoverage`                               |
+| `--max-contexts-per-browser`                   | `execution.web.maxContextsPerBrowser`                |
+| `--virtual-clock`                              | `defaults.virtualClock`                              |
 | `--shard` / `--bail`                           | CLI-only execution controls                          |
 | `--debug-on-failure` / `--verbose` / `--quiet` | CLI-only output and debugging controls               |
 
@@ -1390,6 +1527,11 @@ defaults?: {
   snapshotMaxDepth?: number;
   tapMode?: "native" | "dom";
   failFastWhenIdle?: boolean;
+  virtualClock?: boolean | {
+    time?: string | number;
+    autoAdvanceDebouncesMs?: number;
+    autoAdvanceOnWaitForIdle?: boolean;
+  };
 }
 ```
 
@@ -1408,6 +1550,7 @@ defaults?: {
 | `snapshotMaxDepth`    | `100`                                        | Max depth of iOS UI hierarchy snapshots                                                                                                                                                                                                                                             |
 | `tapMode`             | `"native"`                                   | When a DOM channel finds the element: `"native"` real touch, or `"dom"` fast synthetic click                                                                                                                                                                                        |
 | `failFastWhenIdle`    | `false`                                      | On web, fail element waits early when the page is idle and fully loaded, instead of waiting the full `waitTimeout`                                                                                                                                                                  |
+| `virtualClock`        | off                                          | On web, start flows on `app.clock` and let `app.waitForIdle()` jump over pending timers (see [Virtual clock](#virtual-clock))                                                                                                                                                       |
 
 :::caution[Upgrading to 0.29: web runs are parallel by default]
 Before 0.29 a run without `--workers` or `defaults.workers` ran one flow at a time. Since 0.29 a
@@ -1423,6 +1566,32 @@ shadows inside a `<canvas>` get slightly different pixels. HTML and CSS are iden
 differs by at most one color level. If you compare screenshots of a 2D canvas, update those
 baselines or set `gpu: "swiftshader"` to keep the old pixels.
 :::
+
+### Virtual clock
+
+`virtualClock: true` (or `--virtual-clock`) starts every web flow with a running
+[`app.clock`](/writing-tests/flows/#page-clock), installed before the page's own scripts run.
+`app.waitForIdle()` then jumps over the page's pending `setTimeout`s, such as a search debounce or
+a toast, instead of waiting for them.
+
+```ts
+defaults: {
+  virtualClock: {
+    time: "2026-01-15T09:00:00Z", // page time at the start of each flow (default: now)
+    autoAdvanceDebouncesMs: 5000, // furthest one waitForIdle() moves the clock (default 5000)
+    autoAdvanceOnWaitForIdle: true, // false: move the clock only with app.clock
+  },
+}
+```
+
+- Only `app.waitForIdle()` moves the clock. Other steps wait in real time, and Spana's own timeouts
+  never run on the page's clock.
+- Without `spana-bridge`, `app.waitForIdle()` moves the clock but does not wait for requests. Check what
+  the page loads with `expect`.
+- It does not speed up network requests, CSS transitions or `sleep()` in the flow.
+- It needs Direct CDP or Playwright. Firefox (BiDi) and Safari print a warning and run
+  without it. `app.clock` still works there in the page that is open.
+- Examples and limits: [Virtual Clock](/guides/virtual-clock/).
 
 ## `artifacts`
 
@@ -1888,7 +2057,7 @@ dependency (now also with `hot-cache` and `hydrated` isolation) using the exact 
         <th scope="row">Measured Benchmark (Real CLI)</th>
         <td>
           <div class="cmp-speed-val"><span>1.07 s</span><small>Web 40f, Linux 4w</small></div>
-          <span class="cmp-note">Web 40 flows (Linux 4w): <code>1.07 s</code> default <code>hot-cache</code> · <code>2.11 s</code> <code>fresh</code> · <code>0.93 s</code> <code>hydrated</code>* (opt-in). Electron 10f: <code>2.22 s</code>. Android 6f: <code>1.31 s</code> (<code>apksim</code>) / <code>4.64 s</code> (warm AVD) / <code>17.9 s</code> (AVD, per-flow).</span>
+          <span class="cmp-note">Web 40 flows (Linux 4w): <code>1.07 s</code> default <code>hot-cache</code> · <code>2.11 s</code> <code>fresh</code> · <code>0.93 s</code> <code>hydrated</code>* (opt-in). Electron 10f: <code>2.22 s</code>. Android 6f: <code>1.31 s</code> (<code>apksim</code>) / <code>3.31 s</code> (warm AVD) / <code>8.57 s</code> (cold AVD, per-flow).</span>
         </td>
         <td>
           <div class="cmp-speed-val"><span>2.34 s</span><small>Web 40f, Linux 4w</small></div>
@@ -1967,7 +2136,7 @@ dependency (now also with `hot-cache` and `hydrated` isolation) using the exact 
 
       <tr>
         <th scope="row">Android Apps (Emulators &amp; USB Devices)</th>
-        <td data-s="g"><span class="cmp-pill cmp-pill-g">Full</span><span class="cmp-note">Zero-VM <code>apksim</code> (<code>engine: "apksim"</code>; Compose subset, no Play Services/WebView/NDK) + Lean <code>app_process</code> agent (<code>4.64 s</code> warm AVD = 3.6× faster than Appium; <code>17.9 s</code> strict per-flow) + Direct UiAutomator2</span></td>
+        <td data-s="g"><span class="cmp-pill cmp-pill-g">Full</span><span class="cmp-note">Zero-VM <code>apksim</code> (<code>engine: "apksim"</code>; Compose subset, no Play Services/WebView/NDK) + Lean <code>app_process</code> agent (<code>3.31 s</code> warm AVD = 5.07× faster than Appium; <code>8.57 s</code> cold per-flow = 1.96× faster) + Direct UiAutomator2 (<code>10.71 s</code>)</span></td>
         <td data-s="y"><span class="cmp-pill cmp-pill-y">Partial</span><span class="cmp-note">Experimental Chrome &amp; WebView via ADB</span></td>
         <td data-s="r"><span class="cmp-pill cmp-pill-r">No</span><span class="cmp-note">No native Android driver</span></td>
         <td data-s="y"><span class="cmp-pill cmp-pill-y">Partial</span><span class="cmp-note">Full Android support, requires Appium server</span></td>
@@ -2411,8 +2580,10 @@ platforms and hosts, so compare runners within one table below, not across cells
 - **Maestro and Argent** AVD runs were recorded under elevated macOS host load (load average ~274),
   so treat them as upper bounds. Maestro passed on 2 of 3 runs.
 - **Appium's 16.8 s** is a warm run with one session shared by all 6 tests; with the matching warm
-  mode (`reuseRunningApp: true, warmAgent: true`), Spana's Lean Agent runs in **4.64 s** (**3.62×**
-  faster on the same AVD). With strict per-flow app relaunch, Spana's AVD engines take 17.9–19.3 s.
+  mode (`reuseRunningApp: true, warmAgent: true`), Spana's Lean Agent runs in **3.31 s** (**5.07×**
+  faster on the same AVD). Even with cold agent startup and per-flow activity resets, Spana's Lean
+  Agent (**8.57 s**, 1.96× faster) and Direct UiAutomator2 (**10.71 s**, 1.57× faster) both beat
+  Appium's warm median.
 - **`apksim`** is a zero-VM Compose simulator. It does not emulate Google Play Services, WebView or
   the NDK; apps that need those run on an AVD.
 - **`hydrated`\*** is an opt-in mode that keeps the booted SPA alive across flows; `fresh` and
@@ -2459,10 +2630,10 @@ _†`e2e` ran deterministic locators (0 LLM calls) on its pinned `playwright-cor
 | **Electron 35.7** (10 flows, M4 Pro)         | **Spana Electron Direct CDP**              |            **2,217 ms** | **2.50× faster** than WDIO; zero ChromeDriver                                      |
 | **Electron 35.7** (10 flows, M4 Pro)         | WebdriverIO `@wdio/electron-service`       |                5,537 ms | 10/10 pass                                                                         |
 | **Android** (6 Jetpack Compose flows)        | **Spana + `apksim` (`engine: "apksim"`)**  |            **1,309 ms** | **12.8× faster** than WDIO warm / **45.5×** cold; zero 90 s AVD boot               |
-| **Android** (6 Jetpack Compose flows)        | **Spana Lean Agent** (warm AVD `sokhem35`) |            **4,637 ms** | **3.62× faster** than WDIO warm (`reuseRunningApp: true, warmAgent: true`; 6/6)    |
-| **Android** (6 Jetpack Compose flows)        | **Spana Lean Agent** (AVD `sokhem35`)      |           **17,872 ms** | Cold agent per CLI run (per-flow lifecycle; 6/6 pass)                              |
-| **Android** (6 Jetpack Compose flows)        | **Spana Direct UiAutomator2** (AVD)        |           **19,309 ms** | Zero Appium server (per-flow lifecycle; 6/6 pass)                                  |
-| **Android** (6 Jetpack Compose flows)        | WebdriverIO + Appium UiAutomator2 (AVD)    |               16,800 ms | Warm median; **59.5 s** cold run 1; single shared session                          |
+| **Android** (6 Jetpack Compose flows)        | **Spana Lean Agent** (warm AVD `sokhem35`) |            **3,313 ms** | **5.07× faster** than WDIO warm (`reuseRunningApp: true, warmAgent: true`; 6/6)    |
+| **Android** (6 Jetpack Compose flows)        | **Spana Lean Agent** (AVD `sokhem35`)      |            **8,566 ms** | **1.96× faster** than WDIO warm; cold agent + per-flow activity reset (6/6 pass)   |
+| **Android** (6 Jetpack Compose flows)        | **Spana Direct UiAutomator2** (AVD)        |           **10,708 ms** | **1.57× faster** than WDIO warm; zero Appium server, per-flow reset (6/6 pass)     |
+| **Android** (6 Jetpack Compose flows)        | WebdriverIO + Appium UiAutomator2 (AVD)    |               16,800 ms | Warm median (`noReset: true`); **59.5 s** cold run 1; single shared session        |
 | **Android** (6 Jetpack Compose flows)        | Argent 0.39 (`argent e2e`, AVD)§           |               63,725 ms | Declarative v3 YAML replay, per-flow app launch; 6/6 on all 3 runs                 |
 | **Android** (6 Jetpack Compose flows)        | Maestro 1.40 (`maestro test`, AVD)§        |     85,838 / 133,091 ms | 6/6 on 2 of 3 runs (mean 109,465 ms); run 3 failed                                 |
 | **iOS 27.2 on Linux x64** (5 Settings flows) | **Spana + `agent-sim` (`x86Sim`)**         |           **21,221 ms** | Zero Mac (Apple simulator runtime, EULA caveat above); 13 s boot to Home; 5/5 pass |
@@ -2545,7 +2716,7 @@ Beyond removing the Appium HTTP proxy hop, Spana replaces the slow UiAutomator2 
 
 #### Android Emulator: Spana Lean Agent (`spana-android-agent`) vs UiAutomator2
 
-Measured live on an Android 15 emulator (`sokhem35`), zero APK install. These per-operation gains do not add up to a suite-level win on a warm AVD: in the 6-flow suite above, the Lean Agent's 17,872 ms median is level with WebdriverIO + Appium's warm 16,800 ms.
+Measured live on an Android 15 emulator (`sokhem35`), zero APK install. Combined with fast `--activity-clear-task` per-flow activity restarts and batched ADB startup, every Spana Android AVD mode now beats WebdriverIO + Appium's warm 16,800 ms median — **3,313 ms** (5.07× faster) warm, **8,566 ms** (1.96× faster) cold Lean Agent, and **10,708 ms** (1.57× faster) cold Direct UiAutomator2.
 
 | Operation                            |        Spana Lean Agent (`0.34.2+`) |    UiAutomator2 / Appium | Speedup                 |
 | ------------------------------------ | ----------------------------------: | -----------------------: | ----------------------- |
@@ -2635,7 +2806,9 @@ Raw numbers: [`benchmarks/framework-comparison/results.json`](https://github.com
 ## When to pick something else
 
 - **Playwright** — your app is web-only and you want the largest community, the best time-travel
-  Trace Viewer (`trace.zip`), first-class VS Code debugging, or Python / Java / .NET SDKs.
+  Trace Viewer (`trace.zip`), first-class VS Code debugging, or Python / Java / .NET SDKs. See
+  [Spana vs Playwright](/compare/spana-vs-playwright/) and
+  [how to migrate](/guides/migrating-from-playwright/).
 - **Cypress** — you want mature built-in Component Testing (React, Vue, Angular, Svelte) and an
   interactive in-browser time-travel runner for frontend teams.
 - **WebdriverIO** — you want a battle-tested OpenJS ecosystem with real Safari, official Electron &
@@ -2664,6 +2837,151 @@ Raw numbers: [`benchmarks/framework-comparison/results.json`](https://github.com
   live sessions across all 5 targets, and export deterministic `.flow.ts` tests.
 
 [Start with the Quick Start →](/getting-started/quick-start/)
+
+---
+
+## Spana vs Playwright
+
+Both tools run typed end-to-end tests in TypeScript, wait for elements on their own and isolate each
+test. Choose on three questions:
+
+- **Do you test more than the web?** Spana runs one suite on web, iOS, Android and Electron.
+  Playwright Test covers browsers.
+- **Is CI time on Chromium your problem?** Spana was faster in our tests. How much depends on the
+  isolation mode and the number of workers, from 1.1 to 5.9 times.
+- **Do you need Firefox and WebKit, a large ecosystem, or Python, Java or .NET?** Choose Playwright.
+
+## Speed
+
+The same 40 web flows, each tool started from its own command line. Median of 3 runs, all flows passed.
+
+**Linux x64, Ryzen 9 9950X3D, Chrome 147**
+
+| Runner               | 1 worker | 4 workers |
+| -------------------- | -------: | --------: |
+| Spana, `fresh`       | 2,412 ms |  2,107 ms |
+| Spana, `hot-cache`   | 1,343 ms |  1,066 ms |
+| Spana, `hydrated`    | 1,061 ms |    933 ms |
+| Playwright Test 1.66 | 5,363 ms |  2,340 ms |
+
+**Apple M4 Pro, Chrome 159**
+
+| Runner               | 1 worker | 4 workers |
+| -------------------- | -------: | --------: |
+| Spana, `fresh`       | 7,085 ms |  6,100 ms |
+| Spana, `hot-cache`   | 3,378 ms |  2,171 ms |
+| Spana, `hydrated`    | 1,635 ms |  1,619 ms |
+| Playwright Test 1.66 | 9,608 ms |  8,317 ms |
+
+**`fresh` is the like-for-like row.** It makes a new browser context for each flow, as Playwright Test
+does by default. With 4 workers on Linux it was only 1.11 times faster. The larger gains come from the
+other two modes, which reuse more of the browser.
+
+These are short flows on a small test app. In a real suite your own server is often the limit, and then
+the runner matters less. [Run the benchmarks yourself](https://github.com/wezter96/spana/tree/main/benchmarks/enterprise-repro)
+before you decide.
+
+## Isolation: `fresh`, `hot-cache` and `hydrated`
+
+This is the most important difference to understand. You set it with
+[`execution.web.contextIsolation`](/getting-started/configuration/).
+
+| Mode        | Between flows                                                                                                | Use it when                                                     |
+| ----------- | ------------------------------------------------------------------------------------------------------------ | --------------------------------------------------------------- |
+| `fresh`     | New browser context                                                                                          | You want Playwright's guarantee, or test a cold load            |
+| `hot-cache` | Clears cookies, storage, IndexedDB, service workers and permissions. Keeps the HTTP and compiled-code caches | Most suites. It is the default for isolated flows on Direct CDP |
+| `hydrated`  | Clears cookies and storage. Keeps the loaded app running and calls your reset hook                           | A single-page app with a reset you trust                        |
+
+- `hot-cache` can hide a bug that only a cold HTTP cache shows. Run those flows with `fresh`.
+- `hydrated` is opt-in. State that your reset hook forgets stays for the next flow.
+
+`spana migrate` sets `fresh`, so a migrated suite starts with the isolation it had.
+
+## Architecture
+
+Both tools control Chromium with the Chrome DevTools Protocol (CDP). The protocol is not the
+difference.
+
+|                        | Spana                                                                   | Playwright                                      |
+| ---------------------- | ----------------------------------------------------------------------- | ----------------------------------------------- |
+| Connection to Chromium | Direct CDP on a local WebSocket, or a private pipe with `cdpPipe: true` | CDP on a pipe, behind Playwright's own protocol |
+| Browser processes      | Workers share a browser, up to `maxContextsPerBrowser`                  | One browser for each worker                     |
+| Worker processes       | Workers share a process, up to `maxWorkersPerProcess` (8)               | One Node process for each worker                |
+| Runtime                | Bun or Node                                                             | Node                                            |
+| Required npm packages  | None besides `spana-test`                                               | `playwright` and `playwright-core`              |
+
+Sharing processes saves startup time and memory. The cost is weaker separation: a browser crash
+affects every worker that shares it. Set `maxContextsPerBrowser: 1` to give each worker its own
+browser.
+
+## Platforms
+
+| Target               | Spana                                           | Playwright                       |
+| -------------------- | ----------------------------------------------- | -------------------------------- |
+| Chromium             | Direct CDP, or `playwright-core`                | Yes                              |
+| Firefox              | WebDriver BiDi, or `playwright-core`            | Yes, more mature                 |
+| WebKit               | `playwright-core`, or Safari on macOS           | Yes, more mature                 |
+| iOS and Android apps | Yes, native and hybrid, no Appium server needed | No. Mobile browsers are emulated |
+| Electron             | Yes                                             | Experimental API                 |
+
+One flow can run on every target when your app uses the same `testID` values. Expect some
+platform-specific steps for permissions, keyboards and system dialogs.
+
+## Scaling
+
+- **Workers.** A headless local web run uses half of the logical CPUs by default. Above 8 workers,
+  Spana starts more processes that share one queue. Set the number with `--processes`.
+- **Machines.** Both tools split a suite with `--shard`. Spana can balance shards by recorded time with
+  `--timings`.
+- **Early stop.** Both tools can stop after a number of failures. Spana's `--bail` counts them over all
+  worker processes.
+- **Fewer flows.** Playwright has `--only-changed`, which follows imports. Spana's `--changed-since <ref>`
+  uses the filters you configure, and `--result-cache` skips flows whose inputs did not change.
+
+## Time in the page
+
+Both tools have a page clock. With Playwright's `page.clock` you decide when time moves. Spana's
+`app.clock` does the same, and [`--virtual-clock`](/guides/virtual-clock/) also lets
+`app.waitForIdle()` jump over debounce and toast timers in every flow.
+
+## Migration
+
+[`spana migrate`](/guides/migrating-from-playwright/) converts specs and the config without running
+them, and keeps the originals. It needs no extra packages. Calls it cannot convert become a `TODO` that
+fails the flow, so a half-converted test cannot pass. Plan manual work for custom fixtures, reporters
+and multi-page tests.
+
+## Where Playwright is stronger
+
+- **Firefox and WebKit.** Playwright maintains its own builds and tests them on every release. Spana
+  puts most of its work into Chromium.
+- **Ecosystem.** More users, answers, plugins, integrations and engineers who already know it.
+- **Debugging tools.** The Trace Viewer, UI Mode and the VS Code extension are more mature than Spana
+  Studio.
+- **Languages.** Python, Java and .NET as well as TypeScript. Spana is TypeScript only.
+- **Track record.** A large team maintains Playwright. Spana is a young project before version 1.0, so
+  expect more changes between versions.
+
+## Which one to choose
+
+| Your situation                                          | Choose                          |
+| ------------------------------------------------------- | ------------------------------- |
+| Web only, and all three browser engines block a release | Playwright                      |
+| Web only, and your current CI time is fine              | Stay on Playwright              |
+| Web only on Chromium, and CI time is a cost             | Try Spana on your slowest specs |
+| One product on web, iOS, Android or Electron            | Spana                           |
+| Tests in Python, Java or .NET                           | Playwright                      |
+
+You can use both: keep a small Playwright suite for Firefox and WebKit, and run the Chromium and mobile
+flows in Spana.
+
+## Sources
+
+- Raw runs: [`cross-platform-suite/results.json`](https://github.com/wezter96/spana/blob/main/benchmarks/cross-platform-suite/results.json),
+  recorded 21 December 2026.
+- Commands, machines and limits:
+  [`benchmarks/enterprise-repro/`](https://github.com/wezter96/spana/tree/main/benchmarks/enterprise-repro).
+- All tools side by side: [Feature matrix](/compare/).
 
 ---
 
@@ -2725,7 +3043,7 @@ measured against an existing production WebdriverIO + Appium suite:
   or **macOS/Windows native desktop** drivers.
 - Your team writes tests in **Java, Python, C#, or Ruby** rather than TypeScript.
 
-[See the full 9-framework comparison →](/compare/)
+[See the full 9-framework comparison →](/compare/) · [Spana vs Playwright →](/compare/spana-vs-playwright/)
 
 ---
 
@@ -2776,7 +3094,7 @@ comparable or faster per-action speeds **without requiring React Native or custo
 - Pick **Detox** if you test **only** a pure React Native app and specifically want Detox's gray-box
   RN JS-thread / timer synchronization.
 
-[See the full 9-framework comparison →](/compare/) · [Linux iOS & Android CI guide →](/guides/linux-mobile-ci/)
+[See the full 9-framework comparison →](/compare/) · [Spana vs Playwright →](/compare/spana-vs-playwright/) · [Linux iOS & Android CI guide →](/guides/linux-mobile-ci/)
 
 ---
 
@@ -3339,12 +3657,12 @@ Set `execution.web.storybook.url` when Storybook runs on a different origin from
 
 ### Fast state helpers
 
-| Method         | Signature                    | Description                                                                                                              |
-| -------------- | ---------------------------- | ------------------------------------------------------------------------------------------------------------------------ |
-| `waitForIdle`  | `(opts?) => Promise<void>`   | Wait for in-flight requests, animations, and renders to settle (needs `spana-bridge`; no-op otherwise)                   |
-| `setStorage`   | `(entries) => Promise<void>` | Inject `localStorage`, `sessionStorage`, and cookies directly                                                            |
-| `clearStorage` | `(opts?) => Promise<void>`   | Clear `localStorage` and `sessionStorage` without a UI flow                                                              |
-| `resetFast`    | `() => Promise<void>`        | Clear storage and reload instead of a full app reset, where the driver supports it; otherwise falls back to `clearState` |
+| Method         | Signature                    | Description                                                                                                                                                                                                                                   |
+| -------------- | ---------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `waitForIdle`  | `(opts?) => Promise<void>`   | Wait for in-flight requests, animations, and renders to settle (needs `spana-bridge` or Firefox; no-op otherwise). With [`defaults.virtualClock`](/getting-started/configuration/#virtual-clock) it also jumps over the page's pending timers |
+| `setStorage`   | `(entries) => Promise<void>` | Inject `localStorage`, `sessionStorage`, and cookies directly                                                                                                                                                                                 |
+| `clearStorage` | `(opts?) => Promise<void>`   | Clear `localStorage` and `sessionStorage` without a UI flow                                                                                                                                                                                   |
+| `resetFast`    | `() => Promise<void>`        | Clear storage and reload instead of a full app reset, where the driver supports it; otherwise falls back to `clearState`                                                                                                                      |
 
 `setStorage` and `clearStorage` run through `evaluate()`, so they work wherever `evaluate()` works. With `spana-bridge` connected, `clearStorage` can also clear cookies, IndexedDB, and Capacitor Preferences.
 
@@ -3385,6 +3703,40 @@ flow("read page state", async ({ app, platform }) => {
 ```
 
 `evaluate()` runs in the web page on web, in the renderer on Electron / Electrobun, and in the WebView on mobile when a DOM channel (CDP, WebKit Inspector, or `spana-bridge`) is reachable. Pure native screens have no JavaScript context.
+
+### Page clock
+
+`app.clock` replaces the page's `Date`, `performance.now()`, `setTimeout`, `setInterval` and
+`requestAnimationFrame`. Spana's own waits keep real time, and the next flow starts with the real
+clock again, also with `contextIsolation: "hydrated"`.
+
+```ts
+flow("search shows results after its debounce", async ({ app, expect }) => {
+  await app.clock.install();
+  await app.fill({ testID: "search" }, "shoes");
+  await app.clock.fastForwardIdle(); // the 500 ms debounce fires now
+  await expect({ testID: "results" }).toBeVisible();
+});
+```
+
+| Method                                    | What it does                                                                                          |
+| ----------------------------------------- | ----------------------------------------------------------------------------------------------------- |
+| `install({ time? })`                      | Start a clock that runs in real time from `time` (default: now)                                       |
+| `setFixedTime(time)`, `pauseAt(time)`     | Stop the clock at `time`; only the methods below move it                                              |
+| `fastForward(ms)`                         | Jump ahead; each due timer fires at most once                                                         |
+| `runFor(ms)`                              | Move ahead; intervals fire on every due tick                                                          |
+| `nextFrame(count?)`                       | Run animation frames                                                                                  |
+| `pendingTimers()`                         | `{ count, nextDelayMs, maxDelayMs, timers }` of the page's timers, soonest first                      |
+| `fastForwardIdle({ maxAdvanceMs?, ... })` | Jump from one pending `setTimeout` to the next until none is due within `maxAdvanceMs` (default 5000) |
+| `flushTimers({ maxAdvanceMs?, ... })`     | The same for long timers: `maxAdvanceMs` is one hour by default                                       |
+| `resume()`                                | Let a stopped clock run again; on a running clock, give the page its real clock back                  |
+
+`fastForwardIdle()` and `flushTimers()` return `{ advancedMs, firedCount, remainingTimers }`.
+Intervals due on the way fire, but the clock does not move for an interval alone, so a page with a
+ticker still ends. Pass `includeIntervals: true` to `fastForwardIdle()` to move for intervals too.
+Both stop after `maxSteps` jumps (default 1000). They need an installed clock.
+
+To do this in every flow, see [`defaults.virtualClock`](/getting-started/configuration/#virtual-clock).
 
 ## Per-flow artifact overrides
 
@@ -4344,17 +4696,20 @@ spana test [path] [options]
 
 ### Parallelism and execution control
 
-| Flag                        | Description                                                     |
-| --------------------------- | --------------------------------------------------------------- |
-| `--parallel`                | Auto-discover devices and run flows in parallel                 |
-| `--workers <n>`             | Max workers per platform in parallel mode                       |
-| `--retries <n>`             | Retry failed flows `n` times                                    |
-| `--bail <n>`                | Stop scheduling new flows after `n` final failures              |
-| `--shard <current>/<total>` | Run one deterministic CI shard                                  |
-| `--shard-weights <w1,w2>`   | Relative machine capacities in shard order                      |
-| `--shard-plan`              | Print the partition ID and flow counts without starting the app |
-| `--shard-plan-id <id>`      | Stop before execution if the partition differs                  |
-| `--debug-on-failure`        | Open an interactive REPL on the first failure                   |
+| Flag                             | Description                                                                                                                                                |
+| -------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `--parallel`                     | Auto-discover devices and run flows in parallel                                                                                                            |
+| `--workers <n>`                  | Max workers per platform in parallel mode                                                                                                                  |
+| `--processes <m>`                | Split the workers over `m` OS processes that share one longest-first flow queue                                                                            |
+| `--max-contexts-per-browser <n>` | Web: at most `n` workers in one browser process. Overrides `execution.web.maxContextsPerBrowser`                                                           |
+| `--virtual-clock`                | Web: turn on [`defaults.virtualClock`](/getting-started/configuration/#virtual-clock), so `app.waitForIdle()` jumps over debounce and toast timers         |
+| `--retries <n>`                  | Retry failed flows `n` times                                                                                                                               |
+| `--bail <n>`                     | Stop scheduling new flows after `n` final failures, counted over all worker processes. Flows that already started finish; the rest are reported as skipped |
+| `--shard <current>/<total>`      | Run one deterministic CI shard                                                                                                                             |
+| `--shard-weights <w1,w2>`        | Relative machine capacities in shard order                                                                                                                 |
+| `--shard-plan`                   | Print the partition ID and flow counts without starting the app                                                                                            |
+| `--shard-plan-id <id>`           | Stop before execution if the partition differs                                                                                                             |
+| `--debug-on-failure`             | Open an interactive REPL on the first failure                                                                                                              |
 
 ### Iteration helpers
 
@@ -4557,6 +4912,38 @@ spana init-flow "checkout smoke" --preset smoke --platform web,android --tag smo
 spana init-flow "login auth" --preset auth --output flows/auth/login.flow.ts
 ```
 
+## `spana migrate`
+
+Convert Playwright Test specs and `playwright.config` to Spana. It reads the files without running them
+and keeps the originals.
+
+```bash
+spana migrate [targetDir] [options]
+```
+
+| Flag                | Description                                                                           |
+| ------------------- | ------------------------------------------------------------------------------------- |
+| `--from playwright` | Source framework (the default and only value)                                         |
+| `--dry-run`         | Report the planned files and `TODO`s without writing                                  |
+| `--write`           | Write `.flow.ts` files and `spana.config.ts` (default)                                |
+| `--out <dir>`       | Write to this folder with the same structure. Use it for suites with `.test.ts` files |
+| `--no-config`       | Skip the Playwright config                                                            |
+| `--overwrite`       | Replace existing files; without it they are reported as `skipped`                     |
+| `--json`            | Print a versioned JSON report                                                         |
+
+### Examples
+
+```bash
+spana migrate --dry-run
+spana migrate --out spana
+spana migrate e2e/checkout --no-config --out spana/checkout
+```
+
+Calls that Spana cannot convert become a `TODO(spana-migrate)` comment and an error, so an unfinished
+flow fails when you run it. `TODO`s do not change the exit code; a file that cannot be converted makes it
+`1`. See [Migrating from Playwright](/guides/migrating-from-playwright/) for the config mapping and a
+rollout plan.
+
 ## `spana devices`
 
 List connected devices and simulators.
@@ -4570,7 +4957,7 @@ Spana checks web, Android, iOS, Electron, and Electrobun targets. Output include
 ## `spana install`
 
 Download Chrome for Testing (`headless-shell`, `chrome`, or `all`), the pinned `obscura` light
-engine, or the pinned **Blood Browser** binary (`v0.1.1`, ~26 MB MIT-licensed browser written from
+engine, or the pinned **Blood Browser** binary (`v0.1.12`, ~26 MB MIT-licensed browser written from
 scratch in Blood, verified by SHA-256 checksum):
 
 ```bash
@@ -6432,6 +6819,193 @@ The thin HTTP client approach used by the WDA and UiAutomator2 drivers was inspi
 
 ---
 
+## Migrating from Playwright
+
+`spana migrate` turns Playwright Test files into Spana flows. It reads your files, never runs them, and
+keeps the originals. It does the repetitive part. You finish the calls it marks as `TODO`.
+
+Not sure yet? Read [Spana vs Playwright](/compare/spana-vs-playwright/) first.
+
+## Quick start
+
+```bash
+npm install --save-dev spana-test
+npx spana migrate --dry-run --out spana    # show the plan, write nothing
+npx spana migrate --out spana              # write to ./spana
+npx spana validate-config spana/spana.config.ts
+npx spana test --config spana/spana.config.ts
+```
+
+Use `--out` when your specs are named `*.test.ts`. Spana also picks up `.test.ts` files, so it would
+find the Playwright originals next to the new flows.
+
+## Options
+
+```bash
+spana migrate [targetDir] [options]
+```
+
+| Option              | What it does                                                                                |
+| ------------------- | ------------------------------------------------------------------------------------------- |
+| `targetDir`         | Folder to convert (default: the current folder)                                             |
+| `--from playwright` | Source framework. `playwright` is the default and the only value                            |
+| `--dry-run`         | Print the planned files and `TODO`s, write nothing                                          |
+| `--write`           | Write the files. This is the default, and you cannot combine it with `--dry-run`            |
+| `--out <dir>`       | Write to this folder with the same folder structure. Without it, flows go next to the specs |
+| `--no-config`       | Convert the specs only. Use it when you already have a `spana.config.ts`                    |
+| `--overwrite`       | Replace files that already exist. Without it they are reported as `skipped`                 |
+| `--json`            | Print one JSON report for scripts and agents                                                |
+
+`--overwrite` also replaces edits you made by hand. Commit first, or use `--out` with a new folder.
+
+## What you get
+
+| Source                   | Without `--out`     | With `--out spana`                         |
+| ------------------------ | ------------------- | ------------------------------------------ |
+| `e2e/login.spec.ts`      | `e2e/login.flow.ts` | `spana/e2e/login.flow.ts`                  |
+| `playwright.config.ts`   | `spana.config.ts`   | `spana/spana.config.ts`                    |
+| Helpers and page objects | Not changed         | Not copied; imports point to the originals |
+
+It converts `*.spec` and `*.test` files (`.ts`, `.tsx`, `.js`, `.jsx`, `.mts`, `.cts`, `.mjs`, `.cjs`)
+that import `@playwright/test`. It ignores `node_modules`, `dist`, `build`, `coverage`, `test-results`,
+`playwright-report` and folders that start with a dot.
+
+### Example
+
+```ts
+// e2e/login.spec.ts
+import { test, expect } from "@playwright/test";
+
+test("user can sign in", async ({ page }) => {
+  await page.goto("/login");
+  await page.getByLabel("Email").fill("user@example.com");
+  await page.getByRole("button", { name: "Sign in" }).click();
+  await expect(page.getByTestId("home")).toBeVisible();
+});
+```
+
+```ts
+// spana/e2e/login.flow.ts
+import { flow, byLabel, byRole } from "spana-test";
+
+const migrated1 = flow("user can sign in", async ({ app, expect }) => {
+  await app.openLink("/login");
+  await app.fill(byLabel("Email"), "user@example.com");
+  await app.tap(byRole("button", { name: "Sign in" }));
+  await expect({ testID: "home" }).toBeVisible();
+});
+
+export default [migrated1];
+```
+
+### Common calls
+
+| Playwright                                          | Spana                                                 |
+| --------------------------------------------------- | ----------------------------------------------------- |
+| `page.goto()`                                       | `app.openLink()`                                      |
+| `locator.click()`                                   | `app.tap()`                                           |
+| `getByTestId("x")`                                  | `{ testID: "x" }`                                     |
+| `getByRole()`, `getByLabel()`, `getByPlaceholder()` | `byRole()`, `byLabel()`, `byPlaceholder()`            |
+| `page.locator("css")`                               | `byCss("css")`                                        |
+| `page.frameLocator()`                               | `inFrame()`                                           |
+| `test.describe()`, `test.beforeEach()`              | `suite()` and its hooks                               |
+| `page.clock`                                        | `app.clock` ([Virtual Clock](/guides/virtual-clock/)) |
+
+## Config
+
+Playwright Test starts each test in a new browser context. The new config keeps that guarantee:
+
+```ts
+execution: { web: { freshContextPerFlow: true, contextIsolation: "fresh", autoLaunch: false } }
+```
+
+| Playwright                                                                      | Spana                                              |
+| ------------------------------------------------------------------------------- | -------------------------------------------------- |
+| `testDir`                                                                       | `flowDir`                                          |
+| `timeout`                                                                       | `export const settings = { timeout }` in each file |
+| `workers`, `retries`                                                            | `defaults.workers`, `defaults.retries`             |
+| `use.baseURL`                                                                   | `apps.web.url`                                     |
+| `use.actionTimeout`                                                             | `defaults.waitTimeout`                             |
+| `use.headless`, `use.viewport`                                                  | `execution.web.headless`, `execution.web.viewport` |
+| `webServer` (`command`, `url`, `port`, `timeout`, `reuseExistingServer`)        | `webServer`                                        |
+| `projects` (name, folder, workers, retries, browser, `baseURL`, `storageState`) | `projects`                                         |
+
+- Only simple values are copied: literals, `process.env.X || "default"` and `process.env.CI ? 2 : 0`.
+- Other options, such as `trace`, `reporter`, `fullyParallel` and `...devices["Desktop Chrome"]`, become
+  a `TODO`.
+- Firefox and WebKit projects use the Playwright engine. Install `playwright-core` for them.
+- With `--out`, check `webServer`. Its command runs in the folder where you start Spana.
+
+## `TODO`s and warnings
+
+The report gives the file, line and reason for each open item:
+
+```text
+written  e2e/reports.spec.ts → /work/shop/spana/e2e/reports.flow.ts
+  e2e/reports.spec.ts:5  Convert page.waitForEvent manually.
+written  playwright.config.ts → /work/shop/spana/spana.config.ts
+  playwright.config.ts:8  Map Playwright option use.trace manually.
+```
+
+In a flow, a call that Spana cannot convert becomes a comment and an error:
+
+```ts
+const download = (() => {
+  // TODO(spana-migrate): Convert page.waitForEvent manually.
+  // page.waitForEvent("download")
+  throw new Error("Incomplete Playwright migration");
+})();
+```
+
+So an unfinished flow fails. It never passes because a step is missing. Find what is left with:
+
+```bash
+grep -rn "TODO(spana-migrate)" spana
+```
+
+Expect manual work for these:
+
+- **Other fixtures** (`context`, `request`, `browser`): use `app.newContext()`, `app.request` or
+  [Spana fixtures](/writing-tests/flows/).
+- **`test.extend()`**: the whole file becomes one `fixme` flow with your source in comments. `fixme`
+  flows are skipped, not failed, so do not miss them.
+- **Page objects**: imports still point to your helpers. A helper that takes a Playwright `page` needs a
+  new version that takes `app`.
+- **Downloads, popups and other `waitForEvent()` calls.**
+- **`toHaveText()` with an array.** Check each item, or the list count and its text.
+
+`TODO`s do not change the exit code. It is `1` only when a file cannot be read, converted or written. In
+CI, read `data.todos` from `--json`.
+
+## Roll out in steps
+
+1. **Measure.** Run `--dry-run` on the whole suite. The number of `TODO`s shows the manual work.
+2. **Convert once.** `spana migrate --out spana` writes everything to a separate folder. Your Playwright
+   suite does not change.
+3. **Start with one folder.** Choose flows that are slow and run often:
+   `spana test spana/e2e/checkout --config spana/spana.config.ts`. Fix its `TODO`s, compare each flow
+   with its original, and run it a few times with `--retries 0` to find unstable steps.
+4. **Run both in CI.** Keep the Playwright job as the required check. Let Spana report without blocking
+   for a week or two.
+5. **Switch that folder.** Make Spana the required check, then delete the Playwright files for it.
+   Continue with the next folder.
+6. **Then tune.** Change `contextIsolation` from `fresh` to `hot-cache` and replace fixed sleeps. See
+   [Write fast flows](/guides/fast-flows/). Do this after the switch, so a failure has one cause.
+
+If a Playwright spec changes in the meantime, delete its flow and run `spana migrate --out spana` again.
+Files that still exist are skipped, so your other edits stay.
+
+Keep Playwright for specs that must run on Firefox or WebKit if those results matter to you. The two
+suites can live in one repository.
+
+## Related
+
+- [`spana migrate` in the command reference](/cli/commands/#spana-migrate)
+- [Spana vs Playwright](/compare/spana-vs-playwright/)
+- [Virtual Clock](/guides/virtual-clock/)
+
+---
+
 ## Device Setup
 
 Spana auto-discovers available devices for each platform. This guide covers how to set up and verify your devices before running tests.
@@ -8111,7 +8685,7 @@ GitLab natively parses JUnit XML when declared under `artifacts.reports.junit`, 
 - **Upload `spana-output/` as artifacts.** This directory contains JUnit XML, HTML reports, and per-flow screenshots, hierarchies, and failure bundles. Always upload with `if: always()` (GitHub Actions) or `when: always` (GitLab) so artifacts are available even when tests fail.
 - **Headless web & Ubuntu 23.10+ CI runners work out of the box.** Web runs are headless by default (`execution.web.headless`), and Direct CDP defaults to `execution.web.chromiumSandbox: false` (`--no-sandbox`, matching Playwright) so Ubuntu 23.10+ / GitHub Actions runners with AppArmor `unprivileged_userns` restrictions launch cleanly without extra flags. Set `chromiumSandbox: true` only if your host enables unprivileged user namespaces (`kernel.apparmor_restrict_unprivileged_userns=0`). Install a browser on the runner first (`npx spana install headless-shell`, or `npx playwright install chromium` for the `playwright` engine). GitHub-hosted Ubuntu runners already have Chrome's system libraries; on a bare Debian/Ubuntu container use `npx spana install --with-deps headless-shell` (runs `apt-get`, through `sudo` when not root).
 - **Pick a web engine.** `execution.web.engine` accepts `"playwright"` (default), `"cdp"`, `"lightpanda"`, or `"auto"`. `"auto"` uses the direct CDP engine for Chromium unless `wsEndpoint` or `channel` needs Playwright. Note that Direct CDP browser-context mode defaults to `waitUntil: "domcontentloaded"` while Playwright defaults to `waitUntil: "load"`.
-- **Scale web workers.** `--workers <n>` runs `n` isolated browser contexts, spread over browser processes by `execution.web.maxContextsPerBrowser`.
+- **Scale web workers.** `--workers <n>` runs `n` isolated browser contexts, spread over browser processes by `execution.web.maxContextsPerBrowser` (`--max-contexts-per-browser <n>` for one run). Above 8 workers they also run in several OS processes; the summary then shows how busy each process was and how long it waited for the flow queue. `--bail` counts failures over all of them.
 - **Split across jobs (duration-balanced).** `--shard <current>/<total>` distributes flows using Longest-Processing-Time-First (LPT) bin packing when historical timings exist. Pass `--timings <path>` (or set `defaults.timingsFile` to a committed/cached `spana-timings.json` or a directory of per-shard JSON files) and `--write-timings <path>` so every CI runner finishes at roughly the same wall time.
 - **Use tags to split pipelines.** Run `spana test --tag smoke` on every push and `spana test --tag regression` on a nightly schedule to balance speed and coverage.
 - **Pin spana version.** Use `npm install -g spana-test@<version>` (for example `spana-test@0.7.0`) in CI to avoid unexpected breakage from new releases.

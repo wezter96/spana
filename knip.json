@@ -10,6 +10,7 @@
     "plutil",
     "simslim",
     "ssh-keygen",
+    "swiftc",
     "system_profiler",
     "Xvfb"
   ],
