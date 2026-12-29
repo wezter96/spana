@@ -1673,8 +1673,8 @@ const makeBidiBrowserDriver = Effect.fn("Spana.makeBidiBrowserDriver")(function*
       };
     },
 
-    getConsoleLogs: () => Effect.sync(() => [...consoleLogs]),
-    getJSErrors: () => Effect.sync(() => [...jsErrors]),
+    getConsoleLogs: () => Effect.sync(() => consoleLogs.map(maskLog)),
+    getJSErrors: () => Effect.sync(() => jsErrors.map(maskError)),
 
     getContexts: () => Effect.sync(() => tabs.map((t) => t.contextId)),
     getCurrentContext: () => Effect.sync(() => client.contextId ?? ""),

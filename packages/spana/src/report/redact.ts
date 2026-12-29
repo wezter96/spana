@@ -274,22 +274,37 @@ function redactKeyValueSecrets(input: string, consoleArgumentCount?: number): st
       );
       const longEnough = confidence === "high" ? value.length >= 8 : value.length >= 16;
       const explicitKeyValueDelimiter = separator !== undefined && /[=:]/.test(separator);
+      const quoteAfterSpace =
+        separator !== undefined && !explicitKeyValueDelimiter && /^\s+["']$/.test(separator)
+          ? separator.at(-1)
+          : undefined;
+      const whitespaceSeparator =
+        separator !== undefined &&
+        !explicitKeyValueDelimiter &&
+        (/^\s+$/.test(separator) || quoteAfterSpace !== undefined);
+      const trailingAfterValue = input.slice(valueStart + rawValue.length);
+      const isTerminalValue =
+        trailingAfterValue.trim().length === 0 ||
+        (quoteAfterSpace !== undefined &&
+          trailingAfterValue.startsWith(quoteAfterSpace) &&
+          trailingAfterValue.slice(1).trim().length === 0);
       // Console drivers flatten separate arguments with spaces. Multi-argument entries may
       // treat a terminal whitespace-delimited token as key/value. Single/unknown-arity strings
       // get the same treatment only for high-confidence credential labels: this can mask prose
       // such as "Password requirements", but failing closed is preferable to artifact leakage.
       const terminalSpaceDelimitedValue =
-        separator !== undefined &&
-        !explicitKeyValueDelimiter &&
-        /^\s+$/.test(separator) &&
-        input.slice(valueStart + rawValue.length).trim().length === 0 &&
+        whitespaceSeparator &&
+        isTerminalValue &&
         ((consoleArgumentCount !== undefined && consoleArgumentCount > 1) || confidence === "high");
       const keyValueDelimiter = explicitKeyValueDelimiter || terminalSpaceDelimitedValue;
-      const shouldRedact =
-        keyValueDelimiter &&
-        (JWT_SHAPE.test(value)
-          ? hasCredentialSuffix(normalized, finalWord)
-          : confidence !== "none" && longEnough && (!value.includes(".") || normalized !== "key"));
+      // JWT-shaped values after a credential-suffixed label are never prose, so keep masking
+      // them regardless of delimiter or trailing text (preserving #51 behavior).
+      const shouldRedact = JWT_SHAPE.test(value)
+        ? hasCredentialSuffix(normalized, finalWord)
+        : keyValueDelimiter &&
+          confidence !== "none" &&
+          longEnough &&
+          (!value.includes(".") || normalized !== "key");
       if (shouldRedact) {
         const valueEnd = valueStart + value.length;
         output += `${input.slice(cursor, valueStart)}${REDACTED}`;

@@ -38,11 +38,30 @@ test("JSON-encoded credentials are masked before reaching console assertions", (
   expect(logs.error({ message: text }).message).toBe('{"credential":"***"}');
 });
 
-test("flattened console arguments mask credentials only when the call had multiple arguments", () => {
+test("flattened console arguments fail closed for high-confidence labels and require multiple arguments for generic labels", () => {
   const logs = createBrowserLogs();
   expect(logs.log({ type: "log", text: "Password requirements" }).text).toBe("Password ***");
+  expect(logs.log({ type: "log", text: "Password requirements", argumentCount: 1 }).text).toBe(
+    "Password ***",
+  );
   expect(logs.log({ type: "log", text: "password abcdefghijklmno" }).text).toBe("password ***");
+  expect(logs.log({ type: "log", text: 'password "abcdefghijklmno"', argumentCount: 2 }).text).toBe(
+    'password "***"',
+  );
   expect(logs.log({ type: "log", text: "password abcdefghijklmno", argumentCount: 2 }).text).toBe(
     "password ***",
   );
+  expect(logs.log({ type: "log", text: "key abcdefghijklmnop", argumentCount: 1 }).text).toBe(
+    "key abcdefghijklmnop",
+  );
+  expect(logs.log({ type: "log", text: "key abcdefghijklmnop", argumentCount: 2 }).text).toBe(
+    "key ***",
+  );
+  expect(
+    logs.log({
+      type: "log",
+      text: "token eyJhbGciOiJIUzI1NiJ9.payload.signature",
+      argumentCount: 1,
+    }).text,
+  ).toBe("token ***");
 });
