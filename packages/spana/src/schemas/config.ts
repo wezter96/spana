@@ -787,6 +787,18 @@ export interface WorkerHookContext {
   project?: string;
 }
 
+/** `defaults.virtualClock`. */
+export type VirtualClockConfig =
+  | boolean
+  | {
+      /** Page time at the start of each flow (default: now). */
+      time?: string | number;
+      /** Furthest one `app.waitForIdle()` moves the clock, in ms. Default: 5000. */
+      autoAdvanceDebouncesMs?: number;
+      /** Set `false` to move the clock only with `app.clock`. Default: true. */
+      autoAdvanceOnWaitForIdle?: boolean;
+    };
+
 export interface ProvConfig {
   apps?: {
     web?: AppConfig;
@@ -879,6 +891,12 @@ export interface ProvConfig {
     timingsFile?: string;
     /** Default timeout in ms for `expect(fn).toPass()` and `expect.poll()`. Defaults to remaining flow timeout. */
     toPassTimeout?: number;
+    /**
+     * Start every web flow with a running `app.clock` (`--virtual-clock`), and let
+     * `app.waitForIdle()` jump over the page's pending `setTimeout`s (debounce, toast) instead of
+     * waiting for them. Direct CDP and Playwright only.
+     */
+    virtualClock?: VirtualClockConfig;
   };
   platforms?: Platform[];
   /** Run platforms concurrently when they use independent resources. Default: false (serial). */
@@ -1487,6 +1505,16 @@ const provConfigChecks = c.object(() => ({
       fillVerifyMs: c.number().int().nonnegative().exactOptional(),
       timingsFile: c.string().min(1).exactOptional(),
       toPassTimeout: c.number().positive().exactOptional(),
+      virtualClock: c
+        .union([
+          c.boolean(),
+          c.object(() => ({
+            time: c.union([c.string().min(1), c.number()]).exactOptional(),
+            autoAdvanceDebouncesMs: c.number().nonnegative().exactOptional(),
+            autoAdvanceOnWaitForIdle: c.boolean().exactOptional(),
+          })),
+        ])
+        .exactOptional(),
       typingFrequency: c.number().nonnegative().exactOptional(),
     }))
     .exactOptional(),

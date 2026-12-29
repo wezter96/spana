@@ -70,6 +70,11 @@ export {
   type ScreenshotAssertionOptions,
   type ProfileExpectation,
 } from "./api/expect.js";
+export type {
+  ClockAdvance,
+  FastForwardIdleOptions,
+  PendingTimers,
+} from "./drivers/virtual-clock.js";
 // Secondary sessions
 export {
   type SecondarySession,
@@ -124,6 +129,7 @@ export {
   type VideoRecordingMode,
   type WebResourceBlockType,
   type WebViewportConfig,
+  type VirtualClockConfig,
   type WebDeviceConfig,
   type HttpCredentialsConfig,
   type StorybookConfig,

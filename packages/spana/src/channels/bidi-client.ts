@@ -2,6 +2,7 @@ import { Option, Predicate, Schema } from "effect";
 import { ifDefined, ifTruthy } from "../core/compact.js";
 import { isRecord } from "../core/type-guards.js";
 import { uncheckedCast } from "../core/unchecked-generic.js";
+import { PAGE_NATIVE } from "../drivers/virtual-clock.js";
 import type { Selector } from "../schemas/selector.js";
 import {
   buildDomFillScript,
@@ -765,8 +766,9 @@ export class BidiDomChannel implements DomChannel {
     const timeoutMs = Math.max(50, options?.timeout ?? 5000);
     await this.client.evaluate(
       `new Promise((resolve) => {
-        const deadline = setTimeout(resolve, ${timeoutMs});
-        requestAnimationFrame(() => setTimeout(() => { clearTimeout(deadline); resolve(undefined); }, ${quietMs}));
+        const native = ${PAGE_NATIVE};
+        const deadline = native.setTimeout(resolve, ${timeoutMs});
+        native.requestAnimationFrame(() => native.setTimeout(() => { native.clearTimeout(deadline); resolve(undefined); }, ${quietMs}));
       })`,
       true,
     );

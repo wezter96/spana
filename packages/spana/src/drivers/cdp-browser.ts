@@ -1,6 +1,7 @@
 import { createBrowserLogs } from "./browser-logs.js";
 import { ifDefined, ifTruthy, optionalItems, whenItemsLazy, whenObj } from "../core/compact.js";
 import { INSTANT_ANIMATIONS_INIT_SCRIPT } from "./instant-animations.js";
+import { PAGE_NATIVE, UNINSTALL_CLOCK_SNIPPET } from "./virtual-clock.js";
 import { WEB_PERF_INIT_SCRIPT } from "../diagnostics/web-perf.js";
 import { resourceBlockPatterns } from "./resource-block.js";
 import { mkdtempSync, rmSync } from "node:fs";
@@ -3176,7 +3177,7 @@ export const makeLightweightCdpDriver = Effect.fn("Spana.makeLightweightCdpDrive
     await cdpChannel
       .evaluateFast(
         `(async () => {
-                            try { if (window.__spanaClock && typeof window.__spanaClock.resume === "function") window.__spanaClock.resume(); } catch {}
+                            ${UNINSTALL_CLOCK_SNIPPET}
                             try { localStorage.clear(); sessionStorage.clear(); } catch {}
                             ${OPFS_WIPE_SNIPPET}
                           })()`,
@@ -3294,7 +3295,7 @@ export const makeLightweightCdpDriver = Effect.fn("Spana.makeLightweightCdpDrive
     const res = await cdpChannel
       .evaluateFast<{ ranHook: boolean; origin: string | null } | null>(
         `(async () => {
-          try { if (window.__spanaClock && typeof window.__spanaClock.resume === "function") window.__spanaClock.resume(); } catch {}
+          ${UNINSTALL_CLOCK_SNIPPET}
           try { localStorage.clear(); sessionStorage.clear(); } catch {}
           ${OPFS_WIPE_SNIPPET}
           let ranHook = false;
@@ -5671,7 +5672,7 @@ export const makeLightweightCdpDriver = Effect.fn("Spana.makeLightweightCdpDrive
             });
             await cdpChannel.evaluate(
               `(async (tx, ty) => {
-                  await new Promise((r) => requestAnimationFrame(r));
+                  await new Promise((r) => ${PAGE_NATIVE}.requestAnimationFrame(r));
                   const st = window.__spanaDragState;
                   delete window.__spanaDragState;
                   if (!st) return false;

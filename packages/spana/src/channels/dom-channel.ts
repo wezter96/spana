@@ -612,6 +612,10 @@ export const SHARED_DOM_TRAVERSAL_HELPERS =
   typeof __SPANA_DOM_HELPERS_MIN__ === "string"
     ? __SPANA_DOM_HELPERS_MIN__
     : `
+  // Spana's own waits run on real time: app.clock replaces the page's timers (see virtual-clock.ts).
+  function spanaNative() {
+    return (typeof window !== "undefined" && window.__spanaNative) || globalThis;
+  }
   function normWs(val) {
     return String(val == null ? "" : val).replace(/[\\s\\u00a0\\u202f]+/g, " ").trim();
   }
@@ -842,7 +846,7 @@ export const SHARED_DOM_TRAVERSAL_HELPERS =
             if (done) return;
             done = true;
             window.__spanaInflightNet = Math.max(0, (window.__spanaInflightNet || 1) - 1);
-            window.__spanaLastNetEnd = Date.now();
+            window.__spanaLastNetEnd = spanaNative().Date.now();
           };
           try {
             var p = origFetch.apply(this, arguments);
@@ -867,7 +871,7 @@ export const SHARED_DOM_TRAVERSAL_HELPERS =
             if (done) return;
             done = true;
             window.__spanaInflightNet = Math.max(0, (window.__spanaInflightNet || 1) - 1);
-            window.__spanaLastNetEnd = Date.now();
+            window.__spanaLastNetEnd = spanaNative().Date.now();
           };
           try {
             this.addEventListener("loadend", finish, { once: true });
@@ -884,7 +888,7 @@ export const SHARED_DOM_TRAVERSAL_HELPERS =
     if (typeof window === "undefined" || !window.__spanaNetHooked) return false;
     if ((window.__spanaInflightNet || 0) > 0) return true;
     var lastEnd = window.__spanaLastNetEnd || 0;
-    if (lastEnd > 0 && Date.now() - lastEnd < (quietMs || 250)) return true;
+    if (lastEnd > 0 && spanaNative().Date.now() - lastEnd < (quietMs || 250)) return true;
     return false;
   }
   // Playwright's first visibility rule (domUtils isElementStyleVisibilityVisible): Element.checkVisibility().
@@ -2496,7 +2500,7 @@ export const SHARED_DOM_TRAVERSAL_HELPERS =
   function settleViewTransition(anims) {
     var instant = false;
     try { instant = Boolean(document.getElementById("__spana_instant_anim")); } catch (e) {}
-    var now = Date.now();
+    var now = spanaNative().Date.now();
     var progress = 0;
     for (var i = 0; i < anims.length; i++) {
       var t = anims[i].currentTime;
@@ -2951,7 +2955,7 @@ const DOM_WAIT_FOR_SELECTOR_SCRIPT_FN = `(function(sel, timeoutMs, forAction, fo
           if (!e.isTrusted || pressing) return;
           pressing = true;
           // The press is over when its task is: the next task, or the release, whichever comes first.
-          setTimeout(function() { pressing = false; }, 0);
+          spanaNative().setTimeout(function() { pressing = false; }, 0);
         };
         var onReleaseStart = function(e) {
           if (e.isTrusted) pressing = false;
@@ -2998,7 +3002,7 @@ const DOM_WAIT_FOR_SELECTOR_SCRIPT_FN = `(function(sel, timeoutMs, forAction, fo
           try { if (typeof window.__spanaTapLanded === "function") window.__spanaTapLanded(String(tapGuardToken)); } catch (re) {}
         };
         var reportLanded = function() {
-          setTimeout(sendLanded, 0);
+          spanaNative().setTimeout(sendLanded, 0);
         };
         var onEvt = function(e) {
           if (!e.isTrusted) return;
@@ -3069,7 +3073,7 @@ const DOM_WAIT_FOR_SELECTOR_SCRIPT_FN = `(function(sel, timeoutMs, forAction, fo
       var alreadyInViewport = isFullyInViewport(target.hit);
       var didScroll = alreadyInViewport ? false : ensureInViewport(target.hit);
       if (!force && checkHitTest && !isHitTestClear(target.hit)) {
-        var nowMs = Date.now();
+        var nowMs = spanaNative().Date.now();
         if (alreadyInViewport && !blockedInViewportSince) blockedInViewportSince = nowMs;
         if (!alreadyInViewport || (nowMs - blockedInViewportSince >= 150 && canScrollToUnobscure(target.hit))) {
           scrolledToUnobscure = true;
@@ -3125,9 +3129,9 @@ const DOM_WAIT_FOR_SELECTOR_SCRIPT_FN = `(function(sel, timeoutMs, forAction, fo
         if (done) return;
         done = true;
         if (observer) { try { observer.disconnect(); } catch (e) {} }
-        if (timeoutTimer) clearTimeout(timeoutTimer);
-        if (fallbackInterval) clearInterval(fallbackInterval);
-        if (idleTimer) clearTimeout(idleTimer);
+        if (timeoutTimer) spanaNative().clearTimeout(timeoutTimer);
+        if (fallbackInterval) spanaNative().clearInterval(fallbackInterval);
+        if (idleTimer) spanaNative().clearTimeout(idleTimer);
         if (rafId !== null && typeof cancelAnimationFrame === "function") {
           try { cancelAnimationFrame(rafId); } catch (e) {}
         }
@@ -3136,8 +3140,8 @@ const DOM_WAIT_FOR_SELECTOR_SCRIPT_FN = `(function(sel, timeoutMs, forAction, fo
 
       function armIdleTimer() {
         if (!failFastWhenIdle) return;
-        if (idleTimer) clearTimeout(idleTimer);
-        idleTimer = setTimeout(function() {
+        if (idleTimer) spanaNative().clearTimeout(idleTimer);
+        idleTimer = spanaNative().setTimeout(function() {
           var rootEl = document.body || document.documentElement;
           if (
             document.readyState === "complete" &&
@@ -3237,13 +3241,13 @@ const DOM_WAIT_FOR_SELECTOR_SCRIPT_FN = `(function(sel, timeoutMs, forAction, fo
         });
       }
 
-      timeoutTimer = setTimeout(function() {
+      timeoutTimer = spanaNative().setTimeout(function() {
         var finalHit = checkActionableNow();
         if (finalHit && forAction) armTapGuardOnEl(finalHit.target.hit.el);
         finish(finalHit ? (forAction ? [finalHit.match] : finalHit) : []);
       }, timeoutMs);
 
-      fallbackInterval = setInterval(attempt, forAction ? 40 : 120);
+      fallbackInterval = spanaNative().setInterval(attempt, forAction ? 40 : 120);
 
       if (typeof MutationObserver !== "undefined") {
         var root = document.documentElement || document.body || document;
@@ -3337,8 +3341,8 @@ export function buildDomWaitForHiddenScript(
         if (done) return;
         done = true;
         if (observer) { try { observer.disconnect(); } catch (e) {} }
-        if (timeoutTimer) clearTimeout(timeoutTimer);
-        if (fallbackInterval) clearInterval(fallbackInterval);
+        if (timeoutTimer) spanaNative().clearTimeout(timeoutTimer);
+        if (fallbackInterval) spanaNative().clearInterval(fallbackInterval);
         resolve(val);
       }
 
@@ -3346,11 +3350,11 @@ export function buildDomWaitForHiddenScript(
         if (isHiddenNow()) finish(true);
       }
 
-      timeoutTimer = setTimeout(function() {
+      timeoutTimer = spanaNative().setTimeout(function() {
         finish(isHiddenNow());
       }, timeoutMs);
 
-      fallbackInterval = setInterval(onChange, 120);
+      fallbackInterval = spanaNative().setInterval(onChange, 120);
 
       if (typeof MutationObserver !== "undefined") {
         var root = document.documentElement || document.body || document;
@@ -3554,8 +3558,8 @@ const DOM_WAIT_FOR_MATCH_SCRIPT_FN = `(function(sel, timeoutMs, kind, expected, 
         if (done) return;
         done = true;
         if (observer) { try { observer.disconnect(); } catch (e) {} }
-        if (timeoutTimer) clearTimeout(timeoutTimer);
-        if (fallbackInterval) clearInterval(fallbackInterval);
+        if (timeoutTimer) spanaNative().clearTimeout(timeoutTimer);
+        if (fallbackInterval) spanaNative().clearInterval(fallbackInterval);
         if (typeof document !== "undefined") {
           document.removeEventListener("input", onChange, true);
           document.removeEventListener("change", onChange, true);
@@ -3579,12 +3583,12 @@ const DOM_WAIT_FOR_MATCH_SCRIPT_FN = `(function(sel, timeoutMs, kind, expected, 
         });
       }
 
-      timeoutTimer = setTimeout(function() {
+      timeoutTimer = spanaNative().setTimeout(function() {
         var finalRes = evaluateMatch();
         finish(finalRes || { matched: false, actual: lastActual });
       }, timeoutMs);
 
-      fallbackInterval = setInterval(onChange, kind === "url" ? 50 : 100);
+      fallbackInterval = spanaNative().setInterval(onChange, kind === "url" ? 50 : 100);
 
       if (typeof document !== "undefined") {
         document.addEventListener("input", onChange, true);
@@ -3786,7 +3790,7 @@ export function buildDomFillScript(
             ch.port1.onmessage = check;
             ch.port2.postMessage(0);
           } else if (writeInfo.macrotaskScheduled) {
-            setTimeout(check, 0);
+            spanaNative().setTimeout(check, 0);
           } else {
             Promise.resolve().then(check);
           }
@@ -3794,7 +3798,7 @@ export function buildDomFillScript(
       }
       return new Promise(function(resolve) {
         // Let React/Vue microtask + scheduled reset timer settle, then verify value survived remount/re-render
-        setTimeout(function() {
+        spanaNative().setTimeout(function() {
           var latest = (el && el.isConnected && String(el.value == null ? "" : el.value) === val) ? el : (findEditableNow() || el);
           if (latest && latest.isConnected && String(latest.value == null ? "" : latest.value) === val) {
             resolve(true);
@@ -3827,8 +3831,8 @@ export function buildDomFillScript(
         if (done) return;
         done = true;
         if (observer) { try { observer.disconnect(); } catch (e) {} }
-        if (timeoutTimer) clearTimeout(timeoutTimer);
-        if (fallbackInterval) clearInterval(fallbackInterval);
+        if (timeoutTimer) spanaNative().clearTimeout(timeoutTimer);
+        if (fallbackInterval) spanaNative().clearInterval(fallbackInterval);
         resolve(ok);
       }
 
@@ -3846,7 +3850,7 @@ export function buildDomFillScript(
         });
       }
 
-      timeoutTimer = setTimeout(function() {
+      timeoutTimer = spanaNative().setTimeout(function() {
         if (filling) return;
         var target = findEditableNow();
         if (!target || target.isContentEditable) { finish(false); return; }
@@ -3854,7 +3858,7 @@ export function buildDomFillScript(
         verifyAndRetryFill(2, target).then(function(ok) { finish(ok); });
       }, timeoutMs);
 
-      fallbackInterval = setInterval(onChange, 40);
+      fallbackInterval = spanaNative().setInterval(onChange, 40);
 
       if (typeof MutationObserver !== "undefined") {
         var root = document.documentElement || document.body || document;
@@ -3943,7 +3947,8 @@ export const SPANA_INJECTED_RUNTIME_SCRIPT =
           ? window.cancelAnimationFrame.bind(window)
           : null;
         var __rafPending = new Set();
-        window.__spanaOrigRaf = __origRaf;
+        // app.clock may have run first: then __origRaf is its fake one, and this is already native.
+        if (!window.__spanaOrigRaf) window.__spanaOrigRaf = __origRaf;
         window.__spanaPendingRafs = 0;
         window.requestAnimationFrame = function(cb) {
           if (typeof cb !== "function") return __origRaf(cb);
@@ -4079,7 +4084,7 @@ export const SPANA_INJECTED_RUNTIME_SCRIPT =
           if (!e.isTrusted || pressing) return;
           pressing = true;
           // The press is over when its task is: the next task, or the release, whichever comes first.
-          setTimeout(function() { pressing = false; }, 0);
+          spanaNative().setTimeout(function() { pressing = false; }, 0);
         };
         var onReleaseStart = function(e) {
           if (e.isTrusted) pressing = false;
@@ -4126,7 +4131,7 @@ export const SPANA_INJECTED_RUNTIME_SCRIPT =
           try { if (typeof window.__spanaTapLanded === "function") window.__spanaTapLanded(String(tapGuardToken)); } catch (re) {}
         };
         var reportLanded = function() {
-          setTimeout(sendLanded, 0);
+          spanaNative().setTimeout(sendLanded, 0);
         };
         var onEvt = function(e) {
           if (!e.isTrusted) return;
@@ -4197,7 +4202,7 @@ export const SPANA_INJECTED_RUNTIME_SCRIPT =
       var alreadyInViewport = isFullyInViewport(target.hit);
       var didScroll = alreadyInViewport ? false : ensureInViewport(target.hit);
       if (!force && checkHitTest && !isHitTestClear(target.hit)) {
-        var nowMs = Date.now();
+        var nowMs = spanaNative().Date.now();
         if (alreadyInViewport && !blockedInViewportSince) blockedInViewportSince = nowMs;
         if (!alreadyInViewport || (nowMs - blockedInViewportSince >= 150 && canScrollToUnobscure(target.hit))) {
           scrolledToUnobscure = true;
@@ -4250,9 +4255,9 @@ export const SPANA_INJECTED_RUNTIME_SCRIPT =
         if (done) return;
         done = true;
         if (observer) { try { observer.disconnect(); } catch (e) {} }
-        if (timeoutTimer) clearTimeout(timeoutTimer);
-        if (fallbackInterval) clearInterval(fallbackInterval);
-        if (idleTimer) clearTimeout(idleTimer);
+        if (timeoutTimer) spanaNative().clearTimeout(timeoutTimer);
+        if (fallbackInterval) spanaNative().clearInterval(fallbackInterval);
+        if (idleTimer) spanaNative().clearTimeout(idleTimer);
         if (rafId !== null && typeof cancelAnimationFrame === "function") {
           try { cancelAnimationFrame(rafId); } catch (e) {}
         }
@@ -4261,8 +4266,8 @@ export const SPANA_INJECTED_RUNTIME_SCRIPT =
 
       function armIdleTimer() {
         if (!failFastWhenIdle) return;
-        if (idleTimer) clearTimeout(idleTimer);
-        idleTimer = setTimeout(function() {
+        if (idleTimer) spanaNative().clearTimeout(idleTimer);
+        idleTimer = spanaNative().setTimeout(function() {
           var rootEl = document.body || document.documentElement;
           if (
             document.readyState === "complete" &&
@@ -4336,12 +4341,12 @@ export const SPANA_INJECTED_RUNTIME_SCRIPT =
         Promise.resolve().then(function() { scheduled = false; attempt(); });
       }
 
-      timeoutTimer = setTimeout(function() {
+      timeoutTimer = spanaNative().setTimeout(function() {
         var finalHit = checkActionableNow();
         if (finalHit && forAction) armTapGuardOnEl(finalHit.target.hit.el);
         finish(finalHit ? (forAction ? [finalHit.match] : finalHit) : []);
       }, timeoutMs);
-      fallbackInterval = setInterval(attempt, forAction ? 40 : 120);
+      fallbackInterval = spanaNative().setInterval(attempt, forAction ? 40 : 120);
       if (typeof MutationObserver !== "undefined") {
         var root = document.documentElement || document.body || document;
         if (root) {
@@ -4374,13 +4379,13 @@ export const SPANA_INJECTED_RUNTIME_SCRIPT =
         if (done) return;
         done = true;
         if (observer) { try { observer.disconnect(); } catch (e) {} }
-        if (timeoutTimer) clearTimeout(timeoutTimer);
-        if (fallbackInterval) clearInterval(fallbackInterval);
+        if (timeoutTimer) spanaNative().clearTimeout(timeoutTimer);
+        if (fallbackInterval) spanaNative().clearInterval(fallbackInterval);
         resolve(val);
       }
       function onChange() { if (isHiddenNow()) finish(true); }
-      timeoutTimer = setTimeout(function() { finish(isHiddenNow()); }, timeoutMs);
-      fallbackInterval = setInterval(onChange, 120);
+      timeoutTimer = spanaNative().setTimeout(function() { finish(isHiddenNow()); }, timeoutMs);
+      fallbackInterval = spanaNative().setInterval(onChange, 120);
       if (typeof MutationObserver !== "undefined") {
         var root = document.documentElement || document.body || document;
         if (root) {
@@ -4596,8 +4601,8 @@ export const SPANA_INJECTED_RUNTIME_SCRIPT =
         if (done) return;
         done = true;
         if (observer) { try { observer.disconnect(); } catch (e) {} }
-        if (timeoutTimer) clearTimeout(timeoutTimer);
-        if (fallbackInterval) clearInterval(fallbackInterval);
+        if (timeoutTimer) spanaNative().clearTimeout(timeoutTimer);
+        if (fallbackInterval) spanaNative().clearInterval(fallbackInterval);
         if (typeof document !== "undefined") {
           document.removeEventListener("input", onChange, true);
           document.removeEventListener("change", onChange, true);
@@ -4620,11 +4625,11 @@ export const SPANA_INJECTED_RUNTIME_SCRIPT =
           if (res) finish(res);
         });
       }
-      timeoutTimer = setTimeout(function() {
+      timeoutTimer = spanaNative().setTimeout(function() {
         var finalRes = evaluateMatch();
         finish(finalRes || { matched: false, actual: lastActual });
       }, timeoutMs);
-      fallbackInterval = setInterval(onChange, kind === "url" ? 50 : 120);
+      fallbackInterval = spanaNative().setInterval(onChange, kind === "url" ? 50 : 120);
       if (typeof document !== "undefined") {
         document.addEventListener("input", onChange, true);
         document.addEventListener("change", onChange, true);
@@ -4767,14 +4772,14 @@ export const SPANA_INJECTED_RUNTIME_SCRIPT =
             ch.port1.onmessage = check;
             ch.port2.postMessage(0);
           } else if (writeInfo.macrotaskScheduled) {
-            setTimeout(check, 0);
+            spanaNative().setTimeout(check, 0);
           } else {
             Promise.resolve().then(check);
           }
         });
       }
       return new Promise(function(resolve) {
-        setTimeout(function() {
+        spanaNative().setTimeout(function() {
           var latest = (el && el.isConnected && String(el.value == null ? "" : el.value) === val) ? el : (findEditableNow() || el);
           if (latest && latest.isConnected && String(latest.value == null ? "" : latest.value) === val) {
             resolve(true);
@@ -4804,8 +4809,8 @@ export const SPANA_INJECTED_RUNTIME_SCRIPT =
         if (done) return;
         done = true;
         if (observer) { try { observer.disconnect(); } catch (e) {} }
-        if (timeoutTimer) clearTimeout(timeoutTimer);
-        if (fallbackInterval) clearInterval(fallbackInterval);
+        if (timeoutTimer) spanaNative().clearTimeout(timeoutTimer);
+        if (fallbackInterval) spanaNative().clearInterval(fallbackInterval);
         resolve(ok);
       }
       function onChange() {
@@ -4821,14 +4826,14 @@ export const SPANA_INJECTED_RUNTIME_SCRIPT =
           verifyAndRetryFill(3, target).then(function(ok) { finish(ok); });
         });
       }
-      timeoutTimer = setTimeout(function() {
+      timeoutTimer = spanaNative().setTimeout(function() {
         if (filling) return;
         var target = findEditableNow();
         if (!target || target.isContentEditable) { finish(false); return; }
         filling = true;
         verifyAndRetryFill(2, target).then(function(ok) { finish(ok); });
       }, timeoutMs);
-      fallbackInterval = setInterval(onChange, 40);
+      fallbackInterval = spanaNative().setInterval(onChange, 40);
       if (typeof MutationObserver !== "undefined") {
         var root = document.documentElement || document.body || document;
         if (root) {
@@ -4859,18 +4864,18 @@ export const SPANA_INJECTED_RUNTIME_SCRIPT =
     var steps = [];
     var defT = Math.max(10, Math.round(defaultTimeoutMs != null ? defaultTimeoutMs : 5000));
     function failAt(idx, cmd, sel, started, msg) {
-      var dur = Math.round((performance.now() - started) * 100) / 100;
+      var dur = Math.round((spanaNative().performance.now() - started) * 100) / 100;
       steps.push({ command: cmd, selector: sel, status: "failed", durationMs: dur, error: msg });
       return { ok: false, failedIndex: idx, error: msg, steps: steps };
     }
     function passAt(cmd, sel, started) {
-      var dur = Math.round((performance.now() - started) * 100) / 100;
+      var dur = Math.round((spanaNative().performance.now() - started) * 100) / 100;
       steps.push({ command: cmd, selector: sel, status: "passed", durationMs: dur });
     }
     for (var i = 0; i < ops.length; i++) {
       var item = ops[i];
       var t = Math.max(10, Math.round(item.timeoutMs != null ? item.timeoutMs : defT));
-      var started = performance.now();
+      var started = spanaNative().performance.now();
       var kind = item.op;
       if (kind === "evaluate") {
         var evCmd = item.label || "evaluate";
@@ -5188,7 +5193,7 @@ function buildDomArmTapGuardInDocumentScript(selector: Selector): string {
         if (!e.isTrusted || pressing) return;
         pressing = true;
         // The press is over when its task is: the next task, or the release, whichever comes first.
-        setTimeout(function() { pressing = false; }, 0);
+        spanaNative().setTimeout(function() { pressing = false; }, 0);
       };
       var onReleaseStart = function(e) {
         if (e.isTrusted) pressing = false;

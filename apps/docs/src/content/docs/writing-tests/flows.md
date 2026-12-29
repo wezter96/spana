@@ -410,12 +410,12 @@ Set `execution.web.storybook.url` when Storybook runs on a different origin from
 
 ### Fast state helpers
 
-| Method         | Signature                    | Description                                                                                                              |
-| -------------- | ---------------------------- | ------------------------------------------------------------------------------------------------------------------------ |
-| `waitForIdle`  | `(opts?) => Promise<void>`   | Wait for in-flight requests, animations, and renders to settle (needs `spana-bridge`; no-op otherwise)                   |
-| `setStorage`   | `(entries) => Promise<void>` | Inject `localStorage`, `sessionStorage`, and cookies directly                                                            |
-| `clearStorage` | `(opts?) => Promise<void>`   | Clear `localStorage` and `sessionStorage` without a UI flow                                                              |
-| `resetFast`    | `() => Promise<void>`        | Clear storage and reload instead of a full app reset, where the driver supports it; otherwise falls back to `clearState` |
+| Method         | Signature                    | Description                                                                                                                                                                                                                                   |
+| -------------- | ---------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `waitForIdle`  | `(opts?) => Promise<void>`   | Wait for in-flight requests, animations, and renders to settle (needs `spana-bridge` or Firefox; no-op otherwise). With [`defaults.virtualClock`](/getting-started/configuration/#virtual-clock) it also jumps over the page's pending timers |
+| `setStorage`   | `(entries) => Promise<void>` | Inject `localStorage`, `sessionStorage`, and cookies directly                                                                                                                                                                                 |
+| `clearStorage` | `(opts?) => Promise<void>`   | Clear `localStorage` and `sessionStorage` without a UI flow                                                                                                                                                                                   |
+| `resetFast`    | `() => Promise<void>`        | Clear storage and reload instead of a full app reset, where the driver supports it; otherwise falls back to `clearState`                                                                                                                      |
 
 `setStorage` and `clearStorage` run through `evaluate()`, so they work wherever `evaluate()` works. With `spana-bridge` connected, `clearStorage` can also clear cookies, IndexedDB, and Capacitor Preferences.
 
@@ -456,6 +456,40 @@ flow("read page state", async ({ app, platform }) => {
 ```
 
 `evaluate()` runs in the web page on web, in the renderer on Electron / Electrobun, and in the WebView on mobile when a DOM channel (CDP, WebKit Inspector, or `spana-bridge`) is reachable. Pure native screens have no JavaScript context.
+
+### Page clock
+
+`app.clock` replaces the page's `Date`, `performance.now()`, `setTimeout`, `setInterval` and
+`requestAnimationFrame`. Spana's own waits keep real time, and the next flow starts with the real
+clock again, also with `contextIsolation: "hydrated"`.
+
+```ts
+flow("search shows results after its debounce", async ({ app, expect }) => {
+  await app.clock.install();
+  await app.fill({ testID: "search" }, "shoes");
+  await app.clock.fastForwardIdle(); // the 500 ms debounce fires now
+  await expect({ testID: "results" }).toBeVisible();
+});
+```
+
+| Method                                    | What it does                                                                                          |
+| ----------------------------------------- | ----------------------------------------------------------------------------------------------------- |
+| `install({ time? })`                      | Start a clock that runs in real time from `time` (default: now)                                       |
+| `setFixedTime(time)`, `pauseAt(time)`     | Stop the clock at `time`; only the methods below move it                                              |
+| `fastForward(ms)`                         | Jump ahead; each due timer fires at most once                                                         |
+| `runFor(ms)`                              | Move ahead; intervals fire on every due tick                                                          |
+| `nextFrame(count?)`                       | Run animation frames                                                                                  |
+| `pendingTimers()`                         | `{ count, nextDelayMs, maxDelayMs, timers }` of the page's timers, soonest first                      |
+| `fastForwardIdle({ maxAdvanceMs?, ... })` | Jump from one pending `setTimeout` to the next until none is due within `maxAdvanceMs` (default 5000) |
+| `flushTimers({ maxAdvanceMs?, ... })`     | The same for long timers: `maxAdvanceMs` is one hour by default                                       |
+| `resume()`                                | Let a stopped clock run again; on a running clock, give the page its real clock back                  |
+
+`fastForwardIdle()` and `flushTimers()` return `{ advancedMs, firedCount, remainingTimers }`.
+Intervals due on the way fire, but the clock does not move for an interval alone, so a page with a
+ticker still ends. Pass `includeIntervals: true` to `fastForwardIdle()` to move for intervals too.
+Both stop after `maxSteps` jumps (default 1000). They need an installed clock.
+
+To do this in every flow, see [`defaults.virtualClock`](/getting-started/configuration/#virtual-clock).
 
 ## Per-flow artifact overrides
 

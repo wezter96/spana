@@ -1,3 +1,4 @@
+import { PAGE_NATIVE } from "../drivers/virtual-clock.js";
 import type { ComponentFramework, ComponentProps, InlineComponent } from "./types.js";
 
 /** Browser-side description of one mount, turned into the harness page and its mount module. */
@@ -316,7 +317,7 @@ const MOUNT_FUNCTION = `window.__spanaMount = async ({ mountUrl, css, stylesheet
     window.__spanaMountError ??= "Failed to load " + mountUrl + ": " + String((error && error.stack) || error);
   });
   // Most mounts finish here, in this one round trip; slow ones (a cold Vite compile) are left to waitForMount.
-  await Promise.race([loaded, new Promise((done) => setTimeout(done, 2000))]);
+  await Promise.race([loaded, new Promise((done) => ${PAGE_NATIVE}.setTimeout(done, 2000))]);
 };`;
 
 /** The harness shell: import map, head HTML, the root element and `window.__spanaMount`. */

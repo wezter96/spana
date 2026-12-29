@@ -43,6 +43,7 @@ import {
   type DesktopFetchFn,
 } from "./common/w3c-desktop.js";
 import type { BrowserCookie, RawDriverService, RawHierarchy } from "./raw-driver.js";
+import { UNINSTALL_CLOCK_SNIPPET } from "./virtual-clock.js";
 
 const DEFAULT_SAFARIDRIVER_PATH = "/usr/bin/safaridriver";
 const DEFAULT_LAUNCH_TIMEOUT_MS = 10_000;
@@ -367,6 +368,7 @@ function buildHydratedResetScript(customReset?: string): string {
     ? `const hookResult = await (${customReset}); ranHook = Boolean(hookResult);`
     : `if (typeof window.__spanaReset === "function") { const hookResult = await window.__spanaReset(); ranHook = Boolean(hookResult); }`;
   return `(async function() {
+    ${UNINSTALL_CLOCK_SNIPPET}
     var isHttp = location.protocol === "http:" || location.protocol === "https:";
     ${CLEAR_ORIGIN_STORAGE_BODY}
     var ranHook = false;

@@ -47,6 +47,23 @@ import type {
   VirtualCredentialInput,
 } from "../drivers/raw-driver.js";
 import type { AccessibilityViolation } from "../core/accessibility-audit.js";
+import {
+  advanceFrames,
+  advanceRunningClock,
+  advanceIdleCall,
+  callClock,
+  DEFAULT_IDLE_ADVANCE_MS,
+  FLUSH_ADVANCE_MS,
+  idleAdvanceMs,
+  PAGE_NATIVE,
+  parseClockTime,
+  resumeClock,
+  setClock,
+  type ClockAdvance,
+  type ClockMode,
+  type FastForwardIdleOptions,
+  type PendingTimers,
+} from "../drivers/virtual-clock.js";
 import { uncheckedCast } from "../core/unchecked-generic.js";
 import { createAppProfiler } from "../profiler/app-profiler.js";
 import type { AppProfiler } from "../profiler/types.js";
@@ -170,6 +187,17 @@ export interface BrowserClock {
   runFor(ticks: number): Promise<void>;
   /** Advance `count` animation frames (16ms fake-clock ticks when installed, or real `requestAnimationFrame` ticks). */
   nextFrame(count?: number): Promise<void>;
+  /** The page's pending `setTimeout` / `setInterval` timers, soonest first (animation frames are left out). */
+  pendingTimers(): Promise<PendingTimers>;
+  /**
+   * Jump over the page's short waits (debounce, toast, polling delay): move the clock from one
+   * pending `setTimeout` to the next and let the page render after each, until none is due within
+   * `maxAdvanceMs` (default 5000) or `maxSteps` (default 1000) jumps were made. Intervals due on the
+   * way fire too, but the clock does not move for an interval alone unless `includeIntervals` is set.
+   */
+  fastForwardIdle(opts?: FastForwardIdleOptions): Promise<ClockAdvance>;
+  /** Like `fastForwardIdle`, for long timers too: `maxAdvanceMs` is one hour by default. */
+  flushTimers(opts?: Omit<FastForwardIdleOptions, "includeIntervals">): Promise<ClockAdvance>;
   /** Resume real-time progression (or restore native clock when not paused). */
   resume(): Promise<void>;
 }
@@ -603,6 +631,7 @@ export interface PromiseApp<T extends string = string, R extends string = string
 
   // Web-first bridge & fast state helpers (works across web, Capacitor, Electron, Electrobun)
   /** Wait for in-flight fetch/XHR, animations, and framework renders to settle via spana-bridge. */
+  /** With `defaults.virtualClock` it also jumps over the page's pending `setTimeout`s. */
   waitForIdle(opts?: DomIdleOptions): Promise<void>;
   /** Inject storage/auth state directly through the DOM bridge (avoids slow UI login flows). */
   setStorage(entries: DomStorageEntries): Promise<void>;
@@ -727,7 +756,7 @@ function decodeImagesScript(maxMs: number): string {
     });
     return Promise.race([
       Promise.all(imgs.map((img) => img.decode().catch(() => {}))),
-      new Promise((r) => setTimeout(r, ${Math.round(maxMs)})),
+      new Promise((r) => ${PAGE_NATIVE}.setTimeout(r, ${Math.round(maxMs)})),
     ]).then(() => true);
   })()`;
 }
@@ -996,14 +1025,6 @@ function optionalMethod<A extends unknown[], Ret>(
   return method ?? ((..._args: A) => unsupportedWebFeature(name));
 }
 
-function parseClockTime(time?: Date | number | string): number {
-  if (time === undefined) return Date.now();
-  if (Predicate.isDate(time)) return time.getTime();
-  if (typeof time === "number") return time;
-  const parsed = Date.parse(time);
-  return Number.isFinite(parsed) ? parsed : Date.now();
-}
-
 function makeClosedContextError(): DriverError {
   return new DriverError({ message: "Browser context closed" });
 }
@@ -1129,280 +1150,6 @@ export function createPromiseApp<T extends string = string, R extends string = s
     runStep: (command, action) => runStep(command, action),
   });
 
-  type ClockMode = "running" | "fixed" | "paused";
-  let clockInitVersion = 0;
-
-  const buildFakeClockScript = (
-    initialMs: number,
-    mode: ClockMode,
-    version: number,
-  ): string => `(() => {
-    if (window.__spanaClockInitVersion && window.__spanaClockInitVersion > ${version}) return;
-    window.__spanaClockInitVersion = ${version};
-    if (window.__spanaClock) {
-      window.__spanaClock.configure(${initialMs}, ${JSON.stringify(mode)});
-      return;
-    }
-    const OrigDate = window.Date;
-    const origDateNow = OrigDate.now.bind(OrigDate);
-    const origSetTimeout = window.setTimeout.bind(window);
-    const origClearTimeout = window.clearTimeout.bind(window);
-    const origSetInterval = window.setInterval.bind(window);
-    const origClearInterval = window.clearInterval.bind(window);
-    const origRAF = typeof window.requestAnimationFrame === "function" ? window.requestAnimationFrame.bind(window) : null;
-    const origCancelRAF = typeof window.cancelAnimationFrame === "function" ? window.cancelAnimationFrame.bind(window) : null;
-    const origPerfNow = window.performance && typeof window.performance.now === "function"
-      ? window.performance.now.bind(window.performance)
-      : null;
-
-    let installed = true;
-    let clockMode = ${JSON.stringify(mode)};
-    let fakeNow = ${initialMs};
-    let realAnchor = origDateNow();
-    let nextTimerId = 100000;
-    const timers = new Map();
-    const basePerf = origPerfNow ? origPerfNow() : 0;
-    const baseEpoch = ${initialMs};
-
-    const currentNow = () => {
-      if (!installed) return origDateNow();
-      if (clockMode === "running") {
-        return fakeNow + Math.max(0, origDateNow() - realAnchor);
-      }
-      return fakeNow;
-    };
-
-    const currentPerfNow = () => {
-      if (!installed) return origPerfNow ? origPerfNow() : 0;
-      return basePerf + (currentNow() - baseEpoch);
-    };
-
-    const syncFakeNow = () => {
-      if (clockMode === "running") {
-        const now = origDateNow();
-        fakeNow += Math.max(0, now - realAnchor);
-        realAnchor = now;
-      }
-      return fakeNow;
-    };
-
-    const clearNativeHandle = (entry) => {
-      if (entry.nativeHandle !== null) {
-        origClearTimeout(entry.nativeHandle);
-        entry.nativeHandle = null;
-      }
-    };
-
-    const scheduleNativeIfRunning = (entry) => {
-      clearNativeHandle(entry);
-      if (!installed || clockMode !== "running") return;
-      const delay = Math.max(0, entry.due - currentNow());
-      entry.nativeHandle = origSetTimeout(() => {
-        entry.nativeHandle = null;
-        if (!installed || !timers.has(entry.id) || clockMode !== "running") return;
-        syncFakeNow();
-        if (entry.interval !== null) {
-          entry.due = currentNow() + entry.interval;
-          scheduleNativeIfRunning(entry);
-        } else {
-          timers.delete(entry.id);
-        }
-        try {
-          if (typeof entry.fn === "function") {
-            if (entry.isRaf) entry.fn(currentPerfNow());
-            else entry.fn(...entry.args);
-          }
-        } catch {}
-      }, delay);
-    };
-
-    function FakeDate(...args) {
-      if (!(this instanceof FakeDate)) {
-        return new OrigDate(currentNow()).toString();
-      }
-      if (args.length === 0) return new OrigDate(currentNow());
-      return new OrigDate(...args);
-    }
-    FakeDate.prototype = OrigDate.prototype;
-    FakeDate.now = () => currentNow();
-    FakeDate.parse = OrigDate.parse;
-    FakeDate.UTC = OrigDate.UTC;
-    Object.setPrototypeOf(FakeDate, OrigDate);
-    window.Date = FakeDate;
-
-    if (window.performance) {
-      try {
-        window.performance.now = () => currentPerfNow();
-      } catch {}
-    }
-
-    window.setTimeout = (fn, delay = 0, ...args) => {
-      if (!installed) return origSetTimeout(fn, delay, ...args);
-      const id = nextTimerId++;
-      const d = Math.max(0, Number(delay) || 0);
-      const entry = { id, fn, args, due: currentNow() + d, interval: null, isRaf: false, nativeHandle: null };
-      timers.set(id, entry);
-      scheduleNativeIfRunning(entry);
-      return id;
-    };
-    window.clearTimeout = (id) => {
-      const entry = timers.get(id);
-      if (entry) {
-        clearNativeHandle(entry);
-        timers.delete(id);
-      }
-      origClearTimeout(id);
-    };
-    window.setInterval = (fn, delay = 0, ...args) => {
-      if (!installed) return origSetInterval(fn, delay, ...args);
-      const id = nextTimerId++;
-      const d = Math.max(1, Number(delay) || 1);
-      const entry = { id, fn, args, due: currentNow() + d, interval: d, isRaf: false, nativeHandle: null };
-      timers.set(id, entry);
-      scheduleNativeIfRunning(entry);
-      return id;
-    };
-    window.clearInterval = (id) => {
-      const entry = timers.get(id);
-      if (entry) {
-        clearNativeHandle(entry);
-        timers.delete(id);
-      }
-      origClearInterval(id);
-    };
-    if (origRAF) {
-      window.requestAnimationFrame = (cb) => {
-        if (!installed) return origRAF(cb);
-        const id = nextTimerId++;
-        const entry = { id, fn: cb, args: [], due: currentNow() + 16, interval: null, isRaf: true, nativeHandle: null };
-        timers.set(id, entry);
-        scheduleNativeIfRunning(entry);
-        return id;
-      };
-      window.cancelAnimationFrame = (id) => {
-        const entry = timers.get(id);
-        if (entry) {
-          clearNativeHandle(entry);
-          timers.delete(id);
-        }
-        if (origCancelRAF) origCancelRAF(id);
-      };
-    }
-
-    const advance = (deltaMs, oncePerTimer) => {
-      const startNow = syncFakeNow();
-      const targetTime = startNow + Math.max(0, Number(deltaMs) || 0);
-      const prevMode = clockMode;
-      clockMode = prevMode === "running" ? "paused" : prevMode;
-      const firedOnce = oncePerTimer ? new Set() : null;
-
-      while (true) {
-        let next = null;
-        for (const t of timers.values()) {
-          if (firedOnce && firedOnce.has(t.id)) continue;
-          if (t.due <= targetTime && (!next || t.due < next.due)) next = t;
-        }
-        if (!next) break;
-        clearNativeHandle(next);
-        fakeNow = next.due;
-        if (next.interval !== null) {
-          if (oncePerTimer) {
-            firedOnce.add(next.id);
-            const steps = Math.floor((targetTime - next.due) / next.interval) + 1;
-            next.due += steps * next.interval;
-          } else {
-            next.due += next.interval;
-          }
-        } else {
-          timers.delete(next.id);
-        }
-        try {
-          if (typeof next.fn === "function") {
-            if (next.isRaf) next.fn(currentPerfNow());
-            else next.fn(...next.args);
-          }
-        } catch {}
-      }
-
-      fakeNow = targetTime;
-      realAnchor = origDateNow();
-      clockMode = prevMode;
-      if (clockMode === "running") {
-        for (const t of timers.values()) {
-          scheduleNativeIfRunning(t);
-        }
-      }
-      return fakeNow;
-    };
-
-    window.__spanaClock = {
-      configure(ms, nextMode) {
-        fakeNow = ms;
-        realAnchor = origDateNow();
-        clockMode = nextMode;
-        for (const t of timers.values()) {
-          if (clockMode === "running") scheduleNativeIfRunning(t);
-          else clearNativeHandle(t);
-        }
-      },
-      now() {
-        return currentNow();
-      },
-      mode() {
-        return clockMode;
-      },
-      setFixedTime(ms) {
-        this.configure(ms, "fixed");
-        return fakeNow;
-      },
-      pauseAt(ms) {
-        this.configure(ms, "paused");
-        return fakeNow;
-      },
-      fastForward(ms) {
-        return advance(ms, true);
-      },
-      runFor(ms) {
-        return advance(ms, false);
-      },
-      resume() {
-        if (clockMode === "paused" || clockMode === "fixed") {
-          realAnchor = origDateNow();
-          clockMode = "running";
-          for (const t of timers.values()) {
-            scheduleNativeIfRunning(t);
-          }
-          return { restored: false, now: fakeNow };
-        }
-        installed = false;
-        for (const t of timers.values()) clearNativeHandle(t);
-        timers.clear();
-        window.Date = OrigDate;
-        window.setTimeout = origSetTimeout;
-        window.clearTimeout = origClearTimeout;
-        window.setInterval = origSetInterval;
-        window.clearInterval = origClearInterval;
-        if (origRAF) window.requestAnimationFrame = origRAF;
-        if (origCancelRAF) window.cancelAnimationFrame = origCancelRAF;
-        if (window.performance && origPerfNow) {
-          try { window.performance.now = origPerfNow; } catch {}
-        }
-        delete window.__spanaClock;
-        return { restored: true, now: origDateNow() };
-      },
-    };
-  })();`;
-
-  const persistClockInitScript = async (ms: number, mode: ClockMode | null) => {
-    const script = mode === null ? null : buildFakeClockScript(ms, mode, ++clockInitVersion);
-    if (driver.setClockInitScript) {
-      await runEffectPromise(driver.setClockInitScript(script));
-    } else if (script && driver.addInitScript) {
-      await runEffectPromise(driver.addInitScript(script));
-    }
-    return script;
-  };
-
   const profiler = createAppProfiler({
     appId,
     device: async () => {
@@ -1419,91 +1166,36 @@ export function createPromiseApp<T extends string = string, R extends string = s
     waitForIdle: (opts) => runStep("profiler.waitForIdle", () => profiler.waitForIdle(opts)),
   };
 
+  const setClockStep = (
+    method: string,
+    time: Date | number | string | undefined,
+    mode: ClockMode,
+  ) => runStep(`clock.${method}`, () => setClock(driver, parseClockTime(time), mode));
   const clockClient: BrowserClock = {
-    install: (opts) =>
-      runStep("clock.install", async () => {
-        const initialMs = parseClockTime(opts?.time);
-        const script = await persistClockInitScript(initialMs, "running");
-        await runEffectPromise(
-          driver.evaluate(script ?? buildFakeClockScript(initialMs, "running", ++clockInitVersion)),
-        ).catch(() => {});
-      }),
-    setFixedTime: (time) =>
-      runStep("clock.setFixedTime", async () => {
-        const ms = parseClockTime(time);
-        const script = await persistClockInitScript(ms, "fixed");
-        await runEffectPromise(
-          driver.evaluate(script ?? buildFakeClockScript(ms, "fixed", ++clockInitVersion)),
-        ).catch(() => {});
-      }),
-    pauseAt: (time) =>
-      runStep("clock.pauseAt", async () => {
-        const ms = parseClockTime(time);
-        const script = await persistClockInitScript(ms, "paused");
-        await runEffectPromise(
-          driver.evaluate(script ?? buildFakeClockScript(ms, "paused", ++clockInitVersion)),
-        ).catch(() => {});
-      }),
+    install: (opts) => setClockStep("install", opts?.time, "running"),
+    setFixedTime: (time) => setClockStep("setFixedTime", time, "fixed"),
+    pauseAt: (time) => setClockStep("pauseAt", time, "paused"),
     fastForward: (ticks) =>
-      runStep(`clock.fastForward(${ticks})`, async () => {
-        const nextState = await runEffectPromise(
-          driver.evaluate<{ now: number; mode: ClockMode } | null | undefined>(
-            `(() => { if (!window.__spanaClock) throw new Error("Call app.clock.install() before app.clock.fastForward()"); const now = window.__spanaClock.fastForward(${ticks || 0}); return { now, mode: window.__spanaClock.mode() }; })()`,
-          ),
-        );
-        if (nextState && typeof nextState.now === "number") {
-          await persistClockInitScript(nextState.now, nextState.mode);
-        }
-      }),
+      runStep(`clock.fastForward(${ticks})`, () =>
+        callClock(driver, "fastForward", `fastForward(${ticks || 0})`),
+      ),
     runFor: (ticks) =>
-      runStep(`clock.runFor(${ticks})`, async () => {
-        const nextState = await runEffectPromise(
-          driver.evaluate<{ now: number; mode: ClockMode } | null | undefined>(
-            `(() => { if (!window.__spanaClock) throw new Error("Call app.clock.install() before app.clock.runFor()"); const now = window.__spanaClock.runFor(${ticks || 0}); return { now, mode: window.__spanaClock.mode() }; })()`,
-          ),
-        );
-        if (nextState && typeof nextState.now === "number") {
-          await persistClockInitScript(nextState.now, nextState.mode);
-        }
-      }),
+      runStep(`clock.runFor(${ticks})`, () => callClock(driver, "runFor", `runFor(${ticks || 0})`)),
     nextFrame: (count = 1) =>
-      runStep(`clock.nextFrame(${count})`, async () => {
-        const frames = Math.max(1, Math.round(count));
-        const nextState = await runEffectPromise(
-          driver.evaluate<{ now: number; mode: ClockMode } | null>(
-            `(async () => {
-              if (window.__spanaClock) {
-                for (let i = 0; i < ${frames}; i++) {
-                  window.__spanaClock.runFor(16);
-                }
-                return { now: window.__spanaClock.now(), mode: window.__spanaClock.mode() };
-              }
-              if (typeof requestAnimationFrame === "function") {
-                for (let i = 0; i < ${frames}; i++) {
-                  await new Promise((r) => requestAnimationFrame(() => r()));
-                }
-              }
-              return null;
-            })()`,
-          ),
-        );
-        if (nextState && typeof nextState.now === "number") {
-          await persistClockInitScript(nextState.now, nextState.mode);
-        }
-      }),
-    resume: () =>
-      runStep("clock.resume", async () => {
-        const res = await runEffectPromise(
-          driver.evaluate<{ restored: boolean; now: number } | null>(
-            `(() => { if (!window.__spanaClock) return null; return window.__spanaClock.resume(); })()`,
-          ),
-        ).catch(() => null);
-        if (!res || res.restored) {
-          await persistClockInitScript(0, null);
-        } else {
-          await persistClockInitScript(res.now, "running");
-        }
-      }),
+      runStep(`clock.nextFrame(${count})`, () =>
+        advanceFrames(driver, Math.max(1, Math.round(count))),
+      ),
+    pendingTimers: () =>
+      runStep("clock.pendingTimers", () => callClock(driver, "pendingTimers", "pendingTimers()")),
+    fastForwardIdle: (opts) =>
+      runStep("clock.fastForwardIdle", () =>
+        callClock(driver, "fastForwardIdle", advanceIdleCall(opts, DEFAULT_IDLE_ADVANCE_MS)),
+      ),
+    flushTimers: (opts) =>
+      runStep("clock.flushTimers", () =>
+        callClock(driver, "flushTimers", advanceIdleCall(opts, FLUSH_ADVANCE_MS)),
+      ),
+    resume: () => runStep("clock.resume", () => resumeClock(driver)),
   };
 
   const keyboardClient: BrowserKeyboard = {
@@ -2655,8 +2347,11 @@ export function createPromiseApp<T extends string = string, R extends string = s
     // Web-first bridge & fast state helpers
     waitForIdle: (opts) =>
       runStep("waitForIdle", async () => {
-        if (driver.domChannel?.waitForIdle) {
-          await driver.domChannel.waitForIdle(opts);
+        const domIdle = async () => driver.domChannel?.waitForIdle?.(opts);
+        await domIdle();
+        const maxAdvanceMs = idleAdvanceMs(config.virtualClock);
+        if (maxAdvanceMs !== undefined && (await advanceRunningClock(driver, maxAdvanceMs))) {
+          await domIdle();
         }
       }),
 
@@ -2893,9 +2588,10 @@ export function createPromiseApp<T extends string = string, R extends string = s
           const fps = await runEffectPromise(
             driver.evaluate<number>(
               `(() => new Promise((resolve) => {
-                if (typeof requestAnimationFrame !== "function") { resolve(0); return; }
+                const native = ${PAGE_NATIVE};
+                if (typeof native.requestAnimationFrame !== "function") { resolve(0); return; }
                 let frames = 0;
-                const start = performance.now();
+                const start = native.performance.now();
                 function tick(now) {
                   frames++;
                   const elapsed = now - start;
@@ -2903,9 +2599,9 @@ export function createPromiseApp<T extends string = string, R extends string = s
                     resolve(Math.round((frames * 1000) / Math.max(1, elapsed)));
                     return;
                   }
-                  requestAnimationFrame(tick);
+                  native.requestAnimationFrame(tick);
                 }
-                requestAnimationFrame(tick);
+                native.requestAnimationFrame(tick);
               }))()`,
             ),
           ).catch(() => undefined);

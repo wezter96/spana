@@ -16,6 +16,7 @@ import {
 } from "../core/projects.js";
 import type { ScheduleLocks } from "../core/scheduling.js";
 import {
+  formatPoolUtilization,
   runMultiProcessPool,
   startSharedFlowQueueServer,
   writeWorkerProcessReport,
@@ -28,7 +29,7 @@ import type { Platform } from "../schemas/selector.js";
 import { capWorkersAtFlows } from "./default-workers.js";
 import { selectShardFlows } from "./shard-plan.js";
 import { discoverAndFilterFlows } from "./test-command-discovery.js";
-import { buildWorkerCliArgs } from "./test-command-multiprocess.js";
+import { buildWorkerCliArgs, workerWarmScope } from "./test-command-multiprocess.js";
 import {
   buildParallelPlatformConfigs,
   buildSerialPlatformConfigs,
@@ -311,13 +312,12 @@ async function tryRunProjectMultiProcess(
     {
       claimOf: queueClaimOf(matched, ctx.config.scheduling),
       ...ifDefined(params.scheduleLocks, (defined) => ({ locks: defined })),
+      // shortcut: each project counts its own failures; one count for all needs a shared queue.
+      bail: scopedOpts.bail,
     },
   );
   const runTag = `${Date.now()}-${Math.floor(Math.random() * 10_000)}`;
-  const baseWarmScope =
-    scopedProjConfig.execution?.web?.warmBrowserScope ?? `mp-proj-${project.name}-${runTag}`;
   const cliEntry = ctx.cliEntry;
-  let offsetCursor = 0;
 
   try {
     const poolResult = await runMultiProcessPool({
@@ -327,11 +327,9 @@ async function tryRunProjectMultiProcess(
       totalWorkers: projRequestedWorkers,
       maxWorkersPerProcess: projMaxWorkersPerProc,
       processes: effectiveProjPlan.processCount,
-      buildShardCommand: (shardIndex, _shardTotal, workerCount) => {
+      buildShardCommand: (shardIndex, _shardTotal, workerCount, workerOffset) => {
         const shardOutDir = join(tmpdir(), `spana-mp-proj-${runTag}-p${shardIndex}`);
         const reportPath = join(shardOutDir, "results.json");
-        const myOffset = offsetCursor;
-        offsetCursor += workerCount;
         const args = buildWorkerCliArgs({
           cliEntrypoint: cliEntry,
           flowPaths: !isDepOrTd ? ctx.rawCliFlowPaths : [],
@@ -348,6 +346,8 @@ async function tryRunProjectMultiProcess(
           recordImpact: scopedOpts.recordImpact,
           trace: scopedOpts.trace,
           headed: scopedOpts.headed,
+          maxContextsPerBrowser: scopedOpts.maxContextsPerBrowser,
+          virtualClock: scopedOpts.virtualClock,
           bail: scopedOpts.bail,
           strictCache: scopedOpts.strictCache,
           noCache: scopedOpts.noCache,
@@ -362,10 +362,10 @@ async function tryRunProjectMultiProcess(
             SPANA_QUEUE_URL: queueServer.url,
             SPANA_OUTPUT_DIR: shardOutDir,
             SPANA_WORKER_REPORT_PATH: reportPath,
-            SPANA_WORKER_INDEX_OFFSET: String(myOffset),
+            SPANA_WORKER_INDEX_OFFSET: String(workerOffset),
             SPANA_WORKER_COUNT: String(projRequestedWorkers),
-            ...whenObj(workerCount === 1, { SPANA_WORKER_INDEX: String(myOffset) }),
-            SPANA_WARM_SCOPE: `${baseWarmScope}-p${shardIndex}`,
+            ...whenObj(workerCount === 1, { SPANA_WORKER_INDEX: String(workerOffset) }),
+            ...workerWarmScope(scopedProjConfig, shardIndex),
           },
           reportJsonPath: reportPath,
         };
@@ -373,7 +373,7 @@ async function tryRunProjectMultiProcess(
     });
     ctx.allProjectResults.push(...poolResult.results);
     console.log(
-      `[project:${project.name}] ${poolResult.passed} passed, ${poolResult.failed} failed, ${poolResult.skipped} skipped`,
+      `[project:${project.name}] ${poolResult.passed} passed, ${poolResult.failed} failed, ${poolResult.skipped} skipped. ${formatPoolUtilization(poolResult)}`,
     );
     return poolResult.failed === 0;
   } finally {
@@ -479,7 +479,10 @@ async function executeProjectInProcess(params: {
           reporter.onFlowStart?.(name, platform, workerName);
         }
       },
-      onResult,
+      onResult(result) {
+        remoteQueue?.onResult(result);
+        onResult(result);
+      },
     });
     ctx.allProjectResults.push(...orchResult.results.map(ctx.redactProjResult));
     console.log(

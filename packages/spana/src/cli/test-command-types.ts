@@ -48,6 +48,10 @@ export interface TestCommandOptions {
   workers?: number | undefined;
   /** Number of isolated OS processes sharing a dynamic longest-first queue (`--processes M`). */
   processes?: number | undefined;
+  /** Override `execution.web.maxContextsPerBrowser` (`--max-contexts-per-browser`). */
+  maxContextsPerBrowser?: number | undefined;
+  /** Turn on `defaults.virtualClock` (`--virtual-clock`); a config object keeps its settings. */
+  virtualClock?: boolean;
   /** Override web browser target (`chromium` | `firefox` | `webkit` | `safari`). */
   browser?: "chromium" | "firefox" | "webkit" | "safari" | undefined;
   devices?: string[] | undefined;
@@ -210,6 +214,9 @@ function validateNumericOptions(opts: TestCommandOptions): string | null {
   if (opts.processes !== undefined && !isPositiveInteger(opts.processes)) {
     return "Invalid --processes value. Use a positive integer.";
   }
+  if (opts.maxContextsPerBrowser !== undefined && !isPositiveInteger(opts.maxContextsPerBrowser)) {
+    return "Invalid --max-contexts-per-browser value. Use a positive integer.";
+  }
   if (opts.shard && !isValidShard(opts.shard)) {
     return "Invalid shard config. Use { current, total } with 1 <= current <= total.";
   }
@@ -297,16 +304,20 @@ export function applyReplayCacheOverrides(config: ProvConfig, opts: TestCommandO
 }
 
 function applyWebAndCacheOverrides(config: ProvConfig, opts: TestCommandOptions): ProvConfig {
-  if (opts.browser || opts.headed || process.env.SPANA_WARM_SCOPE) {
+  if (opts.browser || opts.headed || opts.maxContextsPerBrowser || process.env.SPANA_WARM_SCOPE) {
     config.execution = {
       ...config.execution,
       web: {
         ...config.execution?.web,
         ...ifTruthy(opts.browser, (v) => ({ browser: v })),
         ...whenObj(opts.headed, { headless: false }),
+        ...ifDefined(opts.maxContextsPerBrowser, (v) => ({ maxContextsPerBrowser: v })),
         ...ifTruthy(process.env.SPANA_WARM_SCOPE, (v) => ({ warmBrowserScope: v })),
       },
     };
+  }
+  if (opts.virtualClock) {
+    config.defaults = { ...config.defaults, virtualClock: config.defaults?.virtualClock || true };
   }
   applyReplayCacheOverrides(config, opts);
   let nextConfig = config;

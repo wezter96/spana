@@ -25,6 +25,7 @@ import {
 import { step as recordNamedStep, withActiveStepRecorder } from "../api/suite.js";
 import { isInterruptibleFlow, registerNativeFlowRuntime } from "../api/native-runtime.js";
 import { isPlainLaunch, mergeLaunchOptions } from "../drivers/launch-options.js";
+import { prepareFlowClock } from "../drivers/virtual-clock.js";
 import type { CoordinatorConfig } from "../smart/coordinator.js";
 import type { Attachment, StepResult, ScenarioStepResult, FlowError } from "../report/types.js";
 import type { ArtifactConfig, ProvConfig, StorybookConfig } from "../schemas/config.js";
@@ -246,6 +247,8 @@ interface FlowRuntime {
   lastActiveDriver: RawDriverService;
   videoRecorder: VideoRecorderHandle | undefined;
   videoOffsetMs?: number;
+  /** `defaults.virtualClock`: installs the clock in a page the flow took over live. */
+  startClock?: (() => Promise<void>) | undefined;
   collectingCoverage: boolean;
   recordingFinalized: boolean;
 }
@@ -942,6 +945,11 @@ async function prepareFlowExecution(rt: FlowRuntime): Promise<TestResult | undef
       await runEffectPromise(rt.driver.beginFlow(rt.flow.name));
     }
     await applyFlowOverrides(rt);
+    rt.startClock = await prepareFlowClock(
+      rt.driver,
+      rt.mergedCoordinatorConfig.virtualClock,
+      rt.platform,
+    );
     await startFlowCoverage(rt);
   } catch (error) {
     return buildEarlyFailureResult(rt, Predicate.isError(error) ? error : new Error(String(error)));
@@ -1282,6 +1290,7 @@ async function launchFlowApp(rt: FlowRuntime): Promise<void> {
       if (!(await canReuseRunningApp(rt))) await rt.flowCtx.app.launch();
     });
   }
+  await rt.startClock?.();
 }
 
 async function executeFlowBody(rt: FlowRuntime): Promise<TestResult> {

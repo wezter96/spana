@@ -1,3 +1,5 @@
+import { PAGE_NATIVE } from "./virtual-clock.js";
+
 /**
  * `execution.web.instantAnimations`: the init script both web engines inject into every document.
  *
@@ -87,7 +89,7 @@ export const INSTANT_ANIMATIONS_INIT_SCRIPT = `
             // after it, so finish again once they have run.
             transition.ready.then(() => {
               finishPseudoAnimations(doc);
-              setTimeout(() => finishPseudoAnimations(doc), 0);
+              ${PAGE_NATIVE}.setTimeout(() => finishPseudoAnimations(doc), 0);
             }, () => {});
           } catch (_e) {}
           return transition;
