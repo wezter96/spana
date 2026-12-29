@@ -261,9 +261,15 @@ function redactKeyValueSecrets(input: string): string {
       const { leafWords, parentLastWord } = parseKeyLabel(key);
       const normalized = leafWords.join("");
       const finalWord = leafWords.at(-1);
+      const highConfidence =
+        finalWord === "secret" ||
+        finalWord === "password" ||
+        normalized.endsWith("secret") ||
+        normalized.endsWith("password");
+      const longEnough = highConfidence ? value.length >= 8 : value.length >= 16;
       const shouldRedact = JWT_SHAPE.test(value)
         ? hasCredentialSuffix(normalized, finalWord)
-        : rawValue.length >= 16 &&
+        : longEnough &&
           isCredentialKeyLabel(leafWords, normalized, finalWord, parentLastWord) &&
           (!value.includes(".") || normalized !== "key");
       if (shouldRedact) {
