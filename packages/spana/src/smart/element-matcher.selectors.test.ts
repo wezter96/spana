@@ -250,6 +250,59 @@ describe("other selector kinds", () => {
     expect(ids(findElements(root, withModifier))).toEqual(["target"]);
   });
 
+  test("hasNot fails closed when its operand exceeds the depth limit or cycles", () => {
+    const withChild = el({ id: "target", children: [el({ id: "child" })] });
+    const withoutChild = el({ id: "target" });
+    const wrapAllOf = (inner: Selector, levels: number): Selector => {
+      let wrapped = inner;
+      for (let i = 0; i < levels; i += 1) wrapped = { allOf: [wrapped] };
+      return wrapped;
+    };
+
+    // Depth 126: hasNot operand sits at depth 127 (< 128), so normal negation still applies.
+    const withinBudget = wrapAllOf({ testID: "target", hasNot: { testID: "child" } }, 126);
+    expect(matchesSelector(withChild, withinBudget)).toBe(false);
+    expect(findElements(tree(withChild), withinBudget)).toEqual([]);
+    expect(matchesSelector(withoutChild, withinBudget)).toBe(true);
+    expect(ids(findElements(tree(withoutChild), withinBudget))).toEqual(["target"]);
+
+    // Depth 127: hasNot operand sits at depth 128, so it must fail closed even without child.
+    const atCutoff = wrapAllOf({ testID: "target", hasNot: { testID: "child" } }, 127);
+    expect(matchesSelector(withChild, atCutoff)).toBe(false);
+    expect(findElements(tree(withChild), atCutoff)).toEqual([]);
+    expect(matchesSelector(withoutChild, atCutoff)).toBe(false);
+    expect(findElements(tree(withoutChild), atCutoff)).toEqual([]);
+
+    // Depth 126 composition whose hasNot branch exceeds depth 128 also fails closed.
+    const nestedComposition = wrapAllOf(
+      { allOf: [{ testID: "target" }], hasNot: { allOf: [{ testID: "child" }] } },
+      126,
+    );
+    expect(matchesSelector(withChild, nestedComposition)).toBe(false);
+    expect(findElements(tree(withChild), nestedComposition)).toEqual([]);
+    expect(matchesSelector(withoutChild, nestedComposition)).toBe(false);
+    expect(findElements(tree(withoutChild), nestedComposition)).toEqual([]);
+
+    // Double negation must not turn an unevaluable inner hasNot back into a match.
+    const container = el({ id: "container", children: [withChild] });
+    const doubleNegated = wrapAllOf(
+      { testID: "container", hasNot: { testID: "target", hasNot: { testID: "child" } } },
+      126,
+    );
+    expect(matchesSelector(container, doubleNegated)).toBe(false);
+    expect(findElements(tree(container), doubleNegated)).toEqual([]);
+
+    // Cyclic hasNot fails closed rather than negating a cycle sentinel into true.
+    const cyclic: Record<string, unknown> = { testID: "target" };
+    cyclic["hasNot"] = cyclic;
+    const cyclicSel = uncheckedCast<Selector>(cyclic);
+    const parentTarget = el({ id: "target", children: [el({ id: "target" })] });
+    expect(matchesSelector(parentTarget, cyclicSel)).toBe(false);
+    expect(findElements(tree(parentTarget), cyclicSel)).toEqual([]);
+    expect(matchesSelector(withoutChild, cyclicSel)).toBe(false);
+    expect(findElements(tree(withoutChild), cyclicSel)).toEqual([]);
+  });
+
   test("point includes the edges of the bounds", () => {
     const e = el({ bounds: { x: 10, y: 20, width: 30, height: 40 } });
     expect(matchesSelector(e, { point: { x: 10, y: 20 } })).toBe(true);

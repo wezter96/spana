@@ -57,6 +57,20 @@ type RuntimeObjectSelector = Exclude<Selector, string>;
 type CompositionSelector =
   | Extract<ObjectSelector, { anyOf: Selector[] }>
   | Extract<ObjectSelector, { allOf: Selector[] }>;
+type ElementMatcher = (element: Element) => boolean;
+
+interface CompiledSelector {
+  readonly match: ElementMatcher;
+  readonly unevaluable: boolean;
+}
+
+interface CompiledModifiers {
+  readonly checks: ElementMatcher[];
+  readonly unevaluable: boolean;
+}
+
+const NEVER_MATCH: ElementMatcher = () => false;
+const UNEVALUABLE_SELECTOR: CompiledSelector = { match: NEVER_MATCH, unevaluable: true };
 
 function isObjectSelector(selector: Selector): selector is RuntimeObjectSelector {
   return typeof selector === "object" && selector !== null && !Array.isArray(selector);
@@ -190,37 +204,47 @@ function matchesPressedState(element: Element, pressed: boolean | undefined): bo
   return pressed ? ariaPressed === "true" : ariaPressed === "false";
 }
 
-function compileRoleMatcher(selector: RoleSelector): (element: Element) => boolean {
+function compileRoleMatcher(selector: RoleSelector): CompiledSelector {
   const roleLower = selector.role.toLowerCase();
   const includeHidden = Boolean(selector.includeHidden);
   const pressed = selector.pressed;
   const compiledName =
     selector.name !== undefined ? compileTextSpec(selector.name, selector.exact) : undefined;
 
-  return (element) => {
-    if (!includeHidden && element.attributes?.["aria-hidden"] === "true") return false;
-    const elRole = (element.attributes?.role ?? element.elementType ?? "").toLowerCase();
-    if (elRole !== roleLower || !matchesPressedState(element, pressed)) return false;
-    return compiledName === undefined
-      ? true
-      : matchCompiledTextSpec(computeAccessibleName(element), compiledName);
+  return {
+    match: (element) => {
+      if (!includeHidden && element.attributes?.["aria-hidden"] === "true") return false;
+      const elRole = (element.attributes?.role ?? element.elementType ?? "").toLowerCase();
+      if (elRole !== roleLower || !matchesPressedState(element, pressed)) return false;
+      return compiledName === undefined
+        ? true
+        : matchCompiledTextSpec(computeAccessibleName(element), compiledName);
+    },
+    unevaluable: Boolean(compiledName?.never),
   };
 }
 
-function compileIdentityMatcher(
-  selector: NonPointObjectSelector,
-): ((element: Element) => boolean) | undefined {
-  if ("testID" in selector) return (el) => el.id === selector.testID;
+function compileIdentityMatcher(selector: NonPointObjectSelector): CompiledSelector | undefined {
+  if ("testID" in selector) return { match: (el) => el.id === selector.testID, unevaluable: false };
   if ("text" in selector) {
     const compiled = compileTextSpec(selector.text, selector.exact);
-    return (el) => el.text !== undefined && matchCompiledTextSpec(el.text, compiled);
+    return {
+      match: (el) => el.text !== undefined && matchCompiledTextSpec(el.text, compiled),
+      unevaluable: Boolean(compiled.never),
+    };
   }
   if ("accessibilityLabel" in selector) {
-    return (el) => el.accessibilityLabel === selector.accessibilityLabel;
+    return {
+      match: (el) => el.accessibilityLabel === selector.accessibilityLabel,
+      unevaluable: false,
+    };
   }
   if ("type" in selector) {
     const allowed = SYSTEM_UI_ELEMENT_TYPES.get(selector.type);
-    return allowed ? (el) => allowed.has((el.elementType ?? "").toLowerCase()) : () => false;
+    return {
+      match: allowed ? (el) => allowed.has((el.elementType ?? "").toLowerCase()) : NEVER_MATCH,
+      unevaluable: false,
+    };
   }
   return undefined;
 }
@@ -229,69 +253,89 @@ function compileBaseMatcher(
   selector: NonPointObjectSelector,
   visiting: Set<object>,
   depth: number,
-): (element: Element) => boolean {
+): CompiledSelector {
   const identityMatcher = compileIdentityMatcher(selector);
   if (identityMatcher) return identityMatcher;
-  if ("role" in selector && typeof selector.role === "string") return compileRoleMatcher(selector);
-  if ("css" in selector) return () => false;
+  if ("role" in selector) {
+    return typeof selector.role === "string" ? compileRoleMatcher(selector) : UNEVALUABLE_SELECTOR;
+  }
+  if ("css" in selector) return { match: NEVER_MATCH, unevaluable: false };
   if ("anyOf" in selector && Array.isArray(selector.anyOf)) {
     const branches = selector.anyOf.map((branch) =>
-      compileSelectorMatcher(branch, visiting, depth + 1),
+      compileSelectorResult(branch, visiting, depth + 1),
     );
-    return (el) => branches.some((branch) => branch(el));
+    return {
+      match: (el) => branches.some((branch) => branch.match(el)),
+      unevaluable: branches.some((branch) => branch.unevaluable),
+    };
   }
-  if ("allOf" in selector && Array.isArray(selector.allOf) && selector.allOf.length > 0) {
+  if ("allOf" in selector && Array.isArray(selector.allOf)) {
+    if (selector.allOf.length === 0) return { match: NEVER_MATCH, unevaluable: false };
     const branches = selector.allOf.map((branch) =>
-      compileSelectorMatcher(branch, visiting, depth + 1),
+      compileSelectorResult(branch, visiting, depth + 1),
     );
-    return (el) => branches.every((branch) => branch(el));
+    return {
+      match: (el) => branches.every((branch) => branch.match(el)),
+      unevaluable: branches.some((branch) => branch.unevaluable),
+    };
   }
-  return () => false;
+  return UNEVALUABLE_SELECTOR;
 }
 
 function compileModifierChecks(
   selector: SelectorModifiers,
   visiting: Set<object>,
   depth: number,
-): Array<(element: Element) => boolean> {
-  const checks: Array<(element: Element) => boolean> = [];
+): CompiledModifiers {
+  const checks: ElementMatcher[] = [];
+  let unevaluable = false;
   if (selector.hasText !== undefined) {
     const compiled = compileTextSpec(selector.hasText, false);
+    if (compiled.never) unevaluable = true;
     checks.push((el) => matchCompiledTextSpec(el.text ?? el.accessibilityLabel ?? "", compiled));
   }
   if (selector.hasNotText !== undefined) {
     const compiled = compileTextSpec(selector.hasNotText, false);
-    checks.push(
-      (el) =>
-        !compiled.never && !matchCompiledTextSpec(el.text ?? el.accessibilityLabel ?? "", compiled),
-    );
-  }
-  if (selector.has !== undefined) {
-    const desc = compileSelectorMatcher(selector.has, visiting, depth + 1);
-    checks.push((el) => hasMatchingDescendant(el, desc));
-  }
-  if (selector.hasNot !== undefined) {
-    if (!isRuntimeSelectorInput(selector.hasNot)) {
-      checks.push(() => false);
+    if (compiled.never) {
+      unevaluable = true;
+      checks.push(NEVER_MATCH);
     } else {
-      const desc = compileSelectorMatcher(selector.hasNot, visiting, depth + 1);
-      checks.push((el) => !hasMatchingDescendant(el, desc));
+      checks.push((el) => !matchCompiledTextSpec(el.text ?? el.accessibilityLabel ?? "", compiled));
     }
   }
-  return checks;
+  if (selector.has !== undefined) {
+    const desc = compileSelectorResult(selector.has, visiting, depth + 1);
+    if (desc.unevaluable) unevaluable = true;
+    checks.push((el) => hasMatchingDescendant(el, desc.match));
+  }
+  if (selector.hasNot !== undefined) {
+    const desc = compileSelectorResult(selector.hasNot, visiting, depth + 1);
+    if (desc.unevaluable) {
+      // Fail closed when negation cannot evaluate (depth limit, cycle, or malformed operand).
+      unevaluable = true;
+      checks.push(NEVER_MATCH);
+    } else {
+      checks.push((el) => !hasMatchingDescendant(el, desc.match));
+    }
+  }
+  return { checks, unevaluable };
 }
 
-/** Compile a selector into a reusable per-element predicate so specs are normalized once per search. */
-function compileSelectorMatcher(
+function compileSelectorResult(
   selector: Selector,
   visiting: Set<object> = new Set(),
   depth = 0,
-): (element: Element) => boolean {
+): CompiledSelector {
   if (typeof selector === "string") {
     const compiled = compileTextSpec(selector, false);
-    return (el) => el.text !== undefined && matchCompiledTextSpec(el.text, compiled);
+    return {
+      match: (el) => el.text !== undefined && matchCompiledTextSpec(el.text, compiled),
+      unevaluable: false,
+    };
   }
-  if (!isObjectSelector(selector) || visiting.has(selector) || depth >= 128) return () => false;
+  if (!isObjectSelector(selector) || visiting.has(selector) || depth >= 128) {
+    return UNEVALUABLE_SELECTOR;
+  }
   visiting.add(selector);
   try {
     if ("point" in selector) {
@@ -304,20 +348,36 @@ function compileSelectorMatcher(
         !Number.isFinite(x) ||
         !Number.isFinite(y)
       ) {
-        return () => false;
+        return UNEVALUABLE_SELECTOR;
       }
-      return (el) => {
-        const b = el.bounds;
-        return x >= b.x && x <= b.x + b.width && y >= b.y && y <= b.y + b.height;
+      return {
+        match: (el) => {
+          const b = el.bounds;
+          return x >= b.x && x <= b.x + b.width && y >= b.y && y <= b.y + b.height;
+        },
+        unevaluable: false,
       };
     }
-    const baseMatcher = compileBaseMatcher(selector, visiting, depth);
-    const modifierChecks = compileModifierChecks(selector, visiting, depth);
-    if (modifierChecks.length === 0) return baseMatcher;
-    return (el) => baseMatcher(el) && modifierChecks.every((check) => check(el));
+    const base = compileBaseMatcher(selector, visiting, depth);
+    const modifiers = compileModifierChecks(selector, visiting, depth);
+    const unevaluable = base.unevaluable || modifiers.unevaluable;
+    if (modifiers.checks.length === 0) return { match: base.match, unevaluable };
+    return {
+      match: (el) => base.match(el) && modifiers.checks.every((check) => check(el)),
+      unevaluable,
+    };
   } finally {
     visiting.delete(selector);
   }
+}
+
+/** Compile a selector into a reusable per-element predicate so specs are normalized once per search. */
+function compileSelectorMatcher(
+  selector: Selector,
+  visiting: Set<object> = new Set(),
+  depth = 0,
+): ElementMatcher {
+  return compileSelectorResult(selector, visiting, depth).match;
 }
 
 /** Check if an element matches a selector */
@@ -430,7 +490,7 @@ function evaluateSelectorSet(
       "anyOf" in selector && Array.isArray(selector.anyOf)
         ? unionBranchMatches(flat, branches)
         : intersectBranchMatches(flat, branches);
-    const modifierChecks = compileModifierChecks(selector, visiting, depth);
+    const modifierChecks = compileModifierChecks(selector, visiting, depth).checks;
     if (modifierChecks.length > 0) {
       matched = matched.filter((element) => modifierChecks.every((check) => check(element)));
     }
