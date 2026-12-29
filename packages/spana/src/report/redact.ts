@@ -19,13 +19,14 @@ const builtinPatterns: RegExp[] = [
   // bs://app-id references are not secrets, but bstack access keys look like hex strings after ':'
   // JWTs after common key names: the three-part eyJ shape is credential-shaped even
   // when the key label is as ambiguous as "key".
-  /(?<=(?<![A-Za-z0-9_])(?:key|token|secret|password|apiKey|api_key|accessKey|access_key|(?:auth|access|refresh|id|csrf|session|api)[_-]?token)[=:\s"']+)eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+/gi,
-  // Dotted opaque values after high-confidence secret labels. Plain "key" is excluded
-  // so public identifiers such as checkout.payment.submit remain assertable.
-  /(?<=(?<![A-Za-z0-9_])(?:token|secret|password|apiKey|api_key|accessKey|access_key|(?:auth|access|refresh|id|csrf|session|api)[_-]?token)[=:\s"']+)(?=[A-Za-z0-9+/=_.-]{16,})[A-Za-z0-9+/=_.-]*\.[A-Za-z0-9+/=_.-]+/gi,
+  /(?<=(?:key|token|secret|password|apiKey|api_key|accessKey|access_key)[=:\s"']+)eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+/gi,
+  // Dotted opaque values after high-confidence secret labels. Plain "key" and UI
+  // design/theme tokens are excluded so public identifiers such as
+  // checkout.payment.submit and designToken: color.background.primary remain assertable.
+  /(?<=(?:(?<!(?:design|theme|style|color|font|spacing)[_-]?)token|secret|password|(?:api|access|auth|session|private|secret|signing|master|encryption|recovery|(?:password[_-]?)?reset)[_-]?key)[=:\s"']+)(?=[A-Za-z0-9+/=_.-]{16,})[A-Za-z0-9+/=_.-]*\.[A-Za-z0-9+/=_.-]+/gi,
   // Generic API key patterns: long hex/base64 strings following common key names.
   // A trailing dot means this is a dotted value handled by the narrower rules above.
-  /(?<=(?<![A-Za-z0-9_])(?:key|token|secret|password|apiKey|api_key|accessKey|access_key|(?:auth|access|refresh|id|csrf|session|api)[_-]?token)[=:\s"']+)[A-Za-z0-9+/=_-]{16,}(?![A-Za-z0-9+/=_.-])/gi,
+  /(?<=(?:key|token|secret|password|apiKey|api_key|accessKey|access_key)[=:\s"']+)[A-Za-z0-9+/=_-]{16,}(?![A-Za-z0-9+/=_.-])/gi,
 ];
 
 /** Environment variable name patterns that indicate secrets. */

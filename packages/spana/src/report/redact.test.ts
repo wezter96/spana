@@ -41,6 +41,17 @@ describe("createRedactor", () => {
     expect(r.redact("designToken: color.background.primary")).toBe(
       "designToken: color.background.primary",
     );
+    expect(r.redact("design_token: color.background.primary")).toBe(
+      "design_token: color.background.primary",
+    );
+    expect(r.redact("private_key=ABCDEFGHIJKLMNOP")).toBe("private_key=***");
+    expect(r.redact("client_secret=ABCDEFGHIJKLMNOP")).toBe("client_secret=***");
+    expect(r.redact("db_password=ABCDEFGHIJKLMNOP")).toBe("db_password=***");
+    expect(r.redact("oauth_token=ABCDEFGHIJKLMNOP")).toBe("oauth_token=***");
+    expect(r.redact("client_secret=ab12cd34ef56.gh78ij90kl12.mn34op56qr78")).toBe(
+      "client_secret=***",
+    );
+    expect(r.redact("private_key=eyJhbGciOiJIUzI1NiJ9.payload.signature")).toBe("private_key=***");
   });
 
   it("redacts literal secrets added via addSecret", () => {
