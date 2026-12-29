@@ -12,7 +12,8 @@ import { createLightweightCdpDriver } from "./cdp-browser.js";
 import { flow } from "../api/flow.js";
 import { executeFlow } from "../core/engine.js";
 import { runEffectPromise } from "../effect/runtime.js";
-import { getWebLaunchGroupKey, resolveCdpWarmBrowser, resolveWebEngine } from "../runtime/local.js";
+import { getWebLaunchGroupKey } from "../runtime/local.js";
+import { resolveCdpWarmBrowser, resolveWebEngine } from "../runtime/web-prelaunch.js";
 import type { ProvConfig } from "../schemas/config.js";
 import { rejectionOf } from "../testing/rejection-of.js";
 

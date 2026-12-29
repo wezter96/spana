@@ -190,9 +190,8 @@ export function createStepRecorder(
 
   return {
     async runStep<A>(command: string, action: () => Promise<A>, opts?: StepRecordOptions) {
-      // Capture call-site frames lazily; stringification happens only if the step throws.
-      const callSiteHolder: { stack?: string } = {};
-      Error.captureStackTrace(callSiteHolder);
+      // Formatted only if the step throws. Bun formats Error.captureStackTrace right away.
+      const callSiteHolder = new Error();
       if (filmstrip && !isReadOnlyStep(command)) await filmstrip.settle();
       const before = dom ? await runEffectPromise(dom.before(opts?.captureScreenshot)) : undefined;
       const startedAt = Date.now();
@@ -257,8 +256,7 @@ export function createStepRecorder(
       opts?: ScreenshotStepOptions,
     ) {
       const startedAt = Date.now();
-      const callSiteHolder: { stack?: string } = {};
-      Error.captureStackTrace(callSiteHolder);
+      const callSiteHolder = new Error();
 
       try {
         const screenshot = await action();

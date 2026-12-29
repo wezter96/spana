@@ -9,7 +9,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
-import { Effect, Option, Stream, Predicate, Schema } from "effect";
+import { Effect, Option, Predicate, Schema } from "effect";
 import {
   buildDomFillScript,
   buildDomFrameEvaluateScript,
@@ -46,7 +46,7 @@ import type {
   Route,
 } from "playwright-core";
 import { DriverError, formatError } from "../errors.js";
-import { fromListener } from "../channels/event-stream.js";
+import { firstEvent } from "../channels/first-event.js";
 import { NetworkIdleTracker } from "../channels/network-idle-tracker.js";
 import {
   buildDirectChromiumLaunchArgs,
@@ -3469,27 +3469,26 @@ export const makePlaywrightDriver: (
       waitForRequest: (matcher, waitOpts) =>
         Effect.gen(function* () {
           const timeout = waitOpts?.timeout ?? 15_000;
-          const request = yield* fromListener<BrowserRequestInfo>((emit) => {
-            requestListeners.add(emit);
-            return () => requestListeners.delete(emit);
-          }).pipe(
-            Stream.filter((req) =>
+          const request = yield* firstEvent<BrowserRequestInfo>(
+            (emit) => {
+              requestListeners.add(emit);
+              return () => {
+                requestListeners.delete(emit);
+              };
+            },
+            (req) =>
               typeof matcher === "function"
                 ? matcher(req)
                 : Predicate.isRegExp(matcher)
                   ? matcher.test(req.url)
                   : req.url.includes(matcher),
-            ),
-            Stream.take(1),
-            Stream.runHead,
-            Effect.timeoutOption(timeout),
-          );
-          if (Option.isNone(request) || Option.isNone(request.value)) {
+          ).pipe(Effect.timeoutOption(timeout));
+          if (Option.isNone(request)) {
             return yield* new DriverError({
               message: `Timed out waiting for request after ${timeout}ms`,
             });
           }
-          return request.value.value;
+          return request.value;
         }),
 
       createIsolatedContext: (ctxOpts) =>

@@ -1062,45 +1062,8 @@ const SHARED_DOM_TRAVERSAL_HELPERS = `
     var m = /^H([1-6])$/.exec(tag);
     return m ? parseInt(m[1], 10) : null;
   }
-  function getAccessibleName(el) {
-    if (!el) return "";
-    var doc = el.ownerDocument || document;
-    var labelledBy = el.getAttribute && el.getAttribute("aria-labelledby");
-    var hasLabelledByRefs = false;
-    if (labelledBy) {
-      var parts = [];
-      var ids = labelledBy.trim().split(/\\s+/);
-      for (var i = 0; i < ids.length; i++) {
-        var ref = doc.getElementById ? doc.getElementById(ids[i]) : null;
-        if (ref) {
-          hasLabelledByRefs = true;
-          var rt = visibleTextOf(ref, true, null);
-          if (rt) parts.push(rt);
-        }
-      }
-      if (parts.length > 0) return parts.join(" ").replace(/\\s+/g, " ").trim();
-    }
-    var ariaLabel = el.getAttribute && el.getAttribute("aria-label");
-    if (ariaLabel && ariaLabel.trim()) return ariaLabel.trim();
-    var tag = el.tagName ? el.tagName.toUpperCase() : "";
-    // Labelable elements take their name from every associated <label> (wrapping or for=),
-    // joined by spaces, unless aria-labelledby resolved to elements — Playwright's roleUtils
-    // (METER and PROGRESS joined the INPUT/SELECT/TEXTAREA branch in 1.65; BUTTON and OUTPUT
-    // have their own). A label on an element that only has an ARIA role names nothing.
-    // An <input type=button|submit|reset> is named by its value, never a label.
-    var inType = tag === "INPUT" ? (el.getAttribute("type") || "text").toLowerCase() : "";
-    var namedByLabels =
-      tag === "METER" || tag === "PROGRESS" || tag === "OUTPUT" || tag === "BUTTON" ||
-      tag === "TEXTAREA" || tag === "SELECT" ||
-      (tag === "INPUT" && !{ button: 1, submit: 1, reset: 1, hidden: 1 }[inType]);
-    if (!hasLabelledByRefs && namedByLabels && el.labels && el.labels.length) {
-      var lparts = [];
-      for (var li = 0; li < el.labels.length; li++) {
-        var lt = visibleTextOf(el.labels[li], false, el);
-        if (lt) lparts.push(lt);
-      }
-      return lparts.join(" ").replace(/\\s+/g, " ").trim();
-    }
+  // Names from the element's own markup: value, placeholder, alt, legend, caption, figcaption.
+  function nativeMarkupName(el, tag, doc) {
     if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") {
       // Fallback for DOMs without HTMLElement.labels.
       if (!el.labels && el.id && doc.querySelector) {
@@ -1163,6 +1126,51 @@ const SHARED_DOM_TRAVERSAL_HELPERS = `
           break;
         }
       }
+    }
+    return null;
+  }
+  function getAccessibleName(el) {
+    if (!el) return "";
+    var doc = el.ownerDocument || document;
+    var labelledBy = el.getAttribute && el.getAttribute("aria-labelledby");
+    var hasLabelledByRefs = false;
+    if (labelledBy) {
+      var parts = [];
+      var ids = labelledBy.trim().split(/\\s+/);
+      for (var i = 0; i < ids.length; i++) {
+        var ref = doc.getElementById ? doc.getElementById(ids[i]) : null;
+        if (ref) {
+          hasLabelledByRefs = true;
+          var rt = visibleTextOf(ref, true, null);
+          if (rt) parts.push(rt);
+        }
+      }
+      if (parts.length > 0) return parts.join(" ").replace(/\\s+/g, " ").trim();
+    }
+    var ariaLabel = el.getAttribute && el.getAttribute("aria-label");
+    if (ariaLabel && ariaLabel.trim()) return ariaLabel.trim();
+    var tag = el.tagName ? el.tagName.toUpperCase() : "";
+    // Labelable elements take their name from every associated <label> (wrapping or for=),
+    // joined by spaces, unless aria-labelledby resolved to elements — Playwright's roleUtils
+    // (METER and PROGRESS joined the INPUT/SELECT/TEXTAREA branch in 1.65; BUTTON and OUTPUT
+    // have their own). A label on an element that only has an ARIA role names nothing.
+    // An <input type=button|submit|reset> is named by its value, never a label.
+    var inType = tag === "INPUT" ? (el.getAttribute("type") || "text").toLowerCase() : "";
+    var namedByLabels =
+      tag === "METER" || tag === "PROGRESS" || tag === "OUTPUT" || tag === "BUTTON" ||
+      tag === "TEXTAREA" || tag === "SELECT" ||
+      (tag === "INPUT" && !{ button: 1, submit: 1, reset: 1, hidden: 1 }[inType]);
+    if (!hasLabelledByRefs && namedByLabels && el.labels && el.labels.length) {
+      var lparts = [];
+      for (var li = 0; li < el.labels.length; li++) {
+        var lt = visibleTextOf(el.labels[li], false, el);
+        if (lt) lparts.push(lt);
+      }
+      return lparts.join(" ").replace(/\\s+/g, " ").trim();
+    }
+    if (/^(INPUT|TEXTAREA|SELECT|IMG|FIELDSET|TABLE|FIGURE)$/.test(tag)) {
+      var markupName = nativeMarkupName(el, tag, doc);
+      if (markupName !== null) return markupName;
     }
     var role = getImplicitRole(el);
     var nameFromAuthorOnly = {
@@ -1606,10 +1614,112 @@ const SHARED_DOM_TRAVERSAL_HELPERS = `
     }
     return filtered;
   }
-  function findInScope(sel, scopeRoot, baseOffsetX, baseOffsetY, baseScaleX, baseScaleY, baseInShadow, baseInIframe, preferVisible) {
-    var hits = [];
+  function queryCssSafe(root, cssStr) {
+    try {
+      return root.querySelectorAll(cssStr);
+    } catch (e) {
+      var hint = "";
+      if (/:has-text\\(/.test(cssStr)) hint = " (Playwright :has-text() is not valid CSS; use { ..., hasText: ... } instead)";
+      else if (cssStr.indexOf(">>") !== -1) hint = " (Playwright >> chaining is not valid CSS; use within(parent, child) instead)";
+      else if (/\\bnth=/.test(cssStr)) hint = " (Playwright nth= is not valid CSS; use { ..., nth: index } instead)";
+      throw new Error('Invalid CSS selector "' + cssStr + '": ' + (e && e.message ? e.message : String(e)) + hint);
+    }
+  }
+  function findByLabelInRoot(root, spec, exact, ctx, push) {
+    if (!root || !root.querySelectorAll) return;
+    var compiledSpec = compileSpec(spec, exact);
+    var seen = new Set();
+    var addCtrl = function(c) {
+      if (!c || seen.has(c)) return;
+      if (c.tagName === "INPUT" && (c.getAttribute("type") || "").toLowerCase() === "hidden") return;
+      seen.add(c);
+      push(c, ctx);
+    };
+    // 1. Explicit <label> elements (associated via .control, [for], or nested labelable control)
+    var labels = root.querySelectorAll("label");
+    for (var lb = 0; lb < labels.length; lb++) {
+      var lblEl = labels[lb];
+      var ctrlFromLbl = lblEl.control || null;
+      if (!ctrlFromLbl && lblEl.getAttribute) {
+        var forAttr = lblEl.getAttribute("for");
+        if (forAttr) {
+          var lblRoot = typeof lblEl.getRootNode === "function" ? lblEl.getRootNode() : null;
+          if (lblRoot && typeof lblRoot.getElementById === "function") {
+            ctrlFromLbl = lblRoot.getElementById(forAttr);
+          }
+          if (!ctrlFromLbl) {
+            var lblDoc = lblEl.ownerDocument || document;
+            ctrlFromLbl = lblDoc.getElementById ? lblDoc.getElementById(forAttr) : null;
+          }
+          if (!ctrlFromLbl && root.querySelector) {
+            try {
+              var escFor = typeof CSS !== "undefined" && CSS.escape ? CSS.escape(forAttr) : forAttr;
+              ctrlFromLbl = root.querySelector('[id="' + escFor + '"]');
+            } catch (e) {}
+          }
+        }
+      }
+      if (!ctrlFromLbl && lblEl.querySelector) {
+        ctrlFromLbl = lblEl.querySelector("input:not([type=hidden]), textarea, select, meter, output, progress");
+      }
+      if (!ctrlFromLbl) continue;
+      var rawLblText = visibleTextOf(lblEl, false, ctrlFromLbl) || normWs(lblEl.textContent || "");
+      var fullLblText = !lblEl.contains(ctrlFromLbl) ? normWs(lblEl.textContent || "") : "";
+      if (
+        (rawLblText && matchCompiledSpec(rawLblText, compiledSpec)) ||
+        (fullLblText && matchCompiledSpec(fullLblText, compiledSpec))
+      ) {
+        addCtrl(ctrlFromLbl);
+      }
+    }
+    // 2. Labelable form controls & ARIA form widgets (never match <button> by its inner text)
+    var labelableRoles = {
+      textbox: 1, searchbox: 1, combobox: 1, listbox: 1, spinbutton: 1,
+      slider: 1, checkbox: 1, radio: 1, switch: 1,
+    };
+    var controls = root.querySelectorAll("input, textarea, select, meter, output, progress, audio, video, [contenteditable], [aria-label], [aria-labelledby]");
+    for (var li = 0; li < controls.length; li++) {
+      var ctrl = controls[li];
+      if (seen.has(ctrl)) continue;
+      if (ctrl.tagName === "INPUT" && (ctrl.getAttribute("type") || "").toLowerCase() === "hidden") continue;
+      var tag = ctrl.tagName ? ctrl.tagName.toUpperCase() : "";
+      var isFormControl =
+        tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" ||
+        tag === "METER" || tag === "OUTPUT" || tag === "PROGRESS" ||
+        tag === "AUDIO" || tag === "VIDEO" ||
+        (ctrl.hasAttribute && ctrl.hasAttribute("contenteditable"));
+      var role = getImplicitRole(ctrl);
+      if (!isFormControl && !labelableRoles[role]) continue;
+      var labelText = getAccessibleName(ctrl);
+      if (!labelText && ctrl.labels && ctrl.labels.length > 0) {
+        var parts = [];
+        for (var lj = 0; lj < ctrl.labels.length; lj++) {
+          parts.push((ctrl.labels[lj].textContent || "").trim());
+        }
+        labelText = parts.join(" ").trim();
+      }
+      if (labelText && matchCompiledSpec(labelText, compiledSpec)) {
+        addCtrl(ctrl);
+      }
+    }
+  }
+  function findByAttrSpecInRoot(root, attrName, spec, exact, ctx, push) {
+    if (!root || !root.querySelectorAll) return;
+    var compiledSpec = compileSpec(spec, exact);
+    var nodes = root.querySelectorAll("[" + attrName + "]");
+    for (var ni = 0; ni < nodes.length; ni++) {
+      var val = nodes[ni].getAttribute(attrName);
+      if (val !== null && matchCompiledSpec(val, compiledSpec)) {
+        push(nodes[ni], ctx);
+      }
+    }
+  }
+  function cssEscape(v) {
+    return typeof CSS !== "undefined" && CSS.escape ? CSS.escape(v) : String(v).replace(/\\\\/g, "\\\\\\\\").replace(/"/g, '\\\\"');
+  }
+  function hitCollector(hits) {
     var seen = typeof Set !== "undefined" ? new Set() : null;
-    function pushHit(el, ctx) {
+    return function(el, ctx) {
       if (seen) {
         if (seen.has(el)) return;
         seen.add(el);
@@ -1623,14 +1733,22 @@ const SHARED_DOM_TRAVERSAL_HELPERS = `
         inShadow: ctx.inShadow,
         inIframe: ctx.inIframe
       });
-    }
-    if (typeof sel === "object" && sel !== null && "point" in sel) {
+    };
+  }
+  function isComposedSelector(sel) {
+    return typeof sel === "object" && sel !== null && ("point" in sel || Boolean(sel.frame) || Boolean(sel.within) ||
+      Array.isArray(sel.anyOf) || (Array.isArray(sel.allOf) && sel.allOf.length > 0));
+  }
+  function findComposed(sel, scopeRoot, baseOffsetX, baseOffsetY, baseScaleX, baseScaleY, baseInShadow, baseInIframe, preferVisible) {
+    var hits = [];
+    var push = hitCollector(hits);
+    if ("point" in sel) {
       var atPt = document.elementFromPoint(sel.point.x, sel.point.y);
-      if (atPt) pushHit(atPt, { offsetX: 0, offsetY: 0, scaleX: 1, scaleY: 1, inShadow: false, inIframe: false });
+      if (atPt) push(atPt, { offsetX: 0, offsetY: 0, scaleX: 1, scaleY: 1, inShadow: false, inIframe: false });
       return hits;
     }
     // Frame scoping: find matching <iframe> first, then search inside its contentDocument
-    if (typeof sel === "object" && sel !== null && sel.frame) {
+    if (sel.frame) {
       var frameHits = findInScope(sel.frame, scopeRoot, baseOffsetX, baseOffsetY, baseScaleX, baseScaleY, baseInShadow, baseInIframe, preferVisible);
       var innerSel = Object.assign({}, sel);
       delete innerSel.frame;
@@ -1654,7 +1772,7 @@ const SHARED_DOM_TRAVERSAL_HELPERS = `
                 true,
                 preferVisible
               );
-              for (var si = 0; si < sub.length; si++) pushHit(sub[si].el, sub[si]);
+              for (var si = 0; si < sub.length; si++) push(sub[si].el, sub[si]);
             }
           } catch (e) {}
         }
@@ -1662,7 +1780,7 @@ const SHARED_DOM_TRAVERSAL_HELPERS = `
       return hits;
     }
     // Parent scoping: resolve 'within' first, then search inside each matched container
-    if (typeof sel === "object" && sel !== null && sel.within) {
+    if (sel.within) {
       var parentHits = findInScope(sel.within, scopeRoot, baseOffsetX, baseOffsetY, baseScaleX, baseScaleY, baseInShadow, baseInIframe, preferVisible);
       var childSel = Object.assign({}, sel);
       delete childSel.within;
@@ -1687,17 +1805,17 @@ const SHARED_DOM_TRAVERSAL_HELPERS = `
       return applyModifiersAndSlice(combined, sel, preferVisible);
     }
     // Logical OR composition (anyOf): union deduplicated hits across branches
-    if (typeof sel === "object" && sel !== null && Array.isArray(sel.anyOf)) {
+    if (Array.isArray(sel.anyOf)) {
       for (var bi = 0; bi < sel.anyOf.length; bi++) {
         var branchHits = findInScope(sel.anyOf[bi], scopeRoot, baseOffsetX, baseOffsetY, baseScaleX, baseScaleY, baseInShadow, baseInIframe, preferVisible);
         for (var bh = 0; bh < branchHits.length; bh++) {
-          pushHit(branchHits[bh].el, branchHits[bh]);
+          push(branchHits[bh].el, branchHits[bh]);
         }
       }
       return applyModifiersAndSlice(hits, sel, preferVisible);
     }
     // Logical AND composition (allOf): intersection of matched elements across branches
-    if (typeof sel === "object" && sel !== null && Array.isArray(sel.allOf) && sel.allOf.length > 0) {
+    if (Array.isArray(sel.allOf) && sel.allOf.length > 0) {
       var firstBranch = findInScope(sel.allOf[0], scopeRoot, baseOffsetX, baseOffsetY, baseScaleX, baseScaleY, baseInShadow, baseInIframe, preferVisible);
       var currentHits = firstBranch;
       for (var ai = 1; ai < sel.allOf.length && currentHits.length > 0; ai++) {
@@ -1708,197 +1826,57 @@ const SHARED_DOM_TRAVERSAL_HELPERS = `
           return nextBranch.some(function(nh) { return nh.el === h.el; });
         });
       }
-      for (var ahi = 0; ahi < currentHits.length; ahi++) pushHit(currentHits[ahi].el, currentHits[ahi]);
+      for (var ahi = 0; ahi < currentHits.length; ahi++) push(currentHits[ahi].el, currentHits[ahi]);
       return applyModifiersAndSlice(hits, sel, preferVisible);
     }
-
-    function queryCssSafe(root, cssStr) {
-      try {
-        return root.querySelectorAll(cssStr);
-      } catch (e) {
-        var hint = "";
-        if (/:has-text\\(/.test(cssStr)) hint = " (Playwright :has-text() is not valid CSS; use { ..., hasText: ... } instead)";
-        else if (cssStr.indexOf(">>") !== -1) hint = " (Playwright >> chaining is not valid CSS; use within(parent, child) instead)";
-        else if (/\\bnth=/.test(cssStr)) hint = " (Playwright nth= is not valid CSS; use { ..., nth: index } instead)";
-        throw new Error('Invalid CSS selector "' + cssStr + '": ' + (e && e.message ? e.message : String(e)) + hint);
-      }
+    return hits;
+  }
+  // One DOM root, one lookup kind.
+  function searchRoot(sel, root, ctx, push) {
+    if (typeof sel === "string") {
+      findTextInRoot(root, sel, false, ctx, push);
+      return;
     }
-    function findByLabelInRoot(root, spec, exact, ctx, push) {
-      if (!root || !root.querySelectorAll) return;
-      var compiledSpec = compileSpec(spec, exact);
-      var seen = new Set();
-      var addCtrl = function(c) {
-        if (!c || seen.has(c)) return;
-        if (c.tagName === "INPUT" && (c.getAttribute("type") || "").toLowerCase() === "hidden") return;
-        seen.add(c);
-        push(c, ctx);
-      };
-      // 1. Explicit <label> elements (associated via .control, [for], or nested labelable control)
-      var labels = root.querySelectorAll("label");
-      for (var lb = 0; lb < labels.length; lb++) {
-        var lblEl = labels[lb];
-        var ctrlFromLbl = lblEl.control || null;
-        if (!ctrlFromLbl && lblEl.getAttribute) {
-          var forAttr = lblEl.getAttribute("for");
-          if (forAttr) {
-            var lblRoot = typeof lblEl.getRootNode === "function" ? lblEl.getRootNode() : null;
-            if (lblRoot && typeof lblRoot.getElementById === "function") {
-              ctrlFromLbl = lblRoot.getElementById(forAttr);
-            }
-            if (!ctrlFromLbl) {
-              var lblDoc = lblEl.ownerDocument || document;
-              ctrlFromLbl = lblDoc.getElementById ? lblDoc.getElementById(forAttr) : null;
-            }
-            if (!ctrlFromLbl && root.querySelector) {
-              try {
-                var escFor = typeof CSS !== "undefined" && CSS.escape ? CSS.escape(forAttr) : forAttr;
-                ctrlFromLbl = root.querySelector('[id="' + escFor + '"]');
-              } catch (e) {}
-            }
-          }
-        }
-        if (!ctrlFromLbl && lblEl.querySelector) {
-          ctrlFromLbl = lblEl.querySelector("input:not([type=hidden]), textarea, select, meter, output, progress");
-        }
-        if (!ctrlFromLbl) continue;
-        var rawLblText = visibleTextOf(lblEl, false, ctrlFromLbl) || normWs(lblEl.textContent || "");
-        var fullLblText = !lblEl.contains(ctrlFromLbl) ? normWs(lblEl.textContent || "") : "";
-        if (
-          (rawLblText && matchCompiledSpec(rawLblText, compiledSpec)) ||
-          (fullLblText && matchCompiledSpec(fullLblText, compiledSpec))
-        ) {
-          addCtrl(ctrlFromLbl);
-        }
-      }
-      // 2. Labelable form controls & ARIA form widgets (never match <button> by its inner text)
-      var labelableRoles = {
-        textbox: 1, searchbox: 1, combobox: 1, listbox: 1, spinbutton: 1,
-        slider: 1, checkbox: 1, radio: 1, switch: 1,
-      };
-      var controls = root.querySelectorAll("input, textarea, select, meter, output, progress, audio, video, [contenteditable], [aria-label], [aria-labelledby]");
-      for (var li = 0; li < controls.length; li++) {
-        var ctrl = controls[li];
-        if (seen.has(ctrl)) continue;
-        if (ctrl.tagName === "INPUT" && (ctrl.getAttribute("type") || "").toLowerCase() === "hidden") continue;
-        var tag = ctrl.tagName ? ctrl.tagName.toUpperCase() : "";
-        var isFormControl =
-          tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" ||
-          tag === "METER" || tag === "OUTPUT" || tag === "PROGRESS" ||
-          tag === "AUDIO" || tag === "VIDEO" ||
-          (ctrl.hasAttribute && ctrl.hasAttribute("contenteditable"));
-        var role = getImplicitRole(ctrl);
-        if (!isFormControl && !labelableRoles[role]) continue;
-        var labelText = getAccessibleName(ctrl);
-        if (!labelText && ctrl.labels && ctrl.labels.length > 0) {
-          var parts = [];
-          for (var lj = 0; lj < ctrl.labels.length; lj++) {
-            parts.push((ctrl.labels[lj].textContent || "").trim());
-          }
-          labelText = parts.join(" ").trim();
-        }
-        if (labelText && matchCompiledSpec(labelText, compiledSpec)) {
-          addCtrl(ctrl);
-        }
-      }
+    if (typeof sel !== "object" || sel === null) return;
+    var exact = Boolean(sel.exact);
+    var css = null;
+    if ("testID" in sel) {
+      var tid = cssEscape(sel.testID);
+      css = '[data-testid="' + tid + '"], [testID="' + tid + '"]';
+    } else if ("css" in sel) {
+      css = sel.css;
+    } else if ("accessibilityLabel" in sel) {
+      css = '[aria-label="' + cssEscape(sel.accessibilityLabel) + '"]';
     }
-    function findByAttrSpecInRoot(root, attrName, spec, exact, ctx, push) {
-      if (!root || !root.querySelectorAll) return;
-      var compiledSpec = compileSpec(spec, exact);
-      var nodes = root.querySelectorAll("[" + attrName + "]");
-      for (var ni = 0; ni < nodes.length; ni++) {
-        var val = nodes[ni].getAttribute(attrName);
-        if (val !== null && matchCompiledSpec(val, compiledSpec)) {
-          push(nodes[ni], ctx);
-        }
-      }
-    }
-
-    var esc = function(v) {
-      return typeof CSS !== "undefined" && CSS.escape ? CSS.escape(v) : String(v).replace(/\\\\/g, "\\\\\\\\").replace(/"/g, '\\\\"');
-    };
-    var mainCtx = { root: scopeRoot, offsetX: baseOffsetX, offsetY: baseOffsetY, scaleX: baseScaleX, scaleY: baseScaleY, inShadow: baseInShadow, inIframe: baseInIframe };
-    var hasModifiers = typeof sel === "object" && sel !== null && (sel.hasText !== undefined || sel.hasNotText !== undefined || sel.has !== undefined || sel.hasNot !== undefined || sel.first || sel.last || typeof sel.nth === "number");
-
+    else if ("label" in sel) findByLabelInRoot(root, sel.label, exact, ctx, push);
+    else if ("placeholder" in sel) findByAttrSpecInRoot(root, "placeholder", sel.placeholder, exact, ctx, push);
+    else if ("altText" in sel) findByAttrSpecInRoot(root, "alt", sel.altText, exact, ctx, push);
+    else if ("title" in sel) findByAttrSpecInRoot(root, "title", sel.title, exact, ctx, push);
+    else if ("role" in sel) findRoleInRoot(root, String(sel.role).toLowerCase(), sel.name, sel.exact, ctx, push, sel.includeHidden, sel.level, sel.pressed, sel);
+    else if ("text" in sel) findTextInRoot(root, sel.text, exact, ctx, push);
+    if (css === null) return;
+    var found = queryCssSafe(root, css);
+    for (var i = 0; i < found.length; i++) push(found[i], ctx);
+  }
+  function hasSelectorModifiers(sel) {
+    return typeof sel === "object" && sel !== null && (sel.hasText !== undefined || sel.hasNotText !== undefined || sel.has !== undefined || sel.hasNot !== undefined || sel.first || sel.last || typeof sel.nth === "number");
+  }
+  function findInScope(sel, scopeRoot, baseOffsetX, baseOffsetY, baseScaleX, baseScaleY, baseInShadow, baseInIframe, preferVisible) {
+    if (isComposedSelector(sel)) return findComposed(sel, scopeRoot, baseOffsetX, baseOffsetY, baseScaleX, baseScaleY, baseInShadow, baseInIframe, preferVisible);
+    var hits = [];
+    var push = hitCollector(hits);
     // O(1)-ish Light-DOM fast path: avoids scanning thousands of nodes with querySelectorAll("*")
     // unless Shadow DOM / iframe piercing is needed or no Light-DOM match exists.
     var searchedMain = false;
-    if (scopeRoot && scopeRoot.querySelectorAll && !hasModifiers) {
+    if (scopeRoot && scopeRoot.querySelectorAll && !hasSelectorModifiers(sel)) {
       searchedMain = true;
-      if (typeof sel === "object" && sel !== null && "testID" in sel) {
-        var fastTid = esc(sel.testID);
-        var fastFound = scopeRoot.querySelectorAll('[data-testid="' + fastTid + '"], [testID="' + fastTid + '"]');
-        if (fastFound.length > 0) {
-          for (var fi2 = 0; fi2 < fastFound.length; fi2++) pushHit(fastFound[fi2], mainCtx);
-          return hits;
-        }
-      } else if (typeof sel === "object" && sel !== null && "css" in sel) {
-        var fastCss = queryCssSafe(scopeRoot, sel.css);
-        if (fastCss.length > 0) {
-          for (var fc = 0; fc < fastCss.length; fc++) pushHit(fastCss[fc], mainCtx);
-          return hits;
-        }
-      } else if (typeof sel === "object" && sel !== null && "accessibilityLabel" in sel) {
-        var fastLbl = esc(sel.accessibilityLabel);
-        var fastFoundLbl = scopeRoot.querySelectorAll('[aria-label="' + fastLbl + '"]');
-        if (fastFoundLbl.length > 0) {
-          for (var fj = 0; fj < fastFoundLbl.length; fj++) pushHit(fastFoundLbl[fj], mainCtx);
-          return hits;
-        }
-      } else if (typeof sel === "object" && sel !== null && "label" in sel) {
-        findByLabelInRoot(scopeRoot, sel.label, Boolean(sel.exact), mainCtx, pushHit);
-        if (hits.length > 0) return hits;
-      } else if (typeof sel === "object" && sel !== null && "placeholder" in sel) {
-        findByAttrSpecInRoot(scopeRoot, "placeholder", sel.placeholder, Boolean(sel.exact), mainCtx, pushHit);
-        if (hits.length > 0) return hits;
-      } else if (typeof sel === "object" && sel !== null && "altText" in sel) {
-        findByAttrSpecInRoot(scopeRoot, "alt", sel.altText, Boolean(sel.exact), mainCtx, pushHit);
-        if (hits.length > 0) return hits;
-      } else if (typeof sel === "object" && sel !== null && "title" in sel) {
-        findByAttrSpecInRoot(scopeRoot, "title", sel.title, Boolean(sel.exact), mainCtx, pushHit);
-        if (hits.length > 0) return hits;
-      } else if (typeof sel === "object" && sel !== null && "role" in sel) {
-        findRoleInRoot(scopeRoot, String(sel.role).toLowerCase(), sel.name, sel.exact, mainCtx, pushHit, sel.includeHidden, sel.level, sel.pressed, sel);
-        if (hits.length > 0) return hits;
-      } else if (typeof sel === "string" || (typeof sel === "object" && sel !== null && "text" in sel)) {
-        var fastNeedle = typeof sel === "string" ? sel : sel.text;
-        var fastExact = typeof sel === "object" && sel !== null && Boolean(sel.exact);
-        findTextInRoot(scopeRoot, fastNeedle, fastExact, mainCtx, pushHit);
-        if (hits.length > 0) return hits;
-      }
+      searchRoot(sel, scopeRoot, { offsetX: baseOffsetX, offsetY: baseOffsetY, scaleX: baseScaleX, scaleY: baseScaleY, inShadow: baseInShadow, inIframe: baseInIframe }, push);
+      if (hits.length > 0) return hits;
     }
-
     var roots = [];
     collectRoots(scopeRoot, baseOffsetX, baseOffsetY, baseScaleX, baseScaleY, baseInShadow, baseInIframe, roots);
     for (var r = searchedMain ? 1 : 0; r < roots.length; r++) {
-      var ctx = roots[r];
-      var root = ctx.root;
-      if (!root || !root.querySelectorAll) continue;
-      if (typeof sel === "object" && sel !== null && "testID" in sel) {
-        var tid = esc(sel.testID);
-        var found = root.querySelectorAll('[data-testid="' + tid + '"], [testID="' + tid + '"]');
-        for (var i = 0; i < found.length; i++) pushHit(found[i], ctx);
-      } else if (typeof sel === "object" && sel !== null && "css" in sel) {
-        var foundCss = queryCssSafe(root, sel.css);
-        for (var ci2 = 0; ci2 < foundCss.length; ci2++) pushHit(foundCss[ci2], ctx);
-      } else if (typeof sel === "object" && sel !== null && "accessibilityLabel" in sel) {
-        var lbl = esc(sel.accessibilityLabel);
-        var foundLbl = root.querySelectorAll('[aria-label="' + lbl + '"]');
-        for (var j = 0; j < foundLbl.length; j++) pushHit(foundLbl[j], ctx);
-      } else if (typeof sel === "object" && sel !== null && "label" in sel) {
-        findByLabelInRoot(root, sel.label, Boolean(sel.exact), ctx, pushHit);
-      } else if (typeof sel === "object" && sel !== null && "placeholder" in sel) {
-        findByAttrSpecInRoot(root, "placeholder", sel.placeholder, Boolean(sel.exact), ctx, pushHit);
-      } else if (typeof sel === "object" && sel !== null && "altText" in sel) {
-        findByAttrSpecInRoot(root, "alt", sel.altText, Boolean(sel.exact), ctx, pushHit);
-      } else if (typeof sel === "object" && sel !== null && "title" in sel) {
-        findByAttrSpecInRoot(root, "title", sel.title, Boolean(sel.exact), ctx, pushHit);
-      } else if (typeof sel === "object" && sel !== null && "role" in sel) {
-        findRoleInRoot(root, String(sel.role).toLowerCase(), sel.name, sel.exact, ctx, pushHit, sel.includeHidden, sel.level, sel.pressed, sel);
-      } else if (typeof sel === "string" || (typeof sel === "object" && sel !== null && "text" in sel)) {
-        var needle = typeof sel === "string" ? sel : sel.text;
-        var isExact = typeof sel === "object" && sel !== null && Boolean(sel.exact);
-        findTextInRoot(root, needle, isExact, ctx, pushHit);
-      }
+      if (roots[r].root && roots[r].root.querySelectorAll) searchRoot(sel, roots[r].root, roots[r], push);
     }
     return applyModifiersAndSlice(hits, sel, preferVisible);
   }
@@ -1985,6 +1963,7 @@ const SHARED_DOM_TRAVERSAL_HELPERS = `
   function findAcrossRoots(sel, preferVisible) {
     var pv = preferVisible === undefined ? "prefer" : preferVisible;
     var domHits = findInScope(sel, document, 0, 0, 1, 1, false, false, pv);
+    if (typeof window === "undefined" || !window.__SPANA_WASM_TREE__) return domHits;
     var wasmHits = findWasmSemanticHits(sel);
     if (wasmHits.length === 0) return domHits;
     return domHits.length === 0 ? wasmHits : domHits.concat(wasmHits);
@@ -2636,39 +2615,7 @@ const SHARED_DOM_TRAVERSAL_HELPERS = `
     if (!rect || rect.width <= 0 || rect.height <= 0) return "bounding box has zero size (" + (rect ? Math.round(rect.width) + "x" + Math.round(rect.height) : "none") + ")";
     return null;
   }
-  function toMatch(hit) {
-    if (hit.wasmNode) {
-      var wn = hit.wasmNode;
-      var wr = hit.wasmRect;
-      var wtext = (wn.text != null ? String(wn.text) : (wn.label != null ? String(wn.label) : "")).trim() || undefined;
-      return {
-        id: wn.testID || wn.id || undefined,
-        tag: "wasm-node",
-        role: wn.role || undefined,
-        text: wtext,
-        textContent: wtext,
-        value: wn.value != null ? String(wn.value) : undefined,
-        accessibilityLabel: wn.label || undefined,
-        accessibleName: wn.label || wtext,
-        rect: { x: wr.left, y: wr.top, width: wr.width, height: wr.height },
-        scrollX: window.scrollX || 0,
-        scrollY: window.scrollY || 0,
-        devicePixelRatio: window.devicePixelRatio || 1,
-        viewportWidth: window.innerWidth || 0,
-        viewportHeight: window.innerHeight || 0,
-        visible: wn.visible !== false && wr.width > 0 && wr.height > 0,
-        enabled: wn.enabled !== false,
-        clickable: wn.clickable !== undefined ? Boolean(wn.clickable) : (wn.role === "button" || wn.role === "link"),
-        focused: wn.focused,
-        checked: wn.checked,
-        editable: wn.editable,
-        empty: wn.value !== undefined ? String(wn.value).length === 0 : !wtext,
-        attributes: wn.attributes || {},
-        inShadowDom: false,
-        inIframe: false
-      };
-    }
-    var el = hit.el;
+  function hitRect(el) {
     var rect = el.getBoundingClientRect();
     if (rect.width === 0 && rect.height === 0) {
       var winForRect = (el.ownerDocument && el.ownerDocument.defaultView) || window;
@@ -2678,6 +2625,61 @@ const SHARED_DOM_TRAVERSAL_HELPERS = `
         if (contentsRect) rect = contentsRect;
       }
     }
+    return rect;
+  }
+  // The visible and enabled fields of toMatch(hit), without reading text, names and styles.
+  function isHitVisible(hit) {
+    if (hit.wasmNode) return hit.wasmNode.visible !== false && hit.wasmRect.width > 0 && hit.wasmRect.height > 0;
+    return isVisible(hit.el, hitRect(hit.el));
+  }
+  function isHitEnabled(hit) {
+    return hit.wasmNode ? hit.wasmNode.enabled !== false : isElementEnabled(hit.el);
+  }
+  // toMatch(hit), limited to what a waitForMatch check of this kind reads.
+  function toMatchFor(hit, kind) {
+    if (!hit.wasmNode) {
+      if (kind === "enabled") return { visible: isHitVisible(hit), enabled: isHitEnabled(hit) };
+      if (kind === "text" || kind === "containsText" || kind === "matchesText") {
+        return { visible: isHitVisible(hit), textContent: normWs(hit.el.textContent || "") };
+      }
+    }
+    return toMatch(hit);
+  }
+  function wasmMatch(hit) {
+    var wn = hit.wasmNode;
+    var wr = hit.wasmRect;
+    var wtext = (wn.text != null ? String(wn.text) : (wn.label != null ? String(wn.label) : "")).trim() || undefined;
+    return {
+      id: wn.testID || wn.id || undefined,
+      tag: "wasm-node",
+      role: wn.role || undefined,
+      text: wtext,
+      textContent: wtext,
+      value: wn.value != null ? String(wn.value) : undefined,
+      accessibilityLabel: wn.label || undefined,
+      accessibleName: wn.label || wtext,
+      rect: { x: wr.left, y: wr.top, width: wr.width, height: wr.height },
+      scrollX: window.scrollX || 0,
+      scrollY: window.scrollY || 0,
+      devicePixelRatio: window.devicePixelRatio || 1,
+      viewportWidth: window.innerWidth || 0,
+      viewportHeight: window.innerHeight || 0,
+      visible: isHitVisible(hit),
+      enabled: isHitEnabled(hit),
+      clickable: wn.clickable !== undefined ? Boolean(wn.clickable) : (wn.role === "button" || wn.role === "link"),
+      focused: wn.focused,
+      checked: wn.checked,
+      editable: wn.editable,
+      empty: wn.value !== undefined ? String(wn.value).length === 0 : !wtext,
+      attributes: wn.attributes || {},
+      inShadowDom: false,
+      inIframe: false
+    };
+  }
+  function toMatch(hit) {
+    if (hit.wasmNode) return wasmMatch(hit);
+    var el = hit.el;
+    var rect = hitRect(el);
     var attrs = {};
     if (el.attributes) {
       for (var i = 0; i < el.attributes.length; i++) {
@@ -2829,8 +2831,7 @@ export function buildDomTapScript(selector: Selector): string {
     var hits = findAcrossRoots(sel, "strict");
     var usable = [];
     for (var i = 0; i < hits.length; i++) {
-      var m = toMatch(hits[i]);
-      if (m.visible && m.enabled) usable.push(hits[i]);
+      if (isHitVisible(hits[i]) && isHitEnabled(hits[i])) usable.push(hits[i]);
     }
     if (usable.length === 0) return false;
     var hit = usable[pickActionIndex(usable, function(h) { return h.el; })];
@@ -3036,7 +3037,8 @@ const DOM_WAIT_FOR_SELECTOR_SCRIPT_FN = `(function(sel, timeoutMs, forAction, fo
       var lastFail = null;
       for (var i = 0; i < rawHits.length; i++) {
         var h = rawHits[i];
-        var m = toMatch(h);
+        // An action builds the full match once, for the element it picks.
+        var m = forAction ? { visible: isHitVisible(h), enabled: isHitEnabled(h) } : toMatch(h);
         if (!allowHidden && !m.visible) { lastFail = getVisibilityFailureReason(h.el, h.el && h.el.getBoundingClientRect ? h.el.getBoundingClientRect() : null) || "not visible"; continue; }
         if (forAction && !force && !m.enabled) { lastFail = "element is disabled"; continue; }
         ready.push({ hit: h, match: m });
@@ -3309,7 +3311,7 @@ export function buildDomWaitForHiddenScript(
     function isHiddenNow() {
       var hits = findAcrossRoots(sel, false);
       for (var i = 0; i < hits.length; i++) {
-        if (toMatch(hits[i]).visible) return false;
+        if (isHitVisible(hits[i])) return false;
       }
       return true;
     }
@@ -3390,7 +3392,7 @@ const DOM_WAIT_FOR_MATCH_SCRIPT_FN = `(function(sel, timeoutMs, kind, expected, 
         var matchedCount = 0;
         if (visibleOnly) {
           for (var ci = 0; ci < hits.length; ci++) {
-            if (toMatch(hits[ci]).visible) matchedCount += 1;
+            if (isHitVisible(hits[ci])) matchedCount += 1;
           }
         } else {
           matchedCount = hits.length;
@@ -3510,7 +3512,7 @@ const DOM_WAIT_FOR_MATCH_SCRIPT_FN = `(function(sel, timeoutMs, kind, expected, 
         return null;
       };
       for (var i = hits.length - 1; i >= 0; i--) {
-        var m = toMatch(hits[i]);
+        var m = toMatchFor(hits[i], kind);
         if (!allowHidden && !m.visible) {
           if (kind === "enabled" || kind === "checked") hiddenFallbackMatches.push({ h: hits[i], m: m });
           continue;
@@ -3715,8 +3717,7 @@ export function buildDomFillScript(
       var hits = findAcrossRoots(sel, "strict");
       for (var i = hits.length - 1; i >= 0; i--) {
         var h = hits[i];
-        var m = toMatch(h);
-        if (!m.visible || !m.enabled) continue;
+        if (!isHitVisible(h) || !isHitEnabled(h)) continue;
         var alreadyInVp = isFullyInViewport(h);
         if (!alreadyInVp) ensureInViewport(h);
         if (checkHitTest && !isHitTestClear(h)) {
@@ -3728,8 +3729,8 @@ export function buildDomFillScript(
       return null;
     }
 
-    function verifyAndRetryFill(attemptsLeft) {
-      var el = findEditableNow();
+    function verifyAndRetryFill(attemptsLeft, found) {
+      var el = found || findEditableNow();
       if (!el) return Promise.resolve(false);
       if (el.isContentEditable) return Promise.resolve(false);
       var writeInfo = writeValue(el);
@@ -3787,7 +3788,7 @@ export function buildDomFillScript(
     var immEl = findEditableNow();
     if (immEl) {
       if (immEl.isContentEditable) return false;
-      return verifyAndRetryFill(3);
+      return verifyAndRetryFill(3, immEl);
     }
 
     return new Promise(function(resolve) {
@@ -3817,7 +3818,7 @@ export function buildDomFillScript(
           if (!target) return;
           if (target.isContentEditable) { finish(false); return; }
           filling = true;
-          verifyAndRetryFill(3).then(function(ok) { finish(ok); });
+          verifyAndRetryFill(3, target).then(function(ok) { finish(ok); });
         });
       }
 
@@ -3826,7 +3827,7 @@ export function buildDomFillScript(
         var target = findEditableNow();
         if (!target || target.isContentEditable) { finish(false); return; }
         filling = true;
-        verifyAndRetryFill(2).then(function(ok) { finish(ok); });
+        verifyAndRetryFill(2, target).then(function(ok) { finish(ok); });
       }, timeoutMs);
 
       fallbackInterval = setInterval(onChange, 40);
@@ -3883,7 +3884,13 @@ function compactInjectedScript(source: string): string {
   return source;
 }
 
-export const SPANA_INJECTED_RUNTIME_SCRIPT = compactInjectedScript(`(function() {
+declare const __SPANA_RUNTIME_MIN__: string | undefined;
+
+/** The build puts in a minified copy, because the browser parses this script on every page load. */
+export const SPANA_INJECTED_RUNTIME_SCRIPT =
+  typeof __SPANA_RUNTIME_MIN__ === "string"
+    ? __SPANA_RUNTIME_MIN__
+    : compactInjectedScript(`(function() {
   if (typeof window === "undefined") return true;
   if (typeof location === "undefined" || location.href !== "about:blank") {
     ${SPANA_WASM_HOOK_SCRIPT}
@@ -3960,8 +3967,7 @@ export const SPANA_INJECTED_RUNTIME_SCRIPT = compactInjectedScript(`(function() 
     var hits = findAcrossRoots(sel, "strict");
     var usable = [];
     for (var i = 0; i < hits.length; i++) {
-      var m = toMatch(hits[i]);
-      if (m.visible && m.enabled) usable.push(hits[i]);
+      if (isHitVisible(hits[i]) && isHitEnabled(hits[i])) usable.push(hits[i]);
     }
     if (usable.length === 0) return false;
     var hit = usable[pickActionIndex(usable, function(h) { return h.el; })];
@@ -4140,7 +4146,8 @@ export const SPANA_INJECTED_RUNTIME_SCRIPT = compactInjectedScript(`(function() 
       var lastFail = null;
       for (var i = 0; i < rawHits.length; i++) {
         var h = rawHits[i];
-        var m = toMatch(h);
+        // An action builds the full match once, for the element it picks.
+        var m = forAction ? { visible: isHitVisible(h), enabled: isHitEnabled(h) } : toMatch(h);
         if (!allowHidden && !m.visible) { lastFail = getVisibilityFailureReason(h.el, h.el && h.el.getBoundingClientRect ? h.el.getBoundingClientRect() : null) || "not visible"; continue; }
         if (forAction && !force && !m.enabled) { lastFail = "element is disabled"; continue; }
         ready.push({ hit: h, match: m });
@@ -4324,7 +4331,7 @@ export const SPANA_INJECTED_RUNTIME_SCRIPT = compactInjectedScript(`(function() 
     function isHiddenNow() {
       var hits = findAcrossRoots(sel, false);
       for (var i = 0; i < hits.length; i++) {
-        if (toMatch(hits[i]).visible) return false;
+        if (isHitVisible(hits[i])) return false;
       }
       return true;
     }
@@ -4375,6 +4382,87 @@ export const SPANA_INJECTED_RUNTIME_SCRIPT = compactInjectedScript(`(function() 
     var regex = patternSource !== null ? new RegExp(patternSource, patternFlags) : null;
     var allowHidden = kind === "text" || kind === "containsText" || kind === "matchesText" || kind === "value" || kind === "attribute" || kind === "attached" || kind === "jsProperty";
 
+    // Every kind but the exact and partial text checks and "enabled", the common ones.
+    function checkOtherKind(h, m) {
+      var matched = false;
+      var actualVal = undefined;
+      if (kind === "matchesText") {
+        var rawRe2 = m.textContent !== undefined ? m.textContent : (m.text || "");
+        var actualRe = normWs(rawRe2);
+        actualVal = actualRe;
+        matched = Boolean(regex && (regex.test(rawRe2) || regex.test(actualRe)));
+      } else if (kind === "value") {
+        var val = m.value !== undefined ? m.value : "";
+        actualVal = val;
+        matched = regex ? regex.test(val) : (val === expected);
+      } else if (kind === "attribute" && attributeName !== null) {
+        var attrVal = m.attributes ? m.attributes[attributeName] : undefined;
+        actualVal = attrVal;
+        matched = regex
+          ? (attrVal !== undefined && regex.test(attrVal))
+          : (expected === null ? attrVal !== undefined : attrVal === expected);
+      } else if (kind === "accessibilityLabel") {
+        var lbl = m.accessibilityLabel;
+        actualVal = lbl;
+        matched = expected === null ? (lbl !== undefined && lbl.length > 0) : lbl === expected;
+      } else if (kind === "accessibleName") {
+        var accName = normWs(m.accessibleName || m.accessibilityLabel || m.text || "");
+        actualVal = accName;
+        matched = regex ? (regex.test(m.accessibleName || m.accessibilityLabel || m.text || "") || regex.test(accName)) : (expected === null ? accName.length > 0 : accName === normWs(expected));
+      } else if (kind === "accessibleDescription") {
+        var accDesc = normWs(m.accessibleDescription || "");
+        actualVal = accDesc;
+        matched = regex ? (regex.test(m.accessibleDescription || "") || regex.test(accDesc)) : (expected === null ? accDesc.length > 0 : accDesc === normWs(expected));
+      } else if (kind === "focused") {
+        actualVal = m.focused ? "focused" : "not focused";
+        matched = Boolean(m.focused);
+      } else if (kind === "checked") {
+        actualVal = m.checked ? "checked" : "unchecked";
+        matched = Boolean(m.checked);
+      } else if (kind === "role") {
+        var elRole2 = m.role || getImplicitRole(h.el) || "generic";
+        actualVal = elRole2;
+        matched = expected !== null && elRole2.toLowerCase() === String(expected).toLowerCase();
+      } else if (kind === "editable") {
+        actualVal = m.editable ? "editable" : "not editable";
+        matched = Boolean(m.editable);
+      } else if (kind === "empty") {
+        actualVal = m.empty ? "empty" : (m.value || m.textContent || "non-empty");
+        matched = Boolean(m.empty);
+      } else if (kind === "inViewport") {
+        var vpW = window.innerWidth || document.documentElement.clientWidth || 0;
+        var vpH = window.innerHeight || document.documentElement.clientHeight || 0;
+        var r = m.rect;
+        var visW = Math.min(r.x + r.width, vpW) - Math.max(r.x, 0);
+        var visH = Math.min(r.y + r.height, vpH) - Math.max(r.y, 0);
+        var vpShare = r.width > 0 && r.height > 0 && visW > 0 && visH > 0 ? (visW * visH) / (r.width * r.height) : 0;
+        var inVp = viewportRatio > 0 ? vpShare > viewportRatio - 1e-9 : vpShare > 0;
+        actualVal = vpShare > 0 ? (Math.round(vpShare * 100) + "% in viewport") : "outside viewport";
+        matched = inVp;
+      } else if (kind === "jsProperty" && propertyName !== null) {
+        var propNode = h.el;
+        var rawProp = propNode ? propNode[propertyName] : undefined;
+        actualVal = typeof rawProp === "string" ? rawProp : JSON.stringify(rawProp);
+        matched = JSON.stringify(rawProp) === JSON.stringify(expectedValue);
+      } else if (kind === "class") {
+        var cls = m.className || "";
+        actualVal = cls;
+        if (regex) {
+          matched = regex.test(cls);
+        } else if (expected !== null) {
+          var tokens = cls.trim().split(/\\s+/).filter(Boolean);
+          var expectedTokens = String(expected).trim().split(/\\s+/).filter(Boolean);
+          matched = expectedTokens.length > 0 && expectedTokens.every(function(tok) { return tokens.indexOf(tok) !== -1; });
+        }
+      } else if (kind === "css" && cssProperty !== null) {
+        var elNode = h.el;
+        var winObj = (elNode.ownerDocument && elNode.ownerDocument.defaultView) || window;
+        var cssVal = winObj && winObj.getComputedStyle ? winObj.getComputedStyle(elNode).getPropertyValue(cssProperty).trim() : "";
+        actualVal = cssVal;
+        matched = regex ? regex.test(cssVal) : (expected !== null && cssVal === String(expected).trim());
+      }
+      return { matched: matched, actual: actualVal };
+    }
     function evaluateMatch() {
       if (kind === "url") {
         var href = typeof window !== "undefined" && window.location ? String(window.location.href || "") : "";
@@ -4400,7 +4488,7 @@ export const SPANA_INJECTED_RUNTIME_SCRIPT = compactInjectedScript(`(function() 
         var matchedCount = 0;
         if (visibleOnly) {
           for (var ci = 0; ci < hits.length; ci++) {
-            if (toMatch(hits[ci]).visible) matchedCount++;
+            if (isHitVisible(hits[ci])) matchedCount++;
           }
         } else {
           matchedCount = hits.length;
@@ -4435,91 +4523,20 @@ export const SPANA_INJECTED_RUNTIME_SCRIPT = compactInjectedScript(`(function() 
           matched = expected !== null && (ignoreCase
             ? actual.toLowerCase().indexOf(needle.toLowerCase()) !== -1
             : actual.indexOf(needle) !== -1);
-        } else if (kind === "matchesText") {
-          var rawRe2 = m.textContent !== undefined ? m.textContent : (m.text || "");
-          var actualRe = normWs(rawRe2);
-          actualVal = actualRe;
-          matched = Boolean(regex && (regex.test(rawRe2) || regex.test(actualRe)));
-        } else if (kind === "value") {
-          var val = m.value !== undefined ? m.value : "";
-          actualVal = val;
-          matched = regex ? regex.test(val) : (val === expected);
-        } else if (kind === "attribute" && attributeName !== null) {
-          var attrVal = m.attributes ? m.attributes[attributeName] : undefined;
-          actualVal = attrVal;
-          matched = regex
-            ? (attrVal !== undefined && regex.test(attrVal))
-            : (expected === null ? attrVal !== undefined : attrVal === expected);
-        } else if (kind === "accessibilityLabel") {
-          var lbl = m.accessibilityLabel;
-          actualVal = lbl;
-          matched = expected === null ? (lbl !== undefined && lbl.length > 0) : lbl === expected;
-        } else if (kind === "accessibleName") {
-          var accName = normWs(m.accessibleName || m.accessibilityLabel || m.text || "");
-          actualVal = accName;
-          matched = regex ? (regex.test(m.accessibleName || m.accessibilityLabel || m.text || "") || regex.test(accName)) : (expected === null ? accName.length > 0 : accName === normWs(expected));
-        } else if (kind === "accessibleDescription") {
-          var accDesc = normWs(m.accessibleDescription || "");
-          actualVal = accDesc;
-          matched = regex ? (regex.test(m.accessibleDescription || "") || regex.test(accDesc)) : (expected === null ? accDesc.length > 0 : accDesc === normWs(expected));
-        } else if (kind === "focused") {
-          actualVal = m.focused ? "focused" : "not focused";
-          matched = Boolean(m.focused);
-        } else if (kind === "checked") {
-          actualVal = m.checked ? "checked" : "unchecked";
-          matched = Boolean(m.checked);
         } else if (kind === "enabled") {
-          var isEn2 = m.enabled !== false;
-          actualVal = isEn2 ? "enabled" : "disabled";
-          matched = isEn2;
-        } else if (kind === "role") {
-          var elRole2 = m.role || getImplicitRole(h.el) || "generic";
-          actualVal = elRole2;
-          matched = expected !== null && elRole2.toLowerCase() === String(expected).toLowerCase();
-        } else if (kind === "editable") {
-          actualVal = m.editable ? "editable" : "not editable";
-          matched = Boolean(m.editable);
-        } else if (kind === "empty") {
-          actualVal = m.empty ? "empty" : (m.value || m.textContent || "non-empty");
-          matched = Boolean(m.empty);
-        } else if (kind === "inViewport") {
-          var vpW = window.innerWidth || document.documentElement.clientWidth || 0;
-          var vpH = window.innerHeight || document.documentElement.clientHeight || 0;
-          var r = m.rect;
-          var visW = Math.min(r.x + r.width, vpW) - Math.max(r.x, 0);
-          var visH = Math.min(r.y + r.height, vpH) - Math.max(r.y, 0);
-          var vpShare = r.width > 0 && r.height > 0 && visW > 0 && visH > 0 ? (visW * visH) / (r.width * r.height) : 0;
-          var inVp = viewportRatio > 0 ? vpShare > viewportRatio - 1e-9 : vpShare > 0;
-          actualVal = vpShare > 0 ? (Math.round(vpShare * 100) + "% in viewport") : "outside viewport";
-          matched = inVp;
-        } else if (kind === "jsProperty" && propertyName !== null) {
-          var propNode = h.el;
-          var rawProp = propNode ? propNode[propertyName] : undefined;
-          actualVal = typeof rawProp === "string" ? rawProp : JSON.stringify(rawProp);
-          matched = JSON.stringify(rawProp) === JSON.stringify(expectedValue);
-        } else if (kind === "class") {
-          var cls = m.className || "";
-          actualVal = cls;
-          if (regex) {
-            matched = regex.test(cls);
-          } else if (expected !== null) {
-            var tokens = cls.trim().split(/\\s+/).filter(Boolean);
-            var expectedTokens = String(expected).trim().split(/\\s+/).filter(Boolean);
-            matched = expectedTokens.length > 0 && expectedTokens.every(function(tok) { return tokens.indexOf(tok) !== -1; });
-          }
-        } else if (kind === "css" && cssProperty !== null) {
-          var elNode = h.el;
-          var winObj = (elNode.ownerDocument && elNode.ownerDocument.defaultView) || window;
-          var cssVal = winObj && winObj.getComputedStyle ? winObj.getComputedStyle(elNode).getPropertyValue(cssProperty).trim() : "";
-          actualVal = cssVal;
-          matched = regex ? regex.test(cssVal) : (expected !== null && cssVal === String(expected).trim());
+          matched = m.enabled !== false;
+          actualVal = matched ? "enabled" : "disabled";
+        } else {
+          var other = checkOtherKind(h, m);
+          matched = other.matched;
+          actualVal = other.actual;
         }
         lastActual = actualVal;
         if (negate ? !matched : matched) return { matched: true, actual: actualVal };
         return null;
       };
       for (var i = hits.length - 1; i >= 0; i--) {
-        var m = toMatch(hits[i]);
+        var m = toMatchFor(hits[i], kind);
         if (!allowHidden && !m.visible) {
           if (kind === "enabled" || kind === "checked") hiddenFallback2.push({ h: hits[i], m: m });
           continue;
@@ -4664,8 +4681,7 @@ export const SPANA_INJECTED_RUNTIME_SCRIPT = compactInjectedScript(`(function() 
       var hits = findAcrossRoots(sel, "strict");
       for (var i = hits.length - 1; i >= 0; i--) {
         var h = hits[i];
-        var m = toMatch(h);
-        if (!m.visible || !m.enabled) continue;
+        if (!isHitVisible(h) || !isHitEnabled(h)) continue;
         var alreadyInVp = isFullyInViewport(h);
         if (!alreadyInVp) ensureInViewport(h);
         if (checkHitTest && !isHitTestClear(h)) {
@@ -4676,8 +4692,8 @@ export const SPANA_INJECTED_RUNTIME_SCRIPT = compactInjectedScript(`(function() 
       }
       return null;
     }
-    function verifyAndRetryFill(attemptsLeft) {
-      var el = findEditableNow();
+    function verifyAndRetryFill(attemptsLeft, found) {
+      var el = found || findEditableNow();
       if (!el || el.isContentEditable) return Promise.resolve(false);
       var writeInfo = writeValue(el);
       if (!writeInfo) return Promise.resolve(false);
@@ -4732,7 +4748,7 @@ export const SPANA_INJECTED_RUNTIME_SCRIPT = compactInjectedScript(`(function() 
     var immEl = findEditableNow();
     if (immEl) {
       if (immEl.isContentEditable) return false;
-      return verifyAndRetryFill(3);
+      return verifyAndRetryFill(3, immEl);
     }
     return new Promise(function(resolve) {
       var done = false;
@@ -4759,7 +4775,7 @@ export const SPANA_INJECTED_RUNTIME_SCRIPT = compactInjectedScript(`(function() 
           if (!target) return;
           if (target.isContentEditable) { finish(false); return; }
           filling = true;
-          verifyAndRetryFill(3).then(function(ok) { finish(ok); });
+          verifyAndRetryFill(3, target).then(function(ok) { finish(ok); });
         });
       }
       timeoutTimer = setTimeout(function() {
@@ -4767,7 +4783,7 @@ export const SPANA_INJECTED_RUNTIME_SCRIPT = compactInjectedScript(`(function() 
         var target = findEditableNow();
         if (!target || target.isContentEditable) { finish(false); return; }
         filling = true;
-        verifyAndRetryFill(2).then(function(ok) { finish(ok); });
+        verifyAndRetryFill(2, target).then(function(ok) { finish(ok); });
       }, timeoutMs);
       fallbackInterval = setInterval(onChange, 40);
       if (typeof MutationObserver !== "undefined") {
@@ -5024,8 +5040,7 @@ export function buildDomSelectEditableContentsScript(selector: Selector): string
     var hits = findAcrossRoots(sel, "strict");
     for (var i = hits.length - 1; i >= 0; i--) {
       var h = hits[i];
-      var m = toMatch(h);
-      if (!m.visible || !m.enabled) continue;
+      if (!isHitVisible(h) || !isHitEnabled(h)) continue;
       var el = h.el;
       if (!el.isContentEditable) return "not-editable";
       if (!isFullyInViewport(h)) ensureInViewport(h);
@@ -5084,7 +5099,7 @@ function buildDomArmTapGuardInDocumentScript(selector: Selector): string {
       var hits = findAcrossRoots(sel, "strict");
       var visible = [];
       for (var i = 0; i < hits.length; i++) {
-        if (toMatch(hits[i]).visible) visible.push(hits[i]);
+        if (isHitVisible(hits[i])) visible.push(hits[i]);
       }
       var target = visible.length > 0 ? visible[visible.length - 1] : hits[hits.length - 1];
       if (!target || !target.el || target.el.nodeType !== 1) return false;
@@ -5210,7 +5225,7 @@ export function buildDomActionabilityDiagScript(selector: Selector): string {
     if (hits.length === 0) return { found: false, matchCount: 0, visibleCount: 0, detachedAfterScroll: detachedAfterScroll || undefined, lastActionFailure: lastActionFailure };
     var visibleCount = 0;
     for (var i = 0; i < hits.length; i++) {
-      if (toMatch(hits[i]).visible) visibleCount += 1;
+      if (isHitVisible(hits[i])) visibleCount += 1;
     }
     var target = hits[hits.length - 1];
     var m = toMatch(target);

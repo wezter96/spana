@@ -1,4 +1,4 @@
-import { z } from "zod";
+import * as z from "zod";
 import { publicProcedure } from "../procedures.js";
 import { discoverDevices } from "../../device/discover.js";
 import type { Platform } from "../../schemas/selector.js";

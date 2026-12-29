@@ -37,7 +37,9 @@ export function rewriteEffectBarrelImports(
       if (subpathImports.length === 0) return full;
       const lines = [...subpathImports];
       if (remainingValueSpecs.length > 0) {
-        lines.push(`import { ${[...remainingValueSpecs, ...typeSpecs].join(", ")} } from "effect";`);
+        lines.push(
+          `import { ${[...remainingValueSpecs, ...typeSpecs].join(", ")} } from "effect";`,
+        );
       } else if (typeSpecs.length > 0) {
         const stripped = typeSpecs.map((s) => s.replace(/^type\s+/, ""));
         lines.push(`import type { ${stripped.join(", ")} } from "effect";`);

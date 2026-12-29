@@ -5,7 +5,7 @@ import { describe, expect, it } from "bun:test";
 import { CdpDomChannel, type MinimalWebSocket } from "../channels/cdp-client.js";
 import type { DomChannel } from "../channels/dom-channel.js";
 import { makeLightweightCdpDriver } from "./cdp-browser.js";
-import { resolveWebEngine } from "../runtime/local.js";
+import { resolveWebEngine } from "../runtime/web-prelaunch.js";
 import type { ProvConfig } from "../schemas/config.js";
 
 interface MockCdpParams {

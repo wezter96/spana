@@ -1,3 +1,4 @@
+import { DEFAULT_MAX_WORKERS_PER_PROCESS, planProcessPool } from "./process-plan.js";
 import { describe, expect, it } from "bun:test";
 import { ChildProcess, spawn, type SpawnOptions } from "node:child_process";
 import { isRecord } from "./type-guards.js";
@@ -20,12 +21,7 @@ function createFakeSpawn(
     },
   });
 }
-import {
-  DEFAULT_MAX_WORKERS_PER_PROCESS,
-  partitionFlowsAcrossProcesses,
-  planProcessPool,
-  runMultiProcessPool,
-} from "./worker-pool.js";
+import { partitionFlowsAcrossProcesses, runMultiProcessPool } from "./worker-pool.js";
 import type { TestResult } from "./engine.js";
 
 describe("worker-pool (hybrid multi-process × in-process)", () => {

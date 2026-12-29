@@ -13,7 +13,7 @@ import type { AgentProviderConfig } from "../api/agent-fixture.js";
 import type { ReplayCacheMode } from "../core/replay-cache.js";
 import type { PromiseApp } from "../api/app.js";
 import type { PromiseExpectFn } from "../api/expect.js";
-import { z } from "zod";
+import * as c from "./config-check.js";
 import { isRecord } from "../core/type-guards.js";
 
 export type { DeviceStateConfig, LaunchOptions };
@@ -967,7 +967,7 @@ export interface ProvConfig {
   };
 }
 
-const platformSchema = z.enum([
+const platformSchema = c.oneOf([
   "web",
   "android",
   "ios",
@@ -981,113 +981,92 @@ const platformSchema = z.enum([
   "tvos",
   "android-tv",
 ]);
-const reporterSchema = z.string().min(1);
-const hookSchema = z.custom<(...args: unknown[]) => Promise<void>>(
-  (value) => typeof value === "function",
-  { message: "Expected function" },
+const reporterSchema = c.string().min(1);
+const hookSchema = c.custom(
+  (value): value is (...args: unknown[]) => Promise<void> => typeof value === "function",
+  "Expected function",
 );
 
-// JS configs often derive optional settings from the environment. Drop unset keys
-// declared by this schema, keeping unknown keys for strict validation and leaving
-// opaque user data, callbacks and capability dictionaries alone.
-function optionalFields<T extends z.ZodObject>(schema: T) {
-  return z.preprocess((input) => {
-    if (!isRecord(input)) return input;
-    // Like Zod, read declared keys directly (including prototype getters) and
-    // check all enumerable keys for unknown options, even when unset.
-    const entries: [string, unknown][] = [];
-    for (const key of Object.keys(schema.shape)) {
-      const value = input[key];
-      if (value !== undefined) entries.push([key, value]);
-    }
-    for (const key in input) {
-      if (!Object.hasOwn(schema.shape, key)) entries.push([key, undefined]);
-    }
-    return Object.fromEntries(entries);
-  }, schema);
-}
+const iosSigningConfigSchema = c.object(() => ({
+  teamId: c.string().min(1, "teamId is required"),
+  signingIdentity: c.string().min(1).exactOptional(),
+}));
 
-function configObject<T extends z.ZodRawShape>(shape: T) {
-  return optionalFields(z.strictObject(shape));
-}
+const bridgeConfigSchema = c.object(() => ({
+  enabled: c.boolean().exactOptional(),
+  port: c.number().int().positive().exactOptional(),
+  host: c.oneOf(["localhost", "127.0.0.1", "::1"]).exactOptional(),
+  url: c.string().min(1).exactOptional(),
+  connectTimeout: c.number().positive().exactOptional(),
+}));
 
-const iosSigningConfigSchema = configObject({
-  teamId: z.string().min(1, "teamId is required"),
-  signingIdentity: z.string().min(1).exactOptional(),
-});
+const warmDaemonConfigSchema = c.object(() => ({
+  enabled: c.boolean().exactOptional(),
+  reuseBrowserProcess: c.boolean().exactOptional(),
+  reuseSession: c.boolean().exactOptional(),
+  stateFile: c.string().min(1).exactOptional(),
+}));
 
-const bridgeConfigSchema = configObject({
-  enabled: z.boolean().exactOptional(),
-  port: z.number().int().positive().exactOptional(),
-  host: z.enum(["localhost", "127.0.0.1", "::1"]).exactOptional(),
-  url: z.string().min(1).exactOptional(),
-  connectTimeout: z.number().positive().exactOptional(),
-});
-
-const warmDaemonConfigSchema = configObject({
-  enabled: z.boolean().exactOptional(),
-  reuseBrowserProcess: z.boolean().exactOptional(),
-  reuseSession: z.boolean().exactOptional(),
-  stateFile: z.string().min(1).exactOptional(),
-});
-
-const webUrlResolverSchema = z.union([
-  z.string().url(),
-  z.custom<(ctx: { workerIndex: number; parallelIndex: number }) => string>(
-    (value) => typeof value === "function",
-    { message: "Expected URL string or ({ workerIndex, parallelIndex }) => string function" },
+const webUrlResolverSchema = c.union([
+  c.string().url(),
+  c.custom(
+    (value): value is (ctx: { workerIndex: number; parallelIndex: number }) => string =>
+      typeof value === "function",
+    "Expected URL string or ({ workerIndex, parallelIndex }) => string function",
   ),
 ]);
 
-const oNegativeOptionsSchema = z.strictObject({
-  remoteHost: z.string().min(1).exactOptional(),
-  remotePort: z.number().int().positive().exactOptional(),
-  remoteToken: z.string().min(16).exactOptional(),
-  dataDir: z.string().min(1).exactOptional(),
-  idleTimeoutMs: z.number().positive().exactOptional(),
-  reuseRunningApp: z.boolean().exactOptional(),
-  viewport: configObject({
-    width: z.number().int().positive(),
-    height: z.number().int().positive(),
-  }).exactOptional(),
-  xvfb: z.union([z.boolean(), z.literal("auto")]).exactOptional(),
-  warmApp: z.boolean().exactOptional(),
-  warmAppScope: z.string().min(1).exactOptional(),
+const oNegativeOptionsShape = () => ({
+  remoteHost: c.string().min(1).exactOptional(),
+  remotePort: c.number().int().positive().exactOptional(),
+  remoteToken: c.string().min(16).exactOptional(),
+  dataDir: c.string().min(1).exactOptional(),
+  idleTimeoutMs: c.number().positive().exactOptional(),
+  reuseRunningApp: c.boolean().exactOptional(),
+  viewport: c
+    .object(() => ({
+      width: c.number().int().positive(),
+      height: c.number().int().positive(),
+    }))
+    .exactOptional(),
+  xvfb: c.union([c.boolean(), c.oneOf(["auto"])]).exactOptional(),
+  warmApp: c.boolean().exactOptional(),
+  warmAppScope: c.string().min(1).exactOptional(),
 });
 
-const linuxAppConfigSchema = configObject({
-  ...oNegativeOptionsSchema.shape,
-  appPath: z.string().min(1).exactOptional(),
-  args: z.array(z.string()).exactOptional(),
-  cwd: z.string().min(1).exactOptional(),
-  env: z.record(z.string(), z.string()).exactOptional(),
-  engine: z.literal("o-negative").exactOptional(),
-  headless: z.boolean().exactOptional(),
+const linuxAppConfigSchema = c.object(() => ({
+  ...oNegativeOptionsShape(),
+  appPath: c.string().min(1).exactOptional(),
+  args: c.array(c.string()).exactOptional(),
+  cwd: c.string().min(1).exactOptional(),
+  env: c.record(c.string(), c.string()).exactOptional(),
+  engine: c.oneOf(["o-negative"]).exactOptional(),
+  headless: c.boolean().exactOptional(),
   bridge: bridgeConfigSchema.exactOptional(),
-});
+}));
 
-const wasmAppConfigSchema = configObject({
-  modulePath: z.string().min(1).exactOptional(),
-  runtime: z.enum(["in-process", "wasi", "wasmtime"]).exactOptional(),
-  args: z.array(z.string()).exactOptional(),
-  env: z.record(z.string(), z.string()).exactOptional(),
-  preopens: z.record(z.string(), z.string()).exactOptional(),
-  entryExport: z.string().min(1).exactOptional(),
-  snapshotMemory: z.boolean().exactOptional(),
-});
+const wasmAppConfigSchema = c.object(() => ({
+  modulePath: c.string().min(1).exactOptional(),
+  runtime: c.oneOf(["in-process", "wasi", "wasmtime"]).exactOptional(),
+  args: c.array(c.string()).exactOptional(),
+  env: c.record(c.string(), c.string()).exactOptional(),
+  preopens: c.record(c.string(), c.string()).exactOptional(),
+  entryExport: c.string().min(1).exactOptional(),
+  snapshotMemory: c.boolean().exactOptional(),
+}));
 
-const appConfigSchema = configObject({
+const appConfigSchema = c.object(() => ({
   url: webUrlResolverSchema.exactOptional(),
-  packageName: z.string().min(1).exactOptional(),
-  bundleId: z.string().min(1).exactOptional(),
-  appPath: z.string().min(1).exactOptional(),
+  packageName: c.string().min(1).exactOptional(),
+  bundleId: c.string().min(1).exactOptional(),
+  appPath: c.string().min(1).exactOptional(),
   signing: iosSigningConfigSchema.exactOptional(),
-  webkitInspectorUrl: z.string().min(1).exactOptional(),
-  webkitInspectorPort: z.number().int().positive().exactOptional(),
-  cdpPort: z.number().int().positive().exactOptional(),
-  locale: z.string().min(1).exactOptional(),
-  engine: z
-    .enum([
+  webkitInspectorUrl: c.string().min(1).exactOptional(),
+  webkitInspectorPort: c.number().int().positive().exactOptional(),
+  cdpPort: c.number().int().positive().exactOptional(),
+  locale: c.string().min(1).exactOptional(),
+  engine: c
+    .oneOf([
       "auto",
       "agent",
       "uiautomator2",
@@ -1098,197 +1077,201 @@ const appConfigSchema = configObject({
       "native-bridge",
     ])
     .exactOptional(),
-  oNegative: optionalFields(oNegativeOptionsSchema).exactOptional(),
-  nativeBridge: configObject({
-    host: z.string().min(1).exactOptional(),
-    port: z.number().int().positive().exactOptional(),
-    token: z.string().min(16).exactOptional(),
-    reuseRunningApp: z.boolean().exactOptional(),
-    timeoutMs: z.number().positive().exactOptional(),
-  }).exactOptional(),
-  warmApksim: z.boolean().exactOptional(),
-  apksimBinaryPath: z.string().min(1).exactOptional(),
-  apksimControlPort: z.number().int().positive().exactOptional(),
-  apksimHeadless: z.boolean().exactOptional(),
-  slim: z.boolean().exactOptional(),
-  inputEngine: z.enum(["auto", "hid", "wda"]).exactOptional(),
-  tapStrategy: z.enum(["actions", "wda"]).exactOptional(),
-  agentSimDevice: z.string().min(1).exactOptional(),
-  reduceMotion: z.boolean().exactOptional(),
-  disableAnimations: z.boolean().exactOptional(),
-  agentJarPath: z.string().min(1).exactOptional(),
-  hidBinaryPath: z.string().min(1).exactOptional(),
-  hidSourcePath: z.string().min(1).exactOptional(),
-  abilityName: z.string().min(1).exactOptional(),
-  webDebuggingPort: z.number().int().positive().exactOptional(),
-  hdcTarget: z.string().min(1).exactOptional(),
-  syncInput: z.boolean().exactOptional(),
-  screenshotFormat: z.enum(["png", "jpeg"]).exactOptional(),
-  screenshotQuality: z.number().int().min(10).max(100).exactOptional(),
-  reuseRunningApp: z.boolean().exactOptional(),
-  warmAgent: z.boolean().exactOptional(),
-  bridge: bridgeConfigSchema.exactOptional(),
-});
-
-const electronAppConfigSchema = configObject({
-  engine: z.enum(["cdp", "playwright"]).exactOptional(),
-  entry: z.string().min(1).exactOptional(),
-  executablePath: z.string().min(1).exactOptional(),
-  args: z.array(z.string()).exactOptional(),
-  cwd: z.string().min(1).exactOptional(),
-  env: z.record(z.string(), z.string()).exactOptional(),
-  cdpUrl: z.string().url().exactOptional(),
-  cdpPort: z.number().int().positive().exactOptional(),
-  url: z.string().url().exactOptional(),
-  bridge: bridgeConfigSchema.exactOptional(),
-  warmApp: z.boolean().exactOptional(),
-  warmAppScope: z.string().min(1).exactOptional(),
-});
-
-const electrobunAppConfigSchema = configObject({
-  executablePath: z.string().min(1).exactOptional(),
-  appDir: z.string().min(1).exactOptional(),
-  args: z.array(z.string()).exactOptional(),
-  cwd: z.string().min(1).exactOptional(),
-  env: z.record(z.string(), z.string()).exactOptional(),
-  renderer: z.enum(["native", "cef"]).exactOptional(),
-  cdpUrl: z.string().url().exactOptional(),
-  cdpPort: z.number().int().positive().exactOptional(),
-  webkitInspectorPort: z.number().int().positive().exactOptional(),
-  url: z.string().url().exactOptional(),
-  bridge: bridgeConfigSchema.exactOptional(),
-  warmApp: z.boolean().exactOptional(),
-  warmAppScope: z.string().min(1).exactOptional(),
-});
-
-const macosAppConfigSchema = configObject({
-  bundleId: z.string().min(1).exactOptional(),
-  appName: z.string().min(1).exactOptional(),
-  appPath: z.string().min(1).exactOptional(),
-  engine: z
-    .enum(["auto", "native", "jxa", "background", "appium-mac2", "o-negative"])
+  oNegative: c.object(oNegativeOptionsShape).exactOptional(),
+  nativeBridge: c
+    .object(() => ({
+      host: c.string().min(1).exactOptional(),
+      port: c.number().int().positive().exactOptional(),
+      token: c.string().min(16).exactOptional(),
+      reuseRunningApp: c.boolean().exactOptional(),
+      timeoutMs: c.number().positive().exactOptional(),
+    }))
     .exactOptional(),
-  oNegative: optionalFields(oNegativeOptionsSchema).exactOptional(),
-  computerUsePath: z.string().min(1).exactOptional(),
-  appiumUrl: z.string().url().exactOptional(),
+  warmApksim: c.boolean().exactOptional(),
+  apksimBinaryPath: c.string().min(1).exactOptional(),
+  apksimControlPort: c.number().int().positive().exactOptional(),
+  apksimHeadless: c.boolean().exactOptional(),
+  slim: c.boolean().exactOptional(),
+  inputEngine: c.oneOf(["auto", "hid", "wda"]).exactOptional(),
+  tapStrategy: c.oneOf(["actions", "wda"]).exactOptional(),
+  agentSimDevice: c.string().min(1).exactOptional(),
+  reduceMotion: c.boolean().exactOptional(),
+  disableAnimations: c.boolean().exactOptional(),
+  agentJarPath: c.string().min(1).exactOptional(),
+  hidBinaryPath: c.string().min(1).exactOptional(),
+  hidSourcePath: c.string().min(1).exactOptional(),
+  abilityName: c.string().min(1).exactOptional(),
+  webDebuggingPort: c.number().int().positive().exactOptional(),
+  hdcTarget: c.string().min(1).exactOptional(),
+  syncInput: c.boolean().exactOptional(),
+  screenshotFormat: c.oneOf(["png", "jpeg"]).exactOptional(),
+  screenshotQuality: c.number().int().min(10).max(100).exactOptional(),
+  reuseRunningApp: c.boolean().exactOptional(),
+  warmAgent: c.boolean().exactOptional(),
   bridge: bridgeConfigSchema.exactOptional(),
-});
+}));
 
-const windowsAppConfigSchema = configObject({
-  appPath: z.string().min(1).exactOptional(),
-  appId: z.string().min(1).exactOptional(),
-  windowTitle: z.string().min(1).exactOptional(),
-  engine: z.enum(["auto", "daemon", "uia", "winappdriver"]).exactOptional(),
-  appiumUrl: z.string().url().exactOptional(),
+const electronAppConfigSchema = c.object(() => ({
+  engine: c.oneOf(["cdp", "playwright"]).exactOptional(),
+  entry: c.string().min(1).exactOptional(),
+  executablePath: c.string().min(1).exactOptional(),
+  args: c.array(c.string()).exactOptional(),
+  cwd: c.string().min(1).exactOptional(),
+  env: c.record(c.string(), c.string()).exactOptional(),
+  cdpUrl: c.string().url().exactOptional(),
+  cdpPort: c.number().int().positive().exactOptional(),
+  url: c.string().url().exactOptional(),
   bridge: bridgeConfigSchema.exactOptional(),
-});
+  warmApp: c.boolean().exactOptional(),
+  warmAppScope: c.string().min(1).exactOptional(),
+}));
 
-const androidTvAppConfigSchema = configObject({
-  packageName: z.string().min(1),
-  activity: z.string().min(1).exactOptional(),
-  appPath: z.string().min(1).exactOptional(),
-  deviceId: z.string().min(1).exactOptional(),
-  engine: z.enum(["agent", "uiautomator2"]).exactOptional(),
-  agentJarPath: z.string().min(1).exactOptional(),
-  disableAnimations: z.boolean().exactOptional(),
+const electrobunAppConfigSchema = c.object(() => ({
+  executablePath: c.string().min(1).exactOptional(),
+  appDir: c.string().min(1).exactOptional(),
+  args: c.array(c.string()).exactOptional(),
+  cwd: c.string().min(1).exactOptional(),
+  env: c.record(c.string(), c.string()).exactOptional(),
+  renderer: c.oneOf(["native", "cef"]).exactOptional(),
+  cdpUrl: c.string().url().exactOptional(),
+  cdpPort: c.number().int().positive().exactOptional(),
+  webkitInspectorPort: c.number().int().positive().exactOptional(),
+  url: c.string().url().exactOptional(),
   bridge: bridgeConfigSchema.exactOptional(),
-});
+  warmApp: c.boolean().exactOptional(),
+  warmAppScope: c.string().min(1).exactOptional(),
+}));
 
-const tvosAppConfigSchema = configObject({
-  bundleId: z.string().min(1),
-  appPath: z.string().min(1).exactOptional(),
-  udid: z.string().min(1).exactOptional(),
-  wdaUrl: z.string().url().exactOptional(),
-  engine: z.enum(["wda", "simctl"]).exactOptional(),
+const macosAppConfigSchema = c.object(() => ({
+  bundleId: c.string().min(1).exactOptional(),
+  appName: c.string().min(1).exactOptional(),
+  appPath: c.string().min(1).exactOptional(),
+  engine: c
+    .oneOf(["auto", "native", "jxa", "background", "appium-mac2", "o-negative"])
+    .exactOptional(),
+  oNegative: c.object(oNegativeOptionsShape).exactOptional(),
+  computerUsePath: c.string().min(1).exactOptional(),
+  appiumUrl: c.string().url().exactOptional(),
   bridge: bridgeConfigSchema.exactOptional(),
+}));
+
+const windowsAppConfigSchema = c.object(() => ({
+  appPath: c.string().min(1).exactOptional(),
+  appId: c.string().min(1).exactOptional(),
+  windowTitle: c.string().min(1).exactOptional(),
+  engine: c.oneOf(["auto", "daemon", "uia", "winappdriver"]).exactOptional(),
+  appiumUrl: c.string().url().exactOptional(),
+  bridge: bridgeConfigSchema.exactOptional(),
+}));
+
+const androidTvAppConfigSchema = c.object(() => ({
+  packageName: c.string().min(1),
+  activity: c.string().min(1).exactOptional(),
+  appPath: c.string().min(1).exactOptional(),
+  deviceId: c.string().min(1).exactOptional(),
+  engine: c.oneOf(["agent", "uiautomator2"]).exactOptional(),
+  agentJarPath: c.string().min(1).exactOptional(),
+  disableAnimations: c.boolean().exactOptional(),
+  bridge: bridgeConfigSchema.exactOptional(),
+}));
+
+const tvosAppConfigSchema = c.object(() => ({
+  bundleId: c.string().min(1),
+  appPath: c.string().min(1).exactOptional(),
+  udid: c.string().min(1).exactOptional(),
+  wdaUrl: c.string().url().exactOptional(),
+  engine: c.oneOf(["wda", "simctl"]).exactOptional(),
+  bridge: bridgeConfigSchema.exactOptional(),
+}));
+
+const cloudAppReferenceShape = () => ({
+  id: c.string().min(1).exactOptional(),
+  path: c.string().min(1).exactOptional(),
+  name: c.string().min(1).exactOptional(),
 });
 
-const cloudAppReferenceSchema = z.strictObject({
-  id: z.string().min(1).exactOptional(),
-  path: z.string().min(1).exactOptional(),
-  name: z.string().min(1).exactOptional(),
-});
+const browserStackAppSchema = c.object(() => ({
+  ...cloudAppReferenceShape(),
+  customId: c.string().min(1).exactOptional(),
+}));
 
-const browserStackAppSchema = configObject({
-  ...cloudAppReferenceSchema.shape,
-  customId: z.string().min(1).exactOptional(),
-});
+const browserStackLocalSchema = c.object(() => ({
+  enabled: c.boolean().exactOptional(),
+  binary: c.string().min(1).exactOptional(),
+  identifier: c.string().min(1).exactOptional(),
+  args: c.array(c.string().min(1)).exactOptional(),
+}));
 
-const browserStackLocalSchema = configObject({
-  enabled: z.boolean().exactOptional(),
-  binary: z.string().min(1).exactOptional(),
-  identifier: z.string().min(1).exactOptional(),
-  args: z.array(z.string().min(1)).exactOptional(),
-});
-
-const capabilityValueSchema: z.ZodType<CapabilityValue> = z.lazy(() =>
-  z.union([
-    z.string(),
-    z.number(),
-    z.boolean(),
-    z.null(),
-    z.undefined(),
-    z.array(capabilityValueSchema),
-    z.record(z.string(), capabilityValueSchema),
+const capabilityValueSchema: c.Schema<CapabilityValue> = c.lazy(() =>
+  c.union([
+    c.string(),
+    c.number(),
+    c.boolean(),
+    c.nullValue(),
+    c.undefinedValue(),
+    c.array(capabilityValueSchema),
+    c.record(c.string(), capabilityValueSchema),
   ]),
 );
 
-const capabilityRecordSchema = z.record(z.string(), capabilityValueSchema);
+const capabilityRecordSchema = c.record(c.string(), capabilityValueSchema);
 
-const browserStackHelperSchema = configObject({
+const browserStackHelperSchema = c.object(() => ({
   app: browserStackAppSchema.exactOptional(),
   local: browserStackLocalSchema.exactOptional(),
   options: capabilityRecordSchema.exactOptional(),
-});
+}));
 
-const sauceConnectSchema = configObject({
-  enabled: z.boolean().exactOptional(),
-  binary: z.string().min(1).exactOptional(),
-  tunnelName: z.string().min(1).exactOptional(),
-  args: z.array(z.string().min(1)).exactOptional(),
-});
+const sauceConnectSchema = c.object(() => ({
+  enabled: c.boolean().exactOptional(),
+  binary: c.string().min(1).exactOptional(),
+  tunnelName: c.string().min(1).exactOptional(),
+  args: c.array(c.string().min(1)).exactOptional(),
+}));
 
-const sauceLabsHelperSchema = configObject({
-  app: optionalFields(cloudAppReferenceSchema).exactOptional(),
+const sauceLabsHelperSchema = c.object(() => ({
+  app: c.object(cloudAppReferenceShape).exactOptional(),
   connect: sauceConnectSchema.exactOptional(),
   options: capabilityRecordSchema.exactOptional(),
-});
+}));
 
-const storybookConfigSchema = configObject({
-  url: z.string().url().exactOptional(),
-  iframePath: z.string().min(1).exactOptional(),
-});
+const storybookConfigSchema = c.object(() => ({
+  url: c.string().url().exactOptional(),
+  iframePath: c.string().min(1).exactOptional(),
+}));
 
-const appiumExecutionConfigSchema = configObject({
-  serverUrl: z.string().url().exactOptional(),
+const appiumExecutionConfigSchema = c.object(() => ({
+  serverUrl: c.string().url().exactOptional(),
   capabilities: capabilityRecordSchema.exactOptional(),
-  platformCapabilities: configObject({
-    android: capabilityRecordSchema.exactOptional(),
-    ios: capabilityRecordSchema.exactOptional(),
-  }).exactOptional(),
-  capabilitiesFile: z.string().min(1).exactOptional(),
-  reportToProvider: z.boolean().exactOptional(),
+  platformCapabilities: c
+    .object(() => ({
+      android: capabilityRecordSchema.exactOptional(),
+      ios: capabilityRecordSchema.exactOptional(),
+    }))
+    .exactOptional(),
+  capabilitiesFile: c.string().min(1).exactOptional(),
+  reportToProvider: c.boolean().exactOptional(),
   browserstack: browserStackHelperSchema.exactOptional(),
   saucelabs: sauceLabsHelperSchema.exactOptional(),
-  cloudProvider: z.string().min(1).exactOptional(),
-  autoStart: z.boolean().exactOptional(),
-  autoStartBinary: z.string().min(1).exactOptional(),
-  autoStartArgs: z.array(z.string()).exactOptional(),
-});
+  cloudProvider: c.string().min(1).exactOptional(),
+  autoStart: c.boolean().exactOptional(),
+  autoStartBinary: c.string().min(1).exactOptional(),
+  autoStartArgs: c.array(c.string()).exactOptional(),
+}));
 
-const virtualAuthenticatorOptionsSchema = configObject({
-  protocol: z.enum(["ctap2", "u2f"]).exactOptional(),
-  transport: z.enum(["usb", "nfc", "ble", "cable", "internal"]).exactOptional(),
-  hasResidentKey: z.boolean().exactOptional(),
-  hasUserVerification: z.boolean().exactOptional(),
-  isUserVerified: z.boolean().exactOptional(),
-  automaticPresenceSimulation: z.boolean().exactOptional(),
-});
+const virtualAuthenticatorOptionsSchema = c.object(() => ({
+  protocol: c.oneOf(["ctap2", "u2f"]).exactOptional(),
+  transport: c.oneOf(["usb", "nfc", "ble", "cable", "internal"]).exactOptional(),
+  hasResidentKey: c.boolean().exactOptional(),
+  hasUserVerification: c.boolean().exactOptional(),
+  isUserVerified: c.boolean().exactOptional(),
+  automaticPresenceSimulation: c.boolean().exactOptional(),
+}));
 
-const webExecutionConfigSchema = configObject({
-  browser: z.enum(["chromium", "firefox", "webkit", "safari"]).exactOptional(),
-  engine: z
-    .enum([
+const webExecutionConfigSchema = c.object(() => ({
+  browser: c.oneOf(["chromium", "firefox", "webkit", "safari"]).exactOptional(),
+  engine: c
+    .oneOf([
       "auto",
       "playwright",
       "cdp",
@@ -1299,334 +1282,364 @@ const webExecutionConfigSchema = configObject({
       "safaridriver",
     ])
     .exactOptional(),
-  cdpUrl: z.string().url().exactOptional(),
-  wsEndpoint: z.string().url().exactOptional(),
-  executablePath: z.string().min(1).exactOptional(),
-  caCertPath: z.string().min(1).exactOptional(),
-  channel: z.string().min(1).exactOptional(),
-  chromiumBinary: z.enum(["auto", "headless-shell", "chrome"]).exactOptional(),
-  headless: z.boolean().exactOptional(),
-  waitUntil: z.enum(["domcontentloaded", "load", "networkidle", "commit"]).exactOptional(),
-  instantAnimations: z.boolean().exactOptional(),
-  profiling: z.boolean().exactOptional(),
-  blockResources: z.array(z.enum(["image", "font", "media", "stylesheet"])).exactOptional(),
-  cdpPipe: z.boolean().exactOptional(),
-  warmBrowser: z.boolean().exactOptional(),
-  warmBrowserScope: z.string().min(1).exactOptional(),
-  freshContextPerFlow: z.boolean().exactOptional(),
-  networkCassette: configObject({
-    mode: z.enum(["record", "replay", "auto"]),
-    match: z.union([z.string().min(1), z.instanceof(RegExp)]),
-    dir: z.string().min(1).exactOptional(),
-  }).exactOptional(),
-  contextIsolation: z.enum(["fresh", "hot-cache", "hydrated"]).exactOptional(),
-  hydratedResetScript: z.string().min(1).exactOptional(),
-  autoLaunch: z.boolean().exactOptional(),
-  maxContextsPerBrowser: z.number().int().positive().exactOptional(),
-  virtualAuthenticator: z.union([z.boolean(), virtualAuthenticatorOptionsSchema]).exactOptional(),
-  storageState: z.string().min(1).exactOptional(),
-  verboseLogging: z.boolean().exactOptional(),
+  cdpUrl: c.string().url().exactOptional(),
+  wsEndpoint: c.string().url().exactOptional(),
+  executablePath: c.string().min(1).exactOptional(),
+  caCertPath: c.string().min(1).exactOptional(),
+  channel: c.string().min(1).exactOptional(),
+  chromiumBinary: c.oneOf(["auto", "headless-shell", "chrome"]).exactOptional(),
+  headless: c.boolean().exactOptional(),
+  waitUntil: c.oneOf(["domcontentloaded", "load", "networkidle", "commit"]).exactOptional(),
+  instantAnimations: c.boolean().exactOptional(),
+  profiling: c.boolean().exactOptional(),
+  blockResources: c.array(c.oneOf(["image", "font", "media", "stylesheet"])).exactOptional(),
+  cdpPipe: c.boolean().exactOptional(),
+  warmBrowser: c.boolean().exactOptional(),
+  warmBrowserScope: c.string().min(1).exactOptional(),
+  freshContextPerFlow: c.boolean().exactOptional(),
+  networkCassette: c
+    .object(() => ({
+      mode: c.oneOf(["record", "replay", "auto"]),
+      match: c.union([c.string().min(1), c.instanceOf(RegExp)]),
+      dir: c.string().min(1).exactOptional(),
+    }))
+    .exactOptional(),
+  contextIsolation: c.oneOf(["fresh", "hot-cache", "hydrated"]).exactOptional(),
+  hydratedResetScript: c.string().min(1).exactOptional(),
+  autoLaunch: c.boolean().exactOptional(),
+  maxContextsPerBrowser: c.number().int().positive().exactOptional(),
+  virtualAuthenticator: c.union([c.boolean(), virtualAuthenticatorOptionsSchema]).exactOptional(),
+  storageState: c.string().min(1).exactOptional(),
+  verboseLogging: c.boolean().exactOptional(),
   storybook: storybookConfigSchema.exactOptional(),
-  extensions: z.array(z.string().min(1)).exactOptional(),
-  colorScheme: z.enum(["dark", "light", "no-preference"]).exactOptional(),
-  gpu: z.enum(["auto", "swiftshader", "hardware", "disabled"]).exactOptional(),
-  webgpu: z.boolean().exactOptional(),
-  reducedMotion: z.enum(["reduce", "no-preference"]).exactOptional(),
-  timezoneId: z.string().min(1).exactOptional(),
-  locale: z.string().min(1).exactOptional(),
-  userAgent: z.string().min(1).exactOptional(),
-  httpCredentials: configObject({
-    username: z.string(),
-    password: z.string(),
-  }).exactOptional(),
-  viewport: configObject({
-    width: z.number().int().positive(),
-    height: z.number().int().positive(),
-    deviceScaleFactor: z.number().positive().exactOptional(),
-    mobile: z.boolean().exactOptional(),
-    isMobile: z.boolean().exactOptional(),
-    hasTouch: z.boolean().exactOptional(),
-  }).exactOptional(),
-  deviceScaleFactor: z.number().positive().exactOptional(),
-  mobile: z.boolean().exactOptional(),
-  isMobile: z.boolean().exactOptional(),
-  hasTouch: z.boolean().exactOptional(),
-  device: configObject({
-    name: z.string().min(1).exactOptional(),
-    viewport: configObject({
-      width: z.number().int().positive(),
-      height: z.number().int().positive(),
-      deviceScaleFactor: z.number().positive().exactOptional(),
-      mobile: z.boolean().exactOptional(),
-      isMobile: z.boolean().exactOptional(),
-      hasTouch: z.boolean().exactOptional(),
-    }).exactOptional(),
-    deviceScaleFactor: z.number().positive().exactOptional(),
-    mobile: z.boolean().exactOptional(),
-    isMobile: z.boolean().exactOptional(),
-    hasTouch: z.boolean().exactOptional(),
-    userAgent: z.string().min(1).exactOptional(),
-  }).exactOptional(),
-  args: z.array(z.string()).exactOptional(),
-  chromiumSandbox: z.boolean().exactOptional(),
-  readyExpression: z.string().min(1).exactOptional(),
-  launchTimeout: z.number().positive().exactOptional(),
-  evaluateTimeout: z.number().positive().exactOptional(),
-  navigationTimeout: z.number().positive().exactOptional(),
-});
+  extensions: c.array(c.string().min(1)).exactOptional(),
+  colorScheme: c.oneOf(["dark", "light", "no-preference"]).exactOptional(),
+  gpu: c.oneOf(["auto", "swiftshader", "hardware", "disabled"]).exactOptional(),
+  webgpu: c.boolean().exactOptional(),
+  reducedMotion: c.oneOf(["reduce", "no-preference"]).exactOptional(),
+  timezoneId: c.string().min(1).exactOptional(),
+  locale: c.string().min(1).exactOptional(),
+  userAgent: c.string().min(1).exactOptional(),
+  httpCredentials: c
+    .object(() => ({
+      username: c.string(),
+      password: c.string(),
+    }))
+    .exactOptional(),
+  viewport: c
+    .object(() => ({
+      width: c.number().int().positive(),
+      height: c.number().int().positive(),
+      deviceScaleFactor: c.number().positive().exactOptional(),
+      mobile: c.boolean().exactOptional(),
+      isMobile: c.boolean().exactOptional(),
+      hasTouch: c.boolean().exactOptional(),
+    }))
+    .exactOptional(),
+  deviceScaleFactor: c.number().positive().exactOptional(),
+  mobile: c.boolean().exactOptional(),
+  isMobile: c.boolean().exactOptional(),
+  hasTouch: c.boolean().exactOptional(),
+  device: c
+    .object(() => ({
+      name: c.string().min(1).exactOptional(),
+      viewport: c
+        .object(() => ({
+          width: c.number().int().positive(),
+          height: c.number().int().positive(),
+          deviceScaleFactor: c.number().positive().exactOptional(),
+          mobile: c.boolean().exactOptional(),
+          isMobile: c.boolean().exactOptional(),
+          hasTouch: c.boolean().exactOptional(),
+        }))
+        .exactOptional(),
+      deviceScaleFactor: c.number().positive().exactOptional(),
+      mobile: c.boolean().exactOptional(),
+      isMobile: c.boolean().exactOptional(),
+      hasTouch: c.boolean().exactOptional(),
+      userAgent: c.string().min(1).exactOptional(),
+    }))
+    .exactOptional(),
+  args: c.array(c.string()).exactOptional(),
+  chromiumSandbox: c.boolean().exactOptional(),
+  readyExpression: c.string().min(1).exactOptional(),
+  launchTimeout: c.number().positive().exactOptional(),
+  evaluateTimeout: c.number().positive().exactOptional(),
+  navigationTimeout: c.number().positive().exactOptional(),
+}));
 
-const executionConfigSchema = configObject({
-  mode: z.enum(["local", "appium"]).exactOptional(),
+const executionConfigSchema = c.object(() => ({
+  mode: c.oneOf(["local", "appium"]).exactOptional(),
   web: webExecutionConfigSchema.exactOptional(),
-  android: configObject({ autoLaunch: z.boolean().exactOptional() }).exactOptional(),
+  android: c.object(() => ({ autoLaunch: c.boolean().exactOptional() })).exactOptional(),
   appium: appiumExecutionConfigSchema.exactOptional(),
   bridge: bridgeConfigSchema.exactOptional(),
   warmDaemons: warmDaemonConfigSchema.exactOptional(),
-  resultCache: configObject({
-    enabled: z.boolean().exactOptional(),
-    dir: z.string().min(1).exactOptional(),
-    maxAgeMs: z.number().positive().exactOptional(),
-    seedKey: z.string().min(1).exactOptional(),
-    watchFiles: z.array(z.string().min(1)).exactOptional(),
-  }).exactOptional(),
-});
+  resultCache: c
+    .object(() => ({
+      enabled: c.boolean().exactOptional(),
+      dir: c.string().min(1).exactOptional(),
+      maxAgeMs: c.number().positive().exactOptional(),
+      seedKey: c.string().min(1).exactOptional(),
+      watchFiles: c.array(c.string().min(1)).exactOptional(),
+    }))
+    .exactOptional(),
+}));
 
-const artifactConfigSchema = configObject({
-  outputDir: z.string().min(1).exactOptional(),
-  captureOnFailure: z.boolean().exactOptional(),
-  captureOnSuccess: z.boolean().exactOptional(),
-  captureSteps: z.boolean().exactOptional(),
-  screenshot: z.boolean().exactOptional(),
-  uiHierarchy: z.boolean().exactOptional(),
-  consoleLogs: z.boolean().exactOptional(),
-  jsErrors: z.boolean().exactOptional(),
-  har: z
+const artifactConfigSchema = c.object(() => ({
+  outputDir: c.string().min(1).exactOptional(),
+  captureOnFailure: c.boolean().exactOptional(),
+  captureOnSuccess: c.boolean().exactOptional(),
+  captureSteps: c.boolean().exactOptional(),
+  screenshot: c.boolean().exactOptional(),
+  uiHierarchy: c.boolean().exactOptional(),
+  consoleLogs: c.boolean().exactOptional(),
+  jsErrors: c.boolean().exactOptional(),
+  har: c
     .union([
-      z.boolean(),
-      configObject({
-        content: z.enum(["embed", "omit"]).exactOptional(),
-        urlFilter: z.string().exactOptional(),
-        redactHeaders: z.array(z.string()).exactOptional(),
-        maxBodyBytes: z.number().int().nonnegative().exactOptional(),
-      }),
+      c.boolean(),
+      c.object(() => ({
+        content: c.oneOf(["embed", "omit"]).exactOptional(),
+        urlFilter: c.string().exactOptional(),
+        redactHeaders: c.array(c.string()).exactOptional(),
+        maxBodyBytes: c.number().int().nonnegative().exactOptional(),
+      })),
     ])
     .exactOptional(),
-  jsCoverage: z.boolean().exactOptional(),
-  recordImpact: z.boolean().exactOptional(),
-  impactIgnoreScripts: z.array(z.string()).exactOptional(),
-  video: z.enum(["off", "on", "retain-on-failure"]).exactOptional(),
-  playback: z.boolean().exactOptional(),
-  trace: z.boolean().exactOptional(),
-  domSnapshots: z.boolean().exactOptional(),
-  nativeLogs: z.boolean().exactOptional(),
-  stepFrames: configObject({
-    enabled: z.boolean().exactOptional(),
-    mode: z.enum(["all", "actions"]).exactOptional(),
-    format: z.enum(["jpeg", "png"]).exactOptional(),
-    quality: z.number().int().min(1).max(100).exactOptional(),
-    deduplicate: z.boolean().exactOptional(),
-    annotate: z.boolean().exactOptional(),
-    visualDiff: z.boolean().exactOptional(),
-    baselinesDir: z.string().min(1).exactOptional(),
-    exportMp4: z.boolean().exactOptional(),
-    captureMode: z.enum(["screenshot", "screencast"]).exactOptional(),
-    appLabel: z.string().min(1).exactOptional(),
-  }).exactOptional(),
-});
+  jsCoverage: c.boolean().exactOptional(),
+  recordImpact: c.boolean().exactOptional(),
+  impactIgnoreScripts: c.array(c.string()).exactOptional(),
+  video: c.oneOf(["off", "on", "retain-on-failure"]).exactOptional(),
+  playback: c.boolean().exactOptional(),
+  trace: c.boolean().exactOptional(),
+  domSnapshots: c.boolean().exactOptional(),
+  nativeLogs: c.boolean().exactOptional(),
+  stepFrames: c
+    .object(() => ({
+      enabled: c.boolean().exactOptional(),
+      mode: c.oneOf(["all", "actions"]).exactOptional(),
+      format: c.oneOf(["jpeg", "png"]).exactOptional(),
+      quality: c.number().int().min(1).max(100).exactOptional(),
+      deduplicate: c.boolean().exactOptional(),
+      annotate: c.boolean().exactOptional(),
+      visualDiff: c.boolean().exactOptional(),
+      baselinesDir: c.string().min(1).exactOptional(),
+      exportMp4: c.boolean().exactOptional(),
+      captureMode: c.oneOf(["screenshot", "screencast"]).exactOptional(),
+      appLabel: c.string().min(1).exactOptional(),
+    }))
+    .exactOptional(),
+}));
 
-const deviceStateSchema = configObject({
-  language: z.string().min(1).exactOptional(),
-  locale: z.string().min(1).exactOptional(),
-  timeZone: z.string().min(1).exactOptional(),
-});
+const deviceStateSchema = c.object(() => ({
+  language: c.string().min(1).exactOptional(),
+  locale: c.string().min(1).exactOptional(),
+  timeZone: c.string().min(1).exactOptional(),
+}));
 
-const launchOptionsSchema = configObject({
-  clearState: z.boolean().exactOptional(),
-  clearKeychain: z.boolean().exactOptional(),
-  deepLink: z.string().min(1).exactOptional(),
-  launchArguments: z.record(z.string(), z.unknown()).exactOptional(),
+const launchOptionsSchema = c.object(() => ({
+  clearState: c.boolean().exactOptional(),
+  clearKeychain: c.boolean().exactOptional(),
+  deepLink: c.string().min(1).exactOptional(),
+  launchArguments: c.record(c.string(), c.unknown()).exactOptional(),
   deviceState: deviceStateSchema.exactOptional(),
-});
+}));
 
-const provConfigZodSchema = configObject({
-  apps: configObject({
-    web: appConfigSchema.exactOptional(),
-    android: appConfigSchema.exactOptional(),
-    ios: appConfigSchema.exactOptional(),
-    harmonyos: appConfigSchema.exactOptional(),
-    electron: electronAppConfigSchema.exactOptional(),
-    electrobun: electrobunAppConfigSchema.exactOptional(),
-    macos: macosAppConfigSchema.exactOptional(),
-    windows: windowsAppConfigSchema.exactOptional(),
-    linux: linuxAppConfigSchema.exactOptional(),
-    wasm: wasmAppConfigSchema.exactOptional(),
-    "android-tv": androidTvAppConfigSchema.exactOptional(),
-    tvos: tvosAppConfigSchema.exactOptional(),
-  }).exactOptional(),
-  defaults: configObject({
-    waitTimeout: z.number().positive().exactOptional(),
-    pollInterval: z.number().positive().exactOptional(),
-    settleTimeout: z.number().nonnegative().exactOptional(),
-    retries: z.number().int().nonnegative().exactOptional(),
-    waitForIdleTimeout: z.number().nonnegative().exactOptional(),
-    typingDelay: z.number().nonnegative().exactOptional(),
-    initialPollInterval: z.number().positive().exactOptional(),
-    hierarchyCacheTtl: z.number().nonnegative().exactOptional(),
-    snapshotMaxDepth: z.number().int().positive().exactOptional(),
-    retryDelay: z.number().nonnegative().exactOptional(),
-    workers: z.number().int().positive().exactOptional(),
-    processes: z.number().int().positive().exactOptional(),
-    maxWorkersPerProcess: z.number().int().positive().exactOptional(),
-    tapMode: z.enum(["native", "dom"]).exactOptional(),
-    locale: z.string().min(1).exactOptional(),
-    disableAnimations: z.boolean().exactOptional(),
-    failFastWhenIdle: z.boolean().exactOptional(),
-    idleQuietMs: z.number().int().positive().exactOptional(),
-    idleStreams: z.enum(["busy", "quiet-after-message"]).exactOptional(),
-    actionStableFrames: z.number().int().nonnegative().exactOptional(),
-    fillVerifyMs: z.number().int().nonnegative().exactOptional(),
-    timingsFile: z.string().min(1).exactOptional(),
-    toPassTimeout: z.number().positive().exactOptional(),
-    typingFrequency: z.number().nonnegative().exactOptional(),
-  }).exactOptional(),
-  platforms: z.array(platformSchema).exactOptional(),
-  parallelPlatforms: z.boolean().exactOptional(),
-  flowDir: z.string().min(1).exactOptional(),
+const provConfigChecks = c.object(() => ({
+  apps: c
+    .object(() => ({
+      web: appConfigSchema.exactOptional(),
+      android: appConfigSchema.exactOptional(),
+      ios: appConfigSchema.exactOptional(),
+      harmonyos: appConfigSchema.exactOptional(),
+      electron: electronAppConfigSchema.exactOptional(),
+      electrobun: electrobunAppConfigSchema.exactOptional(),
+      macos: macosAppConfigSchema.exactOptional(),
+      windows: windowsAppConfigSchema.exactOptional(),
+      linux: linuxAppConfigSchema.exactOptional(),
+      wasm: wasmAppConfigSchema.exactOptional(),
+      "android-tv": androidTvAppConfigSchema.exactOptional(),
+      tvos: tvosAppConfigSchema.exactOptional(),
+    }))
+    .exactOptional(),
+  defaults: c
+    .object(() => ({
+      waitTimeout: c.number().positive().exactOptional(),
+      pollInterval: c.number().positive().exactOptional(),
+      settleTimeout: c.number().nonnegative().exactOptional(),
+      retries: c.number().int().nonnegative().exactOptional(),
+      waitForIdleTimeout: c.number().nonnegative().exactOptional(),
+      typingDelay: c.number().nonnegative().exactOptional(),
+      initialPollInterval: c.number().positive().exactOptional(),
+      hierarchyCacheTtl: c.number().nonnegative().exactOptional(),
+      snapshotMaxDepth: c.number().int().positive().exactOptional(),
+      retryDelay: c.number().nonnegative().exactOptional(),
+      workers: c.number().int().positive().exactOptional(),
+      processes: c.number().int().positive().exactOptional(),
+      maxWorkersPerProcess: c.number().int().positive().exactOptional(),
+      tapMode: c.oneOf(["native", "dom"]).exactOptional(),
+      locale: c.string().min(1).exactOptional(),
+      disableAnimations: c.boolean().exactOptional(),
+      failFastWhenIdle: c.boolean().exactOptional(),
+      idleQuietMs: c.number().int().positive().exactOptional(),
+      idleStreams: c.oneOf(["busy", "quiet-after-message"]).exactOptional(),
+      actionStableFrames: c.number().int().nonnegative().exactOptional(),
+      fillVerifyMs: c.number().int().nonnegative().exactOptional(),
+      timingsFile: c.string().min(1).exactOptional(),
+      toPassTimeout: c.number().positive().exactOptional(),
+      typingFrequency: c.number().nonnegative().exactOptional(),
+    }))
+    .exactOptional(),
+  platforms: c.array(platformSchema).exactOptional(),
+  parallelPlatforms: c.boolean().exactOptional(),
+  flowDir: c.string().min(1).exactOptional(),
   launchOptions: launchOptionsSchema.exactOptional(),
-  reporters: z.array(reporterSchema).exactOptional(),
-  hooks: configObject({
-    beforeAll: hookSchema.exactOptional(),
-    beforeEach: hookSchema.exactOptional(),
-    afterEach: hookSchema.exactOptional(),
-    afterAll: hookSchema.exactOptional(),
-    beforeWorker: hookSchema.exactOptional(),
-    afterWorker: hookSchema.exactOptional(),
-  }).exactOptional(),
-  scheduling: configObject({
-    exclusiveTags: z.array(z.string().min(1)).exactOptional(),
-    locks: z.record(z.string().min(1), z.array(z.string().min(1))).exactOptional(),
-  }).exactOptional(),
+  reporters: c.array(reporterSchema).exactOptional(),
+  hooks: c
+    .object(() => ({
+      beforeAll: hookSchema.exactOptional(),
+      beforeEach: hookSchema.exactOptional(),
+      afterEach: hookSchema.exactOptional(),
+      afterAll: hookSchema.exactOptional(),
+      beforeWorker: hookSchema.exactOptional(),
+      afterWorker: hookSchema.exactOptional(),
+    }))
+    .exactOptional(),
+  scheduling: c
+    .object(() => ({
+      exclusiveTags: c.array(c.string().min(1)).exactOptional(),
+      locks: c.record(c.string().min(1), c.array(c.string().min(1))).exactOptional(),
+    }))
+    .exactOptional(),
   artifacts: artifactConfigSchema.exactOptional(),
   execution: executionConfigSchema.exactOptional(),
-  visualRegression: optionalFields(
-    z.object({
-      threshold: z.number().min(0).max(1).exactOptional(),
-      comparisonWorkers: z.number().int().min(0).max(8).exactOptional(),
-      maxDiffPixelRatio: z.number().min(0).max(1).exactOptional(),
-      baselinesDir: z.string().exactOptional(),
-      mode: z.enum(["pixel", "layout-tolerant"]).exactOptional(),
-      missingBaseline: z.enum(["write", "fail"]).exactOptional(),
-    }),
-  ).exactOptional(),
-  filters: z
+  visualRegression: c
+    .object(
+      () => ({
+        threshold: c.number().min(0).max(1).exactOptional(),
+        comparisonWorkers: c.number().int().min(0).max(8).exactOptional(),
+        maxDiffPixelRatio: c.number().min(0).max(1).exactOptional(),
+        baselinesDir: c.string().exactOptional(),
+        mode: c.oneOf(["pixel", "layout-tolerant"]).exactOptional(),
+        missingBaseline: c.oneOf(["write", "fail"]).exactOptional(),
+      }),
+      "drop",
+    )
+    .exactOptional(),
+  filters: c
     .array(
-      z.custom<TestFilter>(
-        (value) =>
+      c.custom(
+        (value): value is TestFilter =>
           isRecord(value) &&
           typeof value["name"] === "string" &&
           typeof value["filter"] === "function",
-        { message: "Expected TestFilter ({ name, filter })" },
+        "Expected TestFilter ({ name, filter })",
       ),
     )
     .exactOptional(),
-  replayCache: configObject({
-    mode: z.enum(["read-write", "strict", "refresh", "off"]).exactOptional(),
-    dir: z.string().min(1).exactOptional(),
-  }).exactOptional(),
-  profiling: configObject({
-    enabled: z.boolean().exactOptional(),
-    failOnBudget: z.boolean().exactOptional(),
-    outputPath: z.string().min(1).exactOptional(),
-    budgets: configObject({
-      lcpMs: z.number().positive().exactOptional(),
-      inpMs: z.number().positive().exactOptional(),
-      cls: z.number().nonnegative().exactOptional(),
-      ttfbMs: z.number().positive().exactOptional(),
-      longTaskTotalMs: z.number().positive().exactOptional(),
-      domNodeCount: z.number().int().positive().exactOptional(),
-      maxAssetBytes: z.number().int().positive().exactOptional(),
-      slowApiMs: z.number().positive().exactOptional(),
-    }).exactOptional(),
-  }).exactOptional(),
-  webServer: z
+  replayCache: c
+    .object(() => ({
+      mode: c.oneOf(["read-write", "strict", "refresh", "off"]).exactOptional(),
+      dir: c.string().min(1).exactOptional(),
+    }))
+    .exactOptional(),
+  profiling: c
+    .object(() => ({
+      enabled: c.boolean().exactOptional(),
+      failOnBudget: c.boolean().exactOptional(),
+      outputPath: c.string().min(1).exactOptional(),
+      budgets: c
+        .object(() => ({
+          lcpMs: c.number().positive().exactOptional(),
+          inpMs: c.number().positive().exactOptional(),
+          cls: c.number().nonnegative().exactOptional(),
+          ttfbMs: c.number().positive().exactOptional(),
+          longTaskTotalMs: c.number().positive().exactOptional(),
+          domNodeCount: c.number().int().positive().exactOptional(),
+          maxAssetBytes: c.number().int().positive().exactOptional(),
+          slowApiMs: c.number().positive().exactOptional(),
+        }))
+        .exactOptional(),
+    }))
+    .exactOptional(),
+  webServer: c
     .union([
-      configObject({
-        command: z.string().min(1),
-        url: z.string().url().exactOptional(),
-        port: z.number().int().positive().exactOptional(),
-        cwd: z.string().min(1).exactOptional(),
-        env: z.record(z.string(), z.string()).exactOptional(),
-        inheritEnv: z.boolean().exactOptional(),
-        inheritEnvKeys: z.array(z.string().min(1)).exactOptional(),
-        timeout: z.number().positive().exactOptional(),
-        reuseExistingServer: z.boolean().exactOptional(),
-        stdout: z.enum(["pipe", "ignore", "inherit"]).exactOptional(),
-        stderr: z.enum(["pipe", "ignore", "inherit"]).exactOptional(),
-        ignoreHTTPSErrors: z.boolean().exactOptional(),
-        gracefulShutdownMs: z.number().nonnegative().exactOptional(),
-      }),
-      z.array(
-        configObject({
-          command: z.string().min(1),
-          url: z.string().url().exactOptional(),
-          port: z.number().int().positive().exactOptional(),
-          cwd: z.string().min(1).exactOptional(),
-          env: z.record(z.string(), z.string()).exactOptional(),
-          inheritEnv: z.boolean().exactOptional(),
-          inheritEnvKeys: z.array(z.string().min(1)).exactOptional(),
-          timeout: z.number().positive().exactOptional(),
-          reuseExistingServer: z.boolean().exactOptional(),
-          stdout: z.enum(["pipe", "ignore", "inherit"]).exactOptional(),
-          stderr: z.enum(["pipe", "ignore", "inherit"]).exactOptional(),
-          ignoreHTTPSErrors: z.boolean().exactOptional(),
-          gracefulShutdownMs: z.number().nonnegative().exactOptional(),
-        }),
+      c.object(() => ({
+        command: c.string().min(1),
+        url: c.string().url().exactOptional(),
+        port: c.number().int().positive().exactOptional(),
+        cwd: c.string().min(1).exactOptional(),
+        env: c.record(c.string(), c.string()).exactOptional(),
+        inheritEnv: c.boolean().exactOptional(),
+        inheritEnvKeys: c.array(c.string().min(1)).exactOptional(),
+        timeout: c.number().positive().exactOptional(),
+        reuseExistingServer: c.boolean().exactOptional(),
+        stdout: c.oneOf(["pipe", "ignore", "inherit"]).exactOptional(),
+        stderr: c.oneOf(["pipe", "ignore", "inherit"]).exactOptional(),
+        ignoreHTTPSErrors: c.boolean().exactOptional(),
+        gracefulShutdownMs: c.number().nonnegative().exactOptional(),
+      })),
+      c.array(
+        c.object(() => ({
+          command: c.string().min(1),
+          url: c.string().url().exactOptional(),
+          port: c.number().int().positive().exactOptional(),
+          cwd: c.string().min(1).exactOptional(),
+          env: c.record(c.string(), c.string()).exactOptional(),
+          inheritEnv: c.boolean().exactOptional(),
+          inheritEnvKeys: c.array(c.string().min(1)).exactOptional(),
+          timeout: c.number().positive().exactOptional(),
+          reuseExistingServer: c.boolean().exactOptional(),
+          stdout: c.oneOf(["pipe", "ignore", "inherit"]).exactOptional(),
+          stderr: c.oneOf(["pipe", "ignore", "inherit"]).exactOptional(),
+          ignoreHTTPSErrors: c.boolean().exactOptional(),
+          gracefulShutdownMs: c.number().nonnegative().exactOptional(),
+        })),
       ),
-      z.custom<WorkerWebServerResolver>((value) => typeof value === "function"),
+      c.custom((value): value is WorkerWebServerResolver => typeof value === "function"),
     ])
     .exactOptional(),
-  projects: z
+  projects: c
     .array(
-      configObject({
-        name: z.string().min(1),
+      c.object(() => ({
+        name: c.string().min(1),
         platform: platformSchema.exactOptional(),
-        browser: z.enum(["chromium", "firefox", "webkit", "safari"]).exactOptional(),
-        baseUrl: z.string().url().exactOptional(),
-        storageState: z.string().min(1).exactOptional(),
-        flowDir: z.string().min(1).exactOptional(),
-        testMatch: z.array(z.union([z.string().min(1), z.instanceof(RegExp)])).exactOptional(),
-        testIgnore: z.array(z.union([z.string().min(1), z.instanceof(RegExp)])).exactOptional(),
-        tags: z.array(z.string().min(1)).exactOptional(),
-        excludeTags: z.array(z.string().min(1)).exactOptional(),
-        grep: z.string().min(1).exactOptional(),
-        dependencies: z.array(z.string().min(1)).exactOptional(),
-        runAfter: z.array(z.string().min(1)).exactOptional(),
-        workers: z.number().int().positive().exactOptional(),
-        teardown: z.string().min(1).exactOptional(),
-        retries: z.number().int().nonnegative().exactOptional(),
-        use: z.record(z.string(), z.unknown()).exactOptional(),
-      }),
+        browser: c.oneOf(["chromium", "firefox", "webkit", "safari"]).exactOptional(),
+        baseUrl: c.string().url().exactOptional(),
+        storageState: c.string().min(1).exactOptional(),
+        flowDir: c.string().min(1).exactOptional(),
+        testMatch: c.array(c.union([c.string().min(1), c.instanceOf(RegExp)])).exactOptional(),
+        testIgnore: c.array(c.union([c.string().min(1), c.instanceOf(RegExp)])).exactOptional(),
+        tags: c.array(c.string().min(1)).exactOptional(),
+        excludeTags: c.array(c.string().min(1)).exactOptional(),
+        grep: c.string().min(1).exactOptional(),
+        dependencies: c.array(c.string().min(1)).exactOptional(),
+        runAfter: c.array(c.string().min(1)).exactOptional(),
+        workers: c.number().int().positive().exactOptional(),
+        teardown: c.string().min(1).exactOptional(),
+        retries: c.number().int().nonnegative().exactOptional(),
+        use: c.record(c.string(), c.unknown()).exactOptional(),
+      })),
     )
     .exactOptional(),
-  agent: configObject({
-    model: z.string().min(1).exactOptional(),
-    baseUrl: z.string().url().exactOptional(),
-    apiKey: z.string().min(1).exactOptional(),
-    apiKeyEnv: z.string().min(1).exactOptional(),
-    maxSteps: z.number().int().positive().exactOptional(),
-  }).exactOptional(),
-});
+  agent: c
+    .object(() => ({
+      model: c.string().min(1).exactOptional(),
+      baseUrl: c.string().url().exactOptional(),
+      apiKey: c.string().min(1).exactOptional(),
+      apiKeyEnv: c.string().min(1).exactOptional(),
+      maxSteps: c.number().int().positive().exactOptional(),
+    }))
+    .exactOptional(),
+}));
 
-/**
- * Runtime validator for `ProvConfig`. Typed without zod so the published declarations do not
- * need zod (it is bundled into dist, not a dependency).
- */
+/** Runtime validator for `ProvConfig`. */
 interface ProvConfigValidator {
   parse(config: unknown): ProvConfig;
 }
 
 export const provConfigSchema: ProvConfigValidator = {
-  parse: (config) => provConfigZodSchema.parse(config),
+  parse: (config) => provConfigChecks.parse(config),
 };
 
 export function defineConfig(config: ProvConfig): ProvConfig {
@@ -1637,7 +1650,7 @@ export function validateConfig(config: unknown): ProvConfig {
   return provConfigSchema.parse(config);
 }
 
-/** A zod validation error, as thrown by `validateConfig`. */
+/** The error `validateConfig` throws. */
 export interface ConfigValidationError {
   issues: ReadonlyArray<{ path: ReadonlyArray<PropertyKey>; message: string }>;
 }

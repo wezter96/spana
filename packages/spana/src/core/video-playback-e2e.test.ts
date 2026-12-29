@@ -9,7 +9,8 @@ import { flow } from "../api/flow.js";
 import { executeFlow } from "./engine.js";
 import { createHtmlReporter } from "../report/html.js";
 import { launchDirectCdpBrowser, makeLightweightCdpDriver } from "../drivers/cdp-browser.js";
-import { buildWebRuntime, resolveWebEngine } from "../runtime/local.js";
+import { buildWebRuntime } from "../runtime/local.js";
+import { resolveWebEngine } from "../runtime/web-prelaunch.js";
 import { isRecord } from "./type-guards.js";
 import type { ProvConfig } from "../schemas/config.js";
 

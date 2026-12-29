@@ -4,7 +4,6 @@ import { Effect, Predicate } from "effect";
 import type { AccessibilityViolation } from "../core/accessibility-audit.js";
 import { readBaseline, resolveBaselinePath, writeBaseline } from "../core/baseline-manager.js";
 import { ifTruthyItems, optionalItems } from "../core/compact.js";
-import { compareVisual } from "../core/visual-pool.js";
 import { applyMask, cropToElement } from "../core/screenshot-compare.js";
 import type { CaptureMetrics, RawDriverService } from "../drivers/raw-driver.js";
 import {
@@ -384,8 +383,8 @@ function compareAndReportScreenshot(params: {
   return Effect.gen(function* () {
     const { existing, screenshotBuf, effectiveMasks, name, options, outputPrefix } = params;
     const result = yield* Effect.tryPromise({
-      try: () =>
-        compareVisual(
+      try: async () =>
+        (await import("../core/visual-pool.js")).compareVisual(
           existing,
           screenshotBuf,
           {

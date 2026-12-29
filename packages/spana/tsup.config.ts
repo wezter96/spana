@@ -3,6 +3,7 @@ import { execSync } from "node:child_process";
 import { readFileSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
+import { SPANA_INJECTED_RUNTIME_SCRIPT } from "./src/channels/dom-channel.js";
 import { rewriteEffectBarrelImports } from "./src/cli/effect-subpath-rewrite.js";
 
 // Commit the package is built from, exposed as `buildInfo.gitSha` and in `spana --version`.
@@ -49,6 +50,10 @@ const effectSubpathPlugin = {
   }) {
     build.onLoad({ filter: /\/src\/.*\.(?:[cm]?ts|tsx)$/ }, (args) => {
       const source = readFileSync(args.path, "utf-8");
+      // It would keep all of Effect in the chunks every run loads (~600 KB, ~25 ms per start).
+      if (source.includes('import("effect")')) {
+        throw new Error(`${args.path}: import the namespaces you need from "effect" statically`);
+      }
       const rewritten = rewriteEffectBarrelImports(source, effectNamespaces);
       if (rewritten === source) return undefined;
       return {
@@ -56,6 +61,30 @@ const effectSubpathPlugin = {
         loader: args.path.endsWith(".tsx") ? "tsx" : "ts",
       };
     });
+  },
+};
+
+// Every page load parses the in-page runtime, so ship it fully minified. The target keeps it
+// readable by the old WebViews and Safari versions that get the same script.
+const injectedRuntimePlugin = {
+  name: "spana-injected-runtime",
+  async setup(build: {
+    initialOptions: { define?: Record<string, string> };
+    esbuild: {
+      transform: (
+        code: string,
+        options: { minify: boolean; target: string },
+      ) => Promise<{ code: string }>;
+    };
+  }) {
+    const { code } = await build.esbuild.transform(SPANA_INJECTED_RUNTIME_SCRIPT, {
+      minify: true,
+      target: "es2019",
+    });
+    build.initialOptions.define = {
+      ...build.initialOptions.define,
+      __SPANA_RUNTIME_MIN__: JSON.stringify(code.trim().replace(/;$/, "")),
+    };
   },
 };
 
@@ -70,6 +99,8 @@ const shared = [
 export default defineConfig({
   entry: {
     index: "src/index.ts",
+    "flow-api": "src/flow-api.ts",
+    "config-api": "src/config-api.ts",
     "gherkin/steps": "src/gherkin/steps.ts",
     "agent/index": "src/agent/index.ts",
     "effect/index": "src/effect/index.ts",
@@ -91,10 +122,11 @@ export default defineConfig({
   shims: false,
   external: shared,
   noExternal: [/^effect(\/|$)/],
-  esbuildPlugins: [effectSubpathPlugin],
+  esbuildPlugins: [effectSubpathPlugin, injectedRuntimePlugin],
   define: { __SPANA_GIT_SHA__: JSON.stringify(gitSha ?? null) },
   banner: {
-    js: 'import { createRequire as __spanaCreateRequire } from "node:module"; let __spanaReq; const require = (id) => (__spanaReq ??= __spanaCreateRequire(import.meta.url))(id);',
+    // "@bun" tells Bun the file is plain JavaScript, so it is not transpiled again on every start.
+    js: '// @bun\nimport { createRequire as __spanaCreateRequire } from "node:module"; let __spanaReq; const require = (id) => (__spanaReq ??= __spanaCreateRequire(import.meta.url))(id);',
   },
   async onSuccess() {
     // Add shebang to CLI entry

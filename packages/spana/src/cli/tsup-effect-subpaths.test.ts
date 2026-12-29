@@ -35,9 +35,10 @@ describe("rewriteEffectBarrelImports", () => {
   test("handles multiline barrel imports", () => {
     const input = 'import {\n  Effect,\n  Predicate,\n} from "effect";\n';
     expect(rewriteEffectBarrelImports(input, NAMESPACES)).toBe(
-      ['import * as Effect from "effect/Effect";', 'import * as Predicate from "effect/Predicate";'].join(
-        "\n",
-      ) + "\n",
+      [
+        'import * as Effect from "effect/Effect";',
+        'import * as Predicate from "effect/Predicate";',
+      ].join("\n") + "\n",
     );
   });
 });

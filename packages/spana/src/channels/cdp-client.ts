@@ -1,3 +1,4 @@
+import { loopbackWebSocket } from "./loopback-websocket.js";
 import { Option, Predicate, Schema } from "effect";
 import { uncheckedCast } from "../core/unchecked-generic.js";
 import { ifDefined, ifTruthy } from "../core/compact.js";
@@ -359,6 +360,7 @@ function isMinimalWebSocket(value: unknown): value is MinimalWebSocket {
 
 function defaultWebSocketFactory(url: string): MinimalWebSocket {
   if (isLoopbackWsUrl(url)) {
+    if (!process.versions["bun"] && url.startsWith("ws:")) return loopbackWebSocket(url);
     try {
       // Loopback CDP traffic has effectively infinite bandwidth; permessage-deflate only burns CPU.
       const ws: unknown = Reflect.construct(WebSocket, [url, { perMessageDeflate: false }]);

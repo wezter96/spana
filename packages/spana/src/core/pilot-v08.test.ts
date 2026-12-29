@@ -1,3 +1,4 @@
+import { planProcessPool } from "./process-plan.js";
 import { runEffectPromise } from "../effect/runtime.js";
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { generateKeyPairSync } from "node:crypto";
@@ -20,7 +21,6 @@ import {
   last,
   nth,
   PersonaAuthCache,
-  planProcessPool,
   startSharedFlowQueueServer,
   VirtualCredentialStore,
   within,

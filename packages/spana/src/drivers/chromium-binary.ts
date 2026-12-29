@@ -5,7 +5,7 @@ import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import type { WebGpuMode } from "./wasm-utils.js";
 import { isRecord } from "../core/type-guards.js";
-import { findSpanaInstalledBrowser } from "./browser-install.js";
+import { findSpanaInstalledBrowser } from "./installed-browsers.js";
 
 /**
  * Which Chromium binary spana launches for local Chromium runs:

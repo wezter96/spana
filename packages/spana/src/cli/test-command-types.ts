@@ -1,3 +1,4 @@
+import { installFlowApiResolver } from "./flow-api-resolver.js";
 import { Predicate } from "effect";
 import { existsSync } from "node:fs";
 import { dirname, resolve } from "node:path";
@@ -8,7 +9,7 @@ import type { ShardOptions } from "../core/runner.js";
 import type { SchedulingConfig, UnitClaim } from "../core/scheduling.js";
 import { unitClaim } from "../core/scheduling.js";
 import { ifDefined, ifTruthy, optionalItems, whenObj } from "../core/compact.js";
-import { createRemoteWorkUnitClaimer } from "../core/worker-pool.js";
+import { planProcessPool } from "../core/process-plan.js";
 import type { ProvConfig } from "../schemas/config.js";
 import type { Platform } from "../schemas/selector.js";
 import { withWorkerServers } from "../runtime/web-server.js";
@@ -389,6 +390,7 @@ async function loadExecutionConfig(
   workDir: string,
 ): Promise<{ ok: true; config: ProvConfig; configPath?: string } | { ok: false; success: false }> {
   try {
+    installFlowApiResolver();
     const loaded = await loadConfig({
       ...ifDefined(opts.configPath, (defined) => ({ configPath: defined })),
       cwd: workDir,
@@ -522,54 +524,6 @@ export function createResultRedactor(
   };
 }
 
-function takeFlowsByNames(
-  names: string[],
-  flowByName: Map<string, FlowDefinition[]>,
-): FlowDefinition[] {
-  const unit: FlowDefinition[] = [];
-  for (const name of names) {
-    const next = flowByName.get(name)?.shift();
-    if (next) unit.push(next);
-  }
-  return unit;
-}
-
-/**
- * A worker process's claimer on the parent's shared queue (`SPANA_QUEUE_URL`): maps the claimed
- * names back to this process's flows and hands the finished unit back with the next claim, so
- * the parent releases its locks.
- */
-export function createQueuedFlowClaimer(queueUrl: string, flows: FlowDefinition[]) {
-  const flowByName = new Map<string, FlowDefinition[]>();
-  for (const f of flows) {
-    const list = flowByName.get(f.name) ?? [];
-    list.push(f);
-    flowByName.set(f.name, list);
-  }
-  const remote = createRemoteWorkUnitClaimer(queueUrl);
-  const namesOf = new WeakMap<FlowDefinition[], string[]>();
-  return {
-    claim: async (finished?: FlowDefinition[]): Promise<FlowDefinition[] | null> => {
-      let done = finished ? namesOf.get(finished) : undefined;
-      while (true) {
-        const names = await remote(done);
-        if (!names) return null;
-        const unit = takeFlowsByNames(names, flowByName);
-        if (unit.length > 0) {
-          namesOf.set(unit, names);
-          return unit;
-        }
-        // Not one of ours: give it straight back with the next claim.
-        done = names;
-      }
-    },
-    release: async (unit: FlowDefinition[]) => {
-      const names = namesOf.get(unit);
-      if (names) await remote.release(names);
-    },
-  };
-}
-
 /** Scheduling claim of a queued unit of flow names, for the parent's shared queue. */
 export function queueClaimOf(
   flows: FlowDefinition[],
@@ -585,4 +539,26 @@ export function queueClaimOf(
     }
     return unitClaim(matched, scheduling, slots);
   };
+}
+
+/** The worker processes this run asks for, or null when one process runs it. */
+export function resolveProcessPool(opts: TestCommandOptions, config: ProvConfig) {
+  const maxWorkersPerProcess = config.defaults?.maxWorkersPerProcess;
+  const requestedProcesses = opts.processes ?? config.defaults?.processes;
+  const requestedWorkers = opts.workers ?? config.defaults?.workers ?? requestedProcesses;
+  const cliEntrypoint = resolveSpanaCliEntrypoint();
+  if (
+    !requestedWorkers ||
+    !cliEntrypoint ||
+    opts.shard ||
+    opts.watch ||
+    opts.validateConfigOnly ||
+    opts.device ||
+    process.env.SPANA_WORKER_PROCESS
+  ) {
+    return null;
+  }
+  const plan = planProcessPool(requestedWorkers, maxWorkersPerProcess, requestedProcesses);
+  if (plan.processCount <= 1) return null;
+  return { cliEntrypoint, maxWorkersPerProcess, requestedWorkers, plan };
 }

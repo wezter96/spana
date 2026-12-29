@@ -2,7 +2,8 @@ import { createCdpApp } from "../drivers/cdp-embed.js";
 import { test, expect } from "bun:test";
 import { readFileSync } from "node:fs";
 import { launchDirectCdpBrowser } from "../drivers/cdp-browser-launch.js";
-import { buildWebRuntimePool, resolveWebEngine } from "../runtime/local.js";
+import { buildWebRuntimePool } from "../runtime/local.js";
+import { resolveWebEngine } from "../runtime/web-prelaunch.js";
 import { runEffectPromise } from "../effect/runtime.js";
 
 test.skipIf(process.platform !== "linux")("managed pipe launches without a port", async () => {

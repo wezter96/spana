@@ -8,21 +8,16 @@ import { resolveCapabilities } from "../runtime/capabilities.js";
 import {
   buildElectrobunRuntime,
   buildElectronRuntime,
-  buildLocalAndroidRuntime,
-  buildLocalAndroidTvRuntime,
-  buildLocalHarmonyRuntime,
-  buildLocalIOSRuntime,
   buildLocalLinuxRuntime,
   buildLocalMacOSRuntime,
-  buildLocalTvOSRuntime,
   buildLocalWasmRuntime,
   buildLocalWindowsRuntime,
   buildLinuxRuntimePool,
   buildWasmRuntimePool,
   buildWebRuntime,
   buildWebRuntimePool,
-  type PrelaunchedWebBrowser,
 } from "../runtime/local.js";
+import { type PrelaunchedWebBrowser } from "../runtime/web-prelaunch.js";
 import type { RuntimeHandle, RuntimeResult } from "../runtime/types.js";
 import type { AppiumExecutionConfig, ProvConfig } from "../schemas/config.js";
 import type { Platform } from "../schemas/selector.js";
@@ -262,13 +257,14 @@ async function buildMobileDeviceRuntimes(
   config: ProvConfig,
   resolveFromConfig: (p: string) => string,
 ): Promise<Array<{ device: DiscoveredDevice; result: RuntimeResult }>> {
-  const builders: Partial<Record<Platform, typeof buildLocalIOSRuntime>> = {
-    android: buildLocalAndroidRuntime,
-    "android-tv": buildLocalAndroidTvRuntime,
-    tvos: buildLocalTvOSRuntime,
-    harmonyos: buildLocalHarmonyRuntime,
+  const mobile = await import("../runtime/local-mobile.js");
+  const builders: Partial<Record<Platform, typeof mobile.buildLocalIOSRuntime>> = {
+    android: mobile.buildLocalAndroidRuntime,
+    "android-tv": mobile.buildLocalAndroidTvRuntime,
+    tvos: mobile.buildLocalTvOSRuntime,
+    harmonyos: mobile.buildLocalHarmonyRuntime,
   };
-  const builder = builders[platform] ?? buildLocalIOSRuntime;
+  const builder = builders[platform] ?? mobile.buildLocalIOSRuntime;
   const settled = await Promise.all(
     platformDevices.map(async (device) => {
       try {
@@ -558,14 +554,31 @@ async function buildSerialPlatformConfig(
   if (ctx.executionMode === "appium" && (platform === "android" || platform === "ios")) {
     return buildAppiumSerialConfig(platform, ctx);
   }
+  const mobile = () => import("../runtime/local-mobile.js");
   const builders: Partial<Record<Platform, () => Promise<RuntimeResult | null>>> = {
     web: () => buildWebRuntime(ctx.config, ctx.prelaunchedWeb),
-    android: () => buildLocalAndroidRuntime(ctx.config, ctx.targetDevice, ctx.resolveFromConfig),
-    "android-tv": () =>
-      buildLocalAndroidTvRuntime(ctx.config, ctx.targetDevice, ctx.resolveFromConfig),
-    ios: () => buildLocalIOSRuntime(ctx.config, ctx.targetDevice, ctx.resolveFromConfig),
-    tvos: () => buildLocalTvOSRuntime(ctx.config, ctx.targetDevice, ctx.resolveFromConfig),
-    harmonyos: () => buildLocalHarmonyRuntime(ctx.config, ctx.targetDevice, ctx.resolveFromConfig),
+    android: async () =>
+      (await mobile()).buildLocalAndroidRuntime(
+        ctx.config,
+        ctx.targetDevice,
+        ctx.resolveFromConfig,
+      ),
+    "android-tv": async () =>
+      (await mobile()).buildLocalAndroidTvRuntime(
+        ctx.config,
+        ctx.targetDevice,
+        ctx.resolveFromConfig,
+      ),
+    ios: async () =>
+      (await mobile()).buildLocalIOSRuntime(ctx.config, ctx.targetDevice, ctx.resolveFromConfig),
+    tvos: async () =>
+      (await mobile()).buildLocalTvOSRuntime(ctx.config, ctx.targetDevice, ctx.resolveFromConfig),
+    harmonyos: async () =>
+      (await mobile()).buildLocalHarmonyRuntime(
+        ctx.config,
+        ctx.targetDevice,
+        ctx.resolveFromConfig,
+      ),
     electron: () => buildElectronRuntime(ctx.config, ctx.resolveFromConfig),
     electrobun: () => buildElectrobunRuntime(ctx.config, ctx.resolveFromConfig),
     macos: () => buildLocalMacOSRuntime(ctx.config, ctx.resolveFromConfig),

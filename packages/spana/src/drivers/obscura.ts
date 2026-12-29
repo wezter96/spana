@@ -22,7 +22,7 @@ import type { Readable } from "node:stream";
 import { Option, Schema } from "effect";
 import { isRecord } from "../core/type-guards.js";
 import type { DirectCdpBrowserHandle } from "./cdp-browser.js";
-import { spanaBrowsersDir } from "./browser-install.js";
+import { spanaBrowsersDir } from "./installed-browsers.js";
 
 const OBSCURA_VERSION = "0.2.8";
 

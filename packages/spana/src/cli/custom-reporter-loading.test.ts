@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { resolve } from "node:path";
 import { writeFileSync, mkdirSync, rmSync } from "node:fs";
-import { loadCustomReporter } from "./test-command.js";
+import { loadCustomReporter } from "./test-command-reporters.js";
 import { rejectionOf } from "../testing/rejection-of.js";
 
 const tmpDir = resolve(import.meta.dir, "__test-reporters__");

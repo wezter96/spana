@@ -35,7 +35,6 @@ import {
   resolveArtifactConfig,
   safeArtifactName,
 } from "./artifacts.js";
-import { runDebugReplOnce } from "./debug-repl.js";
 import { createStepRecorder } from "./step-recorder.js";
 import { classifyError } from "../report/classify-error.js";
 import { createFailureBundle, writeFailureBundle } from "../report/failure-bundle.js";
@@ -1173,6 +1172,7 @@ async function finalizeFailedFlowResult(
   writeFailureBundleBestEffort(rt, classifiedError, attachments);
 
   if (rt.config.debugOnFailure) {
+    const { runDebugReplOnce } = await import("./debug-repl.js");
     await runDebugReplOnce({
       app: rt.app,
       expect: rt.expect,

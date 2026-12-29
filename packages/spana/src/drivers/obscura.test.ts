@@ -10,12 +10,8 @@ import {
   launchObscura,
   obscuraInstallDir,
 } from "./obscura.js";
-import {
-  buildEngineConfig,
-  getWebLaunchGroupKey,
-  resolveCdpWarmBrowser,
-  resolveWebEngine,
-} from "../runtime/local.js";
+import { buildEngineConfig, getWebLaunchGroupKey } from "../runtime/local.js";
+import { resolveCdpWarmBrowser, resolveWebEngine } from "../runtime/web-prelaunch.js";
 import type { ProvConfig } from "../schemas/config.js";
 import { createCoordinator, resetObscuraAxeWarningForTest } from "../smart/coordinator.js";
 import type { DomChannel, DomWaitForSelectorOptions } from "../channels/dom-channel.js";

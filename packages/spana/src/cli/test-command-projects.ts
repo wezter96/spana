@@ -1,3 +1,4 @@
+import { planProcessPool } from "../core/process-plan.js";
 import { readDurationHintsFile, writeTimingsFileBestEffort } from "./iteration.js";
 import { Predicate } from "effect";
 import { tmpdir } from "node:os";
@@ -7,6 +8,7 @@ import { ifDefined, ifTruthy, whenObj } from "../core/compact.js";
 import type { TestResult } from "../core/engine.js";
 import { orchestrate, type PlatformConfig } from "../core/orchestrator.js";
 import { buildOrderedWorkUnits } from "../core/parallel.js";
+import { createQueuedFlowClaimer } from "./queued-flows.js";
 import {
   filterFlowsForProject,
   resolveProjectExecutionPlan,
@@ -14,7 +16,6 @@ import {
 } from "../core/projects.js";
 import type { ScheduleLocks } from "../core/scheduling.js";
 import {
-  planProcessPool,
   runMultiProcessPool,
   startSharedFlowQueueServer,
   writeWorkerProcessReport,
@@ -38,7 +39,6 @@ import {
   setupReporters,
 } from "./test-command-reporters.js";
 import {
-  createQueuedFlowClaimer,
   createResultRedactor,
   emptyTestCommandResult,
   queueClaimOf,

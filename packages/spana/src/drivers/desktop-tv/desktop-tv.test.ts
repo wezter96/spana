@@ -4,11 +4,8 @@ import { isRecord } from "../../core/type-guards.js";
 import { isAndroidTvProperties } from "../../device/android.js";
 import { discoverDevices } from "../../device/discover.js";
 import { parseSimctlSimulatorsOutput } from "../../device/ios.js";
-import {
-  buildLocalMacOSRuntime,
-  buildLocalTvOSRuntime,
-  buildLocalWindowsRuntime,
-} from "../../runtime/local.js";
+import { buildLocalMacOSRuntime, buildLocalWindowsRuntime } from "../../runtime/local.js";
+import { buildLocalTvOSRuntime } from "../../runtime/local-mobile.js";
 import { validateConfig } from "../../schemas/config.js";
 import { createAndroidTvDriver } from "../android-tv/index.js";
 import {

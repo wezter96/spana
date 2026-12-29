@@ -1,4 +1,4 @@
-import { PNG } from "pngjs";
+import { pngjs } from "./png.js";
 import pixelmatch from "pixelmatch";
 import { ifTruthy, whenObj } from "./compact.js";
 import { comparePngNative } from "./native-accel.js";
@@ -111,8 +111,8 @@ function compareWithPngJs(
   threshold: number,
   maxDiffPixelRatio: number,
 ): CompareResult {
-  const expectedPng = PNG.sync.read(expectedBuf);
-  const actualPng = PNG.sync.read(actualBuf);
+  const expectedPng = pngjs().PNG.sync.read(expectedBuf);
+  const actualPng = pngjs().PNG.sync.read(actualBuf);
 
   if (expectedPng.width !== actualPng.width || expectedPng.height !== actualPng.height) {
     return {
@@ -127,7 +127,7 @@ function compareWithPngJs(
   const { width, height } = expectedPng;
   const totalPixels = width * height;
 
-  const diffPng = new PNG({ width, height });
+  const diffPng = new (pngjs().PNG)({ width, height });
   const diffPixelCount = pixelmatch(expectedPng.data, actualPng.data, diffPng.data, width, height, {
     threshold,
     ...whenObj(mode === "layout-tolerant", { includeAA: false }),
@@ -147,7 +147,7 @@ function compareWithPngJs(
     return { match: true, diffPixelCount, diffPixelRatio, mode };
   }
 
-  const diffImage = PNG.sync.write(diffPng);
+  const diffImage = pngjs().PNG.sync.write(diffPng);
   return { match: false, diffPixelCount, diffPixelRatio, diffImage, mode };
 }
 
@@ -202,19 +202,21 @@ export async function cropToElement(
   screenshot: Buffer | Uint8Array,
   bounds: { x: number; y: number; width: number; height: number },
 ): Promise<Buffer> {
-  const src = PNG.sync.read(Buffer.isBuffer(screenshot) ? screenshot : Buffer.from(screenshot));
+  const src = pngjs().PNG.sync.read(
+    Buffer.isBuffer(screenshot) ? screenshot : Buffer.from(screenshot),
+  );
   const left = Math.max(0, Math.min(src.width - 1, Math.round(bounds.x)));
   const top = Math.max(0, Math.min(src.height - 1, Math.round(bounds.y)));
   const width = Math.max(1, Math.min(src.width - left, Math.round(bounds.width)));
   const height = Math.max(1, Math.min(src.height - top, Math.round(bounds.height)));
 
-  const out = new PNG({ width, height });
+  const out = new (pngjs().PNG)({ width, height });
   for (let row = 0; row < height; row++) {
     const srcStart = ((top + row) * src.width + left) * 4;
     const dstStart = row * width * 4;
     src.data.copy(out.data, dstStart, srcStart, srcStart + width * 4);
   }
-  return PNG.sync.write(out);
+  return pngjs().PNG.sync.write(out);
 }
 
 function clampChannel(n: number): number {
@@ -295,7 +297,7 @@ export async function applyMask(
   }
 
   const [r, g, b, a] = parseMaskColor(maskColor);
-  const png = PNG.sync.read(buf);
+  const png = pngjs().PNG.sync.read(buf);
   for (const region of regions) {
     const startX = Math.max(0, Math.round(region.x));
     const startY = Math.max(0, Math.round(region.y));
@@ -311,7 +313,7 @@ export async function applyMask(
       }
     }
   }
-  return PNG.sync.write(png);
+  return pngjs().PNG.sync.write(png);
 }
 
 export interface VisualOptions extends CompareOptions {

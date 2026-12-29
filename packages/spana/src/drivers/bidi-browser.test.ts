@@ -3,7 +3,7 @@ import type { ServerWebSocket } from "bun";
 import { Effect } from "effect";
 import { createBidiBrowserDriver, resolveFirefoxExecutable } from "./bidi-browser.js";
 import { runEffectPromise } from "../effect/runtime.js";
-import { resolveWebEngine } from "../runtime/local.js";
+import { resolveWebEngine } from "../runtime/web-prelaunch.js";
 import { isRecord } from "../core/type-guards.js";
 
 interface RecordedCommand {

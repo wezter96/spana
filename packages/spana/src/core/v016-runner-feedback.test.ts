@@ -10,7 +10,8 @@ import { buildOrderedWorkUnits, orderFlowsLongestFirst, runParallel } from "./pa
 import { orchestrate } from "./orchestrator.js";
 import { createRemoteWorkUnitClaimer, startSharedFlowQueueServer } from "./worker-pool.js";
 import { createJsonReporter } from "../report/json.js";
-import { resolveSpanaCliEntrypoint, runTestCommandWithResult } from "../cli/test-command.js";
+import { runTestCommandWithResult } from "../cli/test-command.js";
+import { resolveSpanaCliEntrypoint } from "../cli/test-command-types.js";
 import type { RawDriverService } from "../drivers/raw-driver.js";
 import { parseAndroidAgentHierarchy } from "../drivers/android-agent/driver.js";
 import type { Element } from "../schemas/element.js";

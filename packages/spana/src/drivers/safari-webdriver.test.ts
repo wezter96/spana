@@ -4,7 +4,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { asOptString, isRecord } from "../core/type-guards.js";
 import { uncheckedCast } from "../core/unchecked-generic.js";
 import { runEffectPromise } from "../effect/runtime.js";
-import { resolveWebEngine, speculativelyPrelaunchWebBrowser } from "../runtime/local.js";
+import { resolveWebEngine, speculativelyPrelaunchWebBrowser } from "../runtime/web-prelaunch.js";
 import { validateConfig } from "../schemas/config.js";
 import type { DesktopFetchFn } from "./common/w3c-desktop.js";
 import { parseWebHierarchy } from "./playwright-parser.js";

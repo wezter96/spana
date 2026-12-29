@@ -335,7 +335,7 @@ async function checkWebObscura(): Promise<PlatformCheckResult> {
 }
 
 async function checkWebPlatform(ctx: PlatformCheckContext): Promise<PlatformCheckResult> {
-  const { resolveWebEngine } = await import("../runtime/local.js");
+  const { resolveWebEngine } = await import("../runtime/web-prelaunch.js");
   const engine = resolveWebEngine(ctx.config);
   const pw = await ctx.probes.checkPlaywright();
   const webCfg = ctx.config.execution?.web;

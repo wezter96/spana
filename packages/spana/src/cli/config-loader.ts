@@ -136,7 +136,7 @@ function isValidationIssue(
 function isConfigValidationError(error: unknown): error is ConfigValidationError {
   return (
     Predicate.isError(error) &&
-    error.name === "ZodError" &&
+    error.name === "ConfigCheckError" &&
     "issues" in error &&
     Array.isArray(error.issues) &&
     error.issues.every(isValidationIssue)

@@ -20,10 +20,9 @@ import {
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import type { Readable } from "node:stream";
-import { gunzipSync } from "node:zlib";
 import { trackLiveProcess, untrackLiveProcess } from "../core/live-processes.js";
 import { isRecord } from "../core/type-guards.js";
-import { spanaBrowsersDir } from "./browser-install.js";
+import { spanaBrowsersDir } from "./installed-browsers.js";
 import type { DirectCdpBrowserHandle } from "./cdp-browser.js";
 
 const BLOOD_BROWSER_VERSION = "0.1.1";
@@ -109,6 +108,7 @@ export async function installBloodBrowser(
       `blood-browser download has SHA-256 ${sha256}, expected ${archive.sha256}: refusing to install it`,
     );
   }
+  const { gunzipSync } = await import("node:zlib");
   const binary = gunzipSync(compressed);
   const root = spanaBrowsersDir();
   mkdirSync(root, { recursive: true });

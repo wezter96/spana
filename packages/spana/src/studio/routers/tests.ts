@@ -3,7 +3,7 @@ import { StringDecoder } from "node:string_decoder";
 import { Option, Predicate, Schema } from "effect";
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { relative, resolve, sep } from "node:path";
-import { z } from "zod";
+import * as z from "zod";
 import type { FlowDefinition } from "../../api/flow.js";
 import {
   discoverFlows,

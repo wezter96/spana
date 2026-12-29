@@ -1,3 +1,4 @@
+import { Effect } from "effect";
 import { spawnSync } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
@@ -297,10 +298,11 @@ async function buildExploreRuntime(
   const target = await resolveNativeDevice(opts);
   if (!target.ok) return null;
 
+  const mobile = await import("../runtime/local-mobile.js");
   const built =
     opts.platform === "ios"
-      ? await runtimeMod.buildLocalIOSRuntime(config, target.device, resolveFromConfig)
-      : await runtimeMod.buildLocalAndroidRuntime(config, target.device, resolveFromConfig);
+      ? await mobile.buildLocalIOSRuntime(config, target.device, resolveFromConfig)
+      : await mobile.buildLocalAndroidRuntime(config, target.device, resolveFromConfig);
   if (!built) {
     const kind = opts.platform === "ios" ? "simulator" : "emulator";
     console.error(
@@ -375,7 +377,6 @@ async function createScreenDescriber(
   built: BuiltRuntime,
 ): Promise<(() => Promise<string>) | undefined> {
   if (platform === "web") return undefined;
-  const { Effect } = await import("effect");
   const { captureCompactScreenSummary } = await import("../api/agent-fixture.js");
   const { summarizeElementTree } = await import("../api/explore.js");
   const driver = built.runtime.driver;

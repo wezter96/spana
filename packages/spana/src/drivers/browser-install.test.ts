@@ -2,14 +2,12 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { installBrowser, installLinuxDeps, LINUX_DEPS } from "./browser-install.js";
 import {
   cftPlatform,
   executableInArchive,
   findSpanaInstalledBrowser,
-  installBrowser,
-  installLinuxDeps,
-  LINUX_DEPS,
-} from "./browser-install.js";
+} from "./installed-browsers.js";
 import { spawnSync } from "node:child_process";
 
 const plat = cftPlatform();

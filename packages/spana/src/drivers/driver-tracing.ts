@@ -82,6 +82,10 @@ export function withDriverSpan<A, E, R>(
     if (fiber.getRef(TracerDisabledWhen)(operation)) return effect;
 
     const spanName = fiber.getRef(SpanNameGenerator)(operation);
+    // Without a tracer of the caller's nothing reads the span: only its name matters, in stacks.
+    if (fiber.getRef(Tracer.Tracer) === Tracer.nativeTracer) {
+      return Effect.withSpan(effect, spanName);
+    }
     const attributeFilter = fiber.getRef(TracerAttributeFilter);
     const entries: Array<[string, unknown]> = [
       ["spana.service", operation.service],

@@ -1,3 +1,4 @@
+import { planProcessPool } from "../core/process-plan.js";
 import type { cp as CpFn, readdir as ReaddirFn } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -6,18 +7,12 @@ import { createPromiseExpect } from "../api/expect.js";
 import { ifDefined, ifTruthy, ifTruthyItems, whenItems, whenObj } from "../core/compact.js";
 import type { TestResult } from "../core/engine.js";
 import { buildOrderedWorkUnits } from "../core/parallel.js";
-import {
-  planProcessPool,
-  runMultiProcessPool,
-  startSharedFlowQueueServer,
-} from "../core/worker-pool.js";
+import { runMultiProcessPool, startSharedFlowQueueServer } from "../core/worker-pool.js";
 import { formatError } from "../errors.js";
 import type { Reporter } from "../report/types.js";
 import {
   buildElectrobunRuntime,
   buildElectronRuntime,
-  buildLocalAndroidRuntime,
-  buildLocalIOSRuntime,
   buildLocalLinuxRuntime,
   buildLocalWasmRuntime,
   buildWebRuntime,
@@ -41,7 +36,7 @@ import {
   createResultRedactor,
   emptyTestCommandResult,
   queueClaimOf,
-  resolveSpanaCliEntrypoint,
+  resolveProcessPool,
   summarizeTestResults,
   type LoadedFlowSource,
   type RunTestCommandOnceResult,
@@ -138,14 +133,20 @@ async function buildParentHookRuntime(
     },
     linux: () => buildLocalLinuxRuntime(config, resolveFromConfig),
     wasm: () => buildLocalWasmRuntime(config, resolveFromConfig),
-    android: () => buildLocalAndroidRuntime(config, null, resolveFromConfig),
+    android: async () => {
+      const { buildLocalAndroidRuntime } = await import("../runtime/local-mobile.js");
+      return buildLocalAndroidRuntime(config, null, resolveFromConfig);
+    },
     "android-tv": async () => {
-      const { buildLocalAndroidTvRuntime } = await import("../runtime/local.js");
+      const { buildLocalAndroidTvRuntime } = await import("../runtime/local-mobile.js");
       return buildLocalAndroidTvRuntime(config, null, resolveFromConfig);
     },
-    ios: () => buildLocalIOSRuntime(config, null, resolveFromConfig),
+    ios: async () => {
+      const { buildLocalIOSRuntime } = await import("../runtime/local-mobile.js");
+      return buildLocalIOSRuntime(config, null, resolveFromConfig);
+    },
     tvos: async () => {
-      const { buildLocalTvOSRuntime } = await import("../runtime/local.js");
+      const { buildLocalTvOSRuntime } = await import("../runtime/local-mobile.js");
       return buildLocalTvOSRuntime(config, null, resolveFromConfig);
     },
   };
@@ -412,22 +413,6 @@ function notifyMultiProcessReporters(
   }
 }
 
-function canUseMultiProcessPool(
-  opts: TestCommandOptions,
-  requestedWorkers: number | undefined,
-  cliEntrypoint: string | undefined,
-): boolean {
-  return Boolean(
-    requestedWorkers &&
-    !opts.shard &&
-    !opts.watch &&
-    !opts.validateConfigOnly &&
-    !opts.device &&
-    !process.env.SPANA_WORKER_PROCESS &&
-    cliEntrypoint,
-  );
-}
-
 interface MultiProcessAttemptParams {
   opts: TestCommandOptions;
   config: ProvConfig;
@@ -662,21 +647,9 @@ export async function tryRunMultiProcessMode(
   params: MultiProcessAttemptParams,
 ): Promise<RunTestCommandOnceResult | null> {
   const { opts, config } = params;
-  const maxWorkersPerProcess = config.defaults?.maxWorkersPerProcess;
-  const requestedProcesses = opts.processes ?? config.defaults?.processes;
-  const requestedWorkers = opts.workers ?? config.defaults?.workers ?? requestedProcesses;
-  const cliEntrypoint = resolveSpanaCliEntrypoint();
-
-  if (
-    !canUseMultiProcessPool(opts, requestedWorkers, cliEntrypoint) ||
-    !requestedWorkers ||
-    !cliEntrypoint
-  ) {
-    return null;
-  }
-
-  const plan = planProcessPool(requestedWorkers, maxWorkersPerProcess, requestedProcesses);
-  if (plan.processCount <= 1) return null;
+  const pool = resolveProcessPool(opts, config);
+  if (!pool) return null;
+  const { cliEntrypoint, maxWorkersPerProcess, requestedWorkers, plan } = pool;
 
   const discovered = await discoverMultiProcessWorkUnits(params);
   if (!discovered.ok) return discovered.earlyResult;

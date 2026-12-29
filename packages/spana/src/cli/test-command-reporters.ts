@@ -17,7 +17,7 @@ import { createJUnitReporter } from "../report/junit.js";
 import { createRedactor, registerUrlSecrets } from "../report/redact.js";
 import { createTimeSinksReporter } from "../report/time-sinks.js";
 import type { FlowResult, Reporter } from "../report/types.js";
-import { isPlaywrightCoreAvailable, resolveWebEngine } from "../runtime/local.js";
+import { isPlaywrightCoreAvailable, resolveWebEngine } from "../runtime/web-prelaunch.js";
 import type { ProvConfig } from "../schemas/config.js";
 import type { Platform } from "../schemas/selector.js";
 import type { TestCommandOptions, TextRedactor } from "./test-command-types.js";

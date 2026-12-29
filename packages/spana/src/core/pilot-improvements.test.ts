@@ -186,7 +186,7 @@ describe("in-page actionability & zero-polling DOM waits", () => {
     expect(script).toContain("requestAnimationFrame");
     expect(script).toContain("__spana_instant_anim");
     expect(script).toContain("findTextInRoot");
-    expect(script).toContain("fastTid");
+    expect(script).toContain("searchRoot");
 
     const fillScript = buildDomFillScript({ testID: "email" }, "alice@example.com");
     expect(fillScript).toContain("HTMLInputElement");

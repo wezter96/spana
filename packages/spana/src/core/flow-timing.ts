@@ -88,8 +88,14 @@ interface ParsedStackFrame {
 type JsValue = object | string | number | boolean | symbol | bigint | null | undefined;
 type DynamicFn = (...args: readonly JsValue[]) => JsValue;
 
-const JsValueSchema = Schema.declare((_value): _value is JsValue => true);
-const decodeJsValue = Schema.decodeUnknownSync(JsValueSchema);
+// Plain guards: these run on every property read, argument and timer of every flow.
+function isJsValue(_value: unknown): _value is JsValue {
+  return true;
+}
+
+function decodeJsValue(value: unknown): JsValue {
+  return isJsValue(value) ? value : undefined;
+}
 
 function isPromiseLike<T>(value: T): value is T & PromiseLike<JsValue> {
   return (
@@ -214,10 +220,10 @@ const FRAME_RE = /\(?((?:file:\/\/)?[^\s()]+?):(\d+):\d+\)?$/;
 
 /** A stack captured now, formatted only if it is ever needed. */
 function captureStack(): CapturedStack {
-  const holder: CapturedStack = {};
   const limit = Error.stackTraceLimit;
   Error.stackTraceLimit = 30;
-  Error.captureStackTrace(holder, captureStack);
+  // Not captureStackTrace: Bun formats that one right away, on every call that passes too.
+  const holder: CapturedStack = new Error();
   Error.stackTraceLimit = limit;
   return holder;
 }
@@ -297,13 +303,9 @@ type RawSetTimeoutFn = (
   ...args: JsValue[]
 ) => ReturnType<typeof globalThis.setTimeout>;
 
-const TimerCallbackSchema = Schema.declare(
-  (value): value is TimerCallback => typeof value === "function",
-);
-
-const PromiseSleepFnSchema = Schema.declare(
-  (value): value is PromiseSleepFn => typeof value === "function",
-);
+function isPromiseSleepFn(value: unknown): value is PromiseSleepFn {
+  return typeof value === "function";
+}
 
 function wrapPromiseSleep(orig: PromiseSleepFn): PromiseSleepFn {
   const wrapped = function (
@@ -344,10 +346,9 @@ function installTimerTracking() {
     ms?: number,
     ...args: JsValue[]
   ): ReturnType<typeof globalThis.setTimeout> {
-    const isCallback = Schema.is(TimerCallbackSchema)(fn);
-    const timer = isCallback ? trackedTimer() : undefined;
     const delay = Number(ms) || 0;
-    if (!timer || delay < MIN_SLEEP_MS || !isCallback) {
+    const timer = delay >= MIN_SLEEP_MS && typeof fn === "function" ? trackedTimer() : undefined;
+    if (!timer) {
       return origSetTimeout.call(this, fn, ms, ...args);
     }
     const started = performance.now();
@@ -369,14 +370,14 @@ function installTimerTracking() {
     // Patched on the builtin module object, before flow files are imported: an ESM named import of
     // `node:timers/promises` reads this object (Bun) or is synced from it (Node).
     const timersPromises = process.getBuiltinModule("node:timers/promises");
-    if (isRecord(timersPromises) && Schema.is(PromiseSleepFnSchema)(timersPromises["setTimeout"])) {
+    if (isRecord(timersPromises) && isPromiseSleepFn(timersPromises["setTimeout"])) {
       Reflect.set(timersPromises, "setTimeout", wrapPromiseSleep(timersPromises["setTimeout"]));
     }
     syncBuiltinESMExports();
   } catch {}
 
   const bun = readGlobalOwnProp("Bun");
-  if (isRecord(bun) && Schema.is(PromiseSleepFnSchema)(bun["sleep"])) {
+  if (isRecord(bun) && isPromiseSleepFn(bun["sleep"])) {
     try {
       Reflect.set(bun, "sleep", wrapPromiseSleep(bun["sleep"]));
     } catch {}
@@ -415,7 +416,9 @@ function isReadOnlyNonConfigurable(obj: object, prop: string): boolean {
   return Boolean(own && !own.configurable && !own.writable && "value" in own);
 }
 
-const DynamicFnSchema = Schema.declare((value): value is DynamicFn => typeof value === "function");
+function isDynamicFn(value: unknown): value is DynamicFn {
+  return typeof value === "function";
+}
 
 export class FlowTimer {
   private phases = { setupMs: 0, hooksMs: 0, bodyMs: 0, artifactsMs: 0 };
@@ -547,7 +550,7 @@ export class FlowTimer {
     // "'get' on proxy: property 'not' is a read-only and non-configurable data property").
     if (isReadOnlyNonConfigurable(obj, prop)) return member;
     const name = `${prefix}.${prop}`;
-    if (Schema.is(DynamicFnSchema)(member)) {
+    if (isDynamicFn(member)) {
       return (...args: JsValue[]) => this.call(name, () => member.apply(obj, args), cache, args);
     }
     // Sub-objects like `expect(sel).not` or `app.keyboard`.
@@ -564,7 +567,7 @@ export class FlowTimer {
   ): V {
     return new Proxy(value, {
       apply: (fn, thisArg, args) => {
-        if (!Schema.is(DynamicFnSchema)(fn)) return undefined;
+        if (!isDynamicFn(fn)) return undefined;
         const jsArgs: JsValue[] = [];
         for (const a of args) jsArgs.push(decodeJsValue(a));
         return this.call(prefix, () => fn.apply(thisArg, jsArgs), cache, jsArgs);

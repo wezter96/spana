@@ -7,11 +7,11 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { copyFile, readFile, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { Effect, Option, Predicate, Schema, Stream } from "effect";
+import { Effect, Option, Predicate, Schema } from "effect";
 import { uncheckedCast } from "../core/unchecked-generic.js";
 import { DriverError, formatError } from "../errors.js";
 import { asOptString, isRecord } from "../core/type-guards.js";
-import { fromListener } from "../channels/event-stream.js";
+import { firstEvent } from "../channels/first-event.js";
 import { resolveNetworkConditions } from "./network-profiles.js";
 import type { Selector } from "../schemas/selector.js";
 import type {
@@ -1054,12 +1054,6 @@ export const makeLightweightCdpDriver = Effect.fn("Spana.makeLightweightCdpDrive
       cdpChannel
         .sendCommand("Emulation.setFocusEmulationEnabled", { enabled: true }, sessionId)
         .catch(() => {}),
-      ...whenItemsLazy(useInjectedRuntime, () => [
-        addInitScriptBestEffort(sessionId, SPANA_INJECTED_RUNTIME_SCRIPT),
-      ]),
-      ...whenItemsLazy(readyInitScript, () => [
-        addInitScriptBestEffort(sessionId, readyInitScript ?? ""),
-      ]),
       cdpChannel
         .sendCommand(
           "Target.setAutoAttach",
@@ -1096,6 +1090,13 @@ export const makeLightweightCdpDriver = Effect.fn("Spana.makeLightweightCdpDrive
             sessionId,
           )
           .catch(() => {}),
+      ]),
+      // Last: the browser parses this script before it answers any command sent after it.
+      ...whenItemsLazy(useInjectedRuntime, () => [
+        addInitScriptBestEffort(sessionId, SPANA_INJECTED_RUNTIME_SCRIPT),
+      ]),
+      ...whenItemsLazy(readyInitScript, () => [
+        addInitScriptBestEffort(sessionId, readyInitScript ?? ""),
       ]),
     ]);
 
@@ -1161,13 +1162,12 @@ export const makeLightweightCdpDriver = Effect.fn("Spana.makeLightweightCdpDrive
 
   const disposeSlotInBackground = (slot: CdpContextSlot) => {
     downloadConfiguredContexts.delete(slot.browserContextId);
-    const p = new Promise<void>((r) => setTimeout(r, 120))
-      .then(() =>
-        cdpChannel.sendCommand(
-          "Target.disposeBrowserContext",
-          { browserContextId: slot.browserContextId },
-          null,
-        ),
+    // At once: Blood Browser gives the freed renderer to the next context instead of starting one.
+    const p = cdpChannel
+      .sendCommand(
+        "Target.disposeBrowserContext",
+        { browserContextId: slot.browserContextId },
+        null,
       )
       .catch(() => {})
       .finally(() => {
@@ -5262,23 +5262,21 @@ export const makeLightweightCdpDriver = Effect.fn("Spana.makeLightweightCdpDrive
             discard: true,
           },
         );
-        const request = yield* fromListener<BrowserRequestInfo>((emit) => {
-          requestListeners.add(emit);
-          return () => requestListeners.delete(emit);
-        }).pipe(
-          Stream.filter((req) =>
-            typeof matcher === "function" ? matcher(req) : matchUrl(matcher, req.url),
-          ),
-          Stream.take(1),
-          Stream.runHead,
-          Effect.timeoutOption(timeoutMs),
-        );
-        if (Option.isNone(request) || Option.isNone(request.value)) {
+        const request = yield* firstEvent<BrowserRequestInfo>(
+          (emit) => {
+            requestListeners.add(emit);
+            return () => {
+              requestListeners.delete(emit);
+            };
+          },
+          (req) => (typeof matcher === "function" ? matcher(req) : matchUrl(matcher, req.url)),
+        ).pipe(Effect.timeoutOption(timeoutMs));
+        if (Option.isNone(request)) {
           return yield* new DriverError({
             message: `Timed out waiting for request after ${timeoutMs}ms`,
           });
         }
-        return request.value.value;
+        return request.value;
       }),
 
     createIsolatedContext: (ctxOpts) =>

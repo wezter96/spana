@@ -34,7 +34,7 @@ import {
   stopWarmDaemon,
   unregisterWarmDaemon,
 } from "../runtime/daemon-manager.js";
-import { resolveCdpWarmBrowser } from "../runtime/local.js";
+import { resolveCdpWarmBrowser } from "../runtime/web-prelaunch.js";
 
 const scope = `v022-${process.pid}-${Date.now()}`;
 const opened: DirectCdpBrowserHandle[] = [];

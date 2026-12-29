@@ -4,7 +4,7 @@ import { validateConfig, type AppConfig, type ProvConfig } from "./config.js";
 describe("config schema parity with TypeScript types", () => {
   test("accepts every AppConfig and defaults key exported in ProvConfig", () => {
     // Exhaustive `satisfies Required<...>` guarantees any future TS key added to
-    // AppConfig or ProvConfig["defaults"] must also be added here and in Zod.
+    // AppConfig or ProvConfig["defaults"] must also be added here and in the config schema.
     const fullAndroid = {
       url: "http://localhost:3000",
       packageName: "com.example.app",

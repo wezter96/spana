@@ -1,4 +1,4 @@
-import { PNG } from "pngjs";
+import { pngjs } from "./png.js";
 
 export interface FocusRingOptions {
   /** Border box in CSS pixels relative to the screenshot origin. */
@@ -31,8 +31,8 @@ export function measureFocusRing(before: Uint8Array, after: Uint8Array, options:
     minCoverage > 1
   )
     throw new Error("Invalid focus ring geometry or coverage");
-  const a = PNG.sync.read(Buffer.from(before));
-  const b = PNG.sync.read(Buffer.from(after));
+  const a = pngjs().PNG.sync.read(Buffer.from(before));
+  const b = pngjs().PNG.sync.read(Buffer.from(after));
   if (a.width !== b.width || a.height !== b.height)
     throw new Error("Focus screenshots must have equal dimensions");
   const px = (v: number) => Math.round(v * scale);

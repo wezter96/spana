@@ -1,4 +1,4 @@
-import { z } from "zod";
+import * as z from "zod";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import { publicProcedure } from "../procedures.js";
