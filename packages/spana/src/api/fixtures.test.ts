@@ -7,9 +7,11 @@ import type { FlowContext } from "./flow.js";
 import type { RawDriverService } from "../drivers/raw-driver.js";
 import { DriverError } from "../errors.js";
 import { rejectionOf } from "../testing/rejection-of.js";
+import { runParallel } from "../core/parallel.js";
+import { selectShardFlows } from "../cli/shard-plan.js";
 
-function makeFakeContext(log: string[]): FlowContext {
-  const stubDriver: RawDriverService = {
+function makeStubDriver(): RawDriverService {
+  return {
     dumpHierarchy: Effect.succeed("{}"),
     tapAtCoordinate: () => Effect.void,
     doubleTapAtCoordinate: () => Effect.void,
@@ -36,6 +38,10 @@ function makeFakeContext(log: string[]): FlowContext {
     back: Effect.void,
     evaluate: () => Effect.fail(new DriverError({ message: "unused" })),
   };
+}
+
+function makeFakeContext(log: string[]): FlowContext {
+  const stubDriver = makeStubDriver();
   const coordCfg = {
     parse: () => ({ bounds: { x: 0, y: 0, width: 100, height: 100 }, children: [] }),
   };
@@ -68,6 +74,17 @@ function makeFakeContext(log: string[]): FlowContext {
     sessions: { open: () => Promise.reject(new Error("unused")) },
     skip: () => {
       throw new Error("skip");
+    },
+  };
+}
+
+function makeParallelEngineConfig() {
+  return {
+    appId: "com.example.app",
+    platform: "ios" as const,
+    autoLaunch: false,
+    coordinatorConfig: {
+      parse: () => ({ bounds: { x: 0, y: 0, width: 100, height: 100 }, children: [] }),
     },
   };
 }
@@ -168,5 +185,198 @@ describe("Composable lazy fixtures & named setups", () => {
     });
 
     expect(await rejectionOf(def.fn(makeFakeContext([])))).toContain("Circular fixture dependency");
+  });
+
+  test("initializes diamond dependencies once and unwinds them in strict LIFO order", async () => {
+    const events: string[] = [];
+    const diamondFlow = createFlowWithFixtures<{
+      base: string;
+      left: string;
+      right: string;
+      top: string;
+    }>({
+      fixtures: {
+        base: async (_ctx, use) => {
+          events.push("base:setup");
+          await use("base");
+          events.push("base:teardown");
+        },
+        left: async ({ base }, use) => {
+          events.push(`left:setup(${base})`);
+          await use("left");
+          events.push("left:teardown");
+        },
+        right: async ({ base }, use) => {
+          events.push(`right:setup(${base})`);
+          await use("right");
+          events.push("right:teardown");
+        },
+        top: async ({ left, right }, use) => {
+          events.push(`top:setup(${left},${right})`);
+          await use("top");
+          events.push("top:teardown");
+        },
+      },
+    });
+
+    const def = diamondFlow("diamond", async ({ top }) => {
+      events.push(`flow:run(${top})`);
+    });
+
+    await def.fn(makeFakeContext(events));
+    expect(events).toEqual([
+      "base:setup",
+      "left:setup(base)",
+      "right:setup(base)",
+      "top:setup(left,right)",
+      "flow:run(top)",
+      "top:teardown",
+      "right:teardown",
+      "left:teardown",
+      "base:teardown",
+    ]);
+  });
+
+  test("runs teardown for already initialized fixtures when a later nested fixture throws", async () => {
+    const events: string[] = [];
+    const nestedFailureFlow = createFlowWithFixtures<{ outer: string; inner: string }>({
+      fixtures: {
+        outer: async (_ctx, use) => {
+          events.push("outer:setup");
+          try {
+            await use("outer");
+          } finally {
+            events.push("outer:teardown");
+          }
+        },
+        inner: async (_ctx, _use) => {
+          events.push("inner:setup");
+          throw new Error("inner setup failed");
+        },
+      },
+    });
+
+    const def = nestedFailureFlow("nested failure", async ({ outer, inner }) => {
+      events.push(`flow:${outer}${inner}`);
+    });
+
+    expect(await rejectionOf(def.fn(makeFakeContext(events)))).toContain("inner setup failed");
+    expect(events).toEqual(["outer:setup", "inner:setup", "outer:teardown"]);
+  });
+
+  test("isolates fixture instances across parallel workers", async () => {
+    const events: string[] = [];
+    const seen: Array<{ flow: string; id: number; workerIndex: number }> = [];
+    let nextId = 0;
+    const parallelFlow = createFlowWithFixtures<{
+      resource: { id: number; workerIndex: number };
+    }>({
+      fixtures: {
+        resource: async (ctx, use) => {
+          const resource = { id: ++nextId, workerIndex: ctx.workerIndex };
+          events.push(`resource:setup:${resource.id}`);
+          await use(resource);
+          events.push(`resource:teardown:${resource.id}`);
+        },
+      },
+    });
+    const flows = ["alpha", "beta", "gamma", "delta"].map((flowName) =>
+      parallelFlow(flowName, async ({ resource }) => {
+        seen.push({ flow: flowName, id: resource.id, workerIndex: resource.workerIndex });
+        await new Promise((resolve) => setTimeout(resolve, 5));
+      }),
+    );
+
+    const result = await runParallel({
+      workers: [
+        {
+          id: "worker-a",
+          name: "Worker A",
+          driver: makeStubDriver(),
+          engineConfig: makeParallelEngineConfig(),
+        },
+        {
+          id: "worker-b",
+          name: "Worker B",
+          driver: makeStubDriver(),
+          engineConfig: makeParallelEngineConfig(),
+        },
+      ],
+      flows,
+    });
+
+    expect(result.failed).toBe(0);
+    expect(result.passed).toBe(4);
+    expect(seen).toHaveLength(4);
+    expect(new Set(seen.map((entry) => entry.id)).size).toBe(4);
+    expect(seen.every((entry) => entry.workerIndex === 0 || entry.workerIndex === 1)).toBe(true);
+    expect(events.filter((event) => event.startsWith("resource:setup"))).toHaveLength(4);
+    expect(events.filter((event) => event.startsWith("resource:teardown"))).toHaveLength(4);
+  });
+
+  test("tears down the failed flow fixture and does not initialize fixtures for bailed flows", async () => {
+    const events: string[] = [];
+    const bailingFlow = createFlowWithFixtures<{ resource: string }>({
+      fixtures: {
+        resource: async (_ctx, use) => {
+          events.push("resource:setup");
+          try {
+            await use("resource");
+          } finally {
+            events.push("resource:teardown");
+          }
+        },
+      },
+    });
+    const flows = [
+      bailingFlow("fails first", async ({ resource }) => {
+        expect(resource).toBe("resource");
+        throw new Error("flow failure");
+      }),
+      bailingFlow("bailed one", async () => {}),
+      bailingFlow("bailed two", async () => {}),
+    ];
+
+    const result = await runParallel({
+      workers: [
+        {
+          id: "worker-a",
+          name: "Worker A",
+          driver: makeStubDriver(),
+          engineConfig: makeParallelEngineConfig(),
+        },
+      ],
+      flows,
+      bail: 1,
+    });
+
+    expect(result.bailedOut).toBe(true);
+    expect(result.failed).toBe(1);
+    expect(
+      result.results.filter((entry) => entry.status === "skipped").length,
+    ).toBeGreaterThanOrEqual(1);
+    expect(events).toEqual(["resource:setup", "resource:teardown"]);
+  });
+
+  test("keeps fixture-backed flow identities exactly once across shard plans", async () => {
+    const shardedFlow = createFlowWithFixtures<{ resource: string }>({
+      fixtures: {
+        resource: async (_ctx, use) => {
+          await use("resource");
+        },
+      },
+    });
+    const flows = ["one", "two", "three", "four", "five"].map((flowName) =>
+      shardedFlow(flowName, async () => {}),
+    );
+    const options = { getName: (flow: (typeof flows)[number]) => flow.name };
+
+    const first = await selectShardFlows(flows, { current: 1, total: 2 }, options);
+    const second = await selectShardFlows(flows, { current: 2, total: 2 }, options);
+    const names = [...first.selected, ...second.selected].map((flow) => flow.name).toSorted();
+
+    expect(first.planId).toBe(second.planId);
+    expect(names).toEqual(["five", "four", "one", "three", "two"]);
+    expect(new Set(names).size).toBe(5);
   });
 });

@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import {
@@ -7,6 +7,7 @@ import {
   ReplaySession,
   buildReplayCacheKey,
   type AgentActExecutor,
+  type RecordedAction,
 } from "./replay-cache.js";
 import { rejectionOf } from "../testing/rejection-of.js";
 
@@ -29,6 +30,23 @@ import { Effect } from "effect";
 import { createPromiseApp, type PromiseApp } from "../api/app.js";
 import type { RawDriverService } from "../drivers/raw-driver.js";
 import { DriverError } from "../errors.js";
+
+function validEntry(key: string, goal = "submit payment") {
+  return {
+    schemaVersion: 1 as const,
+    key,
+    goal,
+    flowName: "checkout",
+    platform: "ios",
+    actions: [{ kind: "tap" as const, selector: { testID: "pay-btn" } }],
+    recordedAt: new Date().toISOString(),
+    verifiedBy: "toBeVisible",
+  };
+}
+
+function writeRawCacheJson(store: ReplayCacheStore, key: string, value: unknown): void {
+  writeFileSync(join(store.cacheDir, `${key}.json`), JSON.stringify(value), "utf-8");
+}
 
 function makeFakePromiseApp(overrides: Partial<PromiseApp>): PromiseApp {
   const stubDriver: RawDriverService = {
@@ -191,6 +209,144 @@ describe("Verified Replay Cache (.spana/cache) & --strict-cache", () => {
     });
     await brokenRun.act("submit payment");
     expect(brokenRun.markFailed()).toBe(1);
+    expect(store.get(key)).toBeNull();
+  });
+
+  test("treats partial writes, schema mismatches, malformed actions, and key mismatches as cache misses", () => {
+    const store = makeTempStore();
+    const partialKey = buildReplayCacheKey("checkout", "ios", "partial write");
+    writeFileSync(join(store.cacheDir, `${partialKey}.json`), '{"schemaVersion":1', "utf-8");
+    expect(store.get(partialKey)).toBeNull();
+
+    const schemaKey = buildReplayCacheKey("checkout", "ios", "schema mismatch");
+    writeRawCacheJson(store, schemaKey, { ...validEntry(schemaKey), schemaVersion: 2 });
+    expect(store.get(schemaKey)).toBeNull();
+
+    const actionKey = buildReplayCacheKey("checkout", "ios", "bad action");
+    writeRawCacheJson(store, actionKey, { ...validEntry(actionKey), actions: [{}] });
+    expect(store.get(actionKey)).toBeNull();
+
+    const mismatchKey = buildReplayCacheKey("checkout", "ios", "wrong embedded key");
+    writeRawCacheJson(store, mismatchKey, validEntry("embedded-other-key"));
+    expect(store.get(mismatchKey)).toBeNull();
+  });
+
+  test("rejects malformed variants of every recorded action kind", () => {
+    const store = makeTempStore();
+    const malformedActions = [
+      { kind: "tap" },
+      { kind: "doubleTap", selector: { testID: 42 } },
+      { kind: "doubleTap", selector: { testID: "pay-btn", css: "#pay" } },
+      { kind: "longPress", selector: null },
+      { kind: "scrollUntilVisible", selector: { anyOf: [{ testID: "ok" }, {}] } },
+      { kind: "inputText", text: 42 },
+      { kind: "inputText", text: "secret", secretRefs: "TOKEN" },
+      { kind: "pressKey" },
+      { kind: "scroll", direction: "diagonal" },
+      { kind: "openLink", url: 42 },
+      { kind: "explode", selector: { testID: "pay-btn" } },
+    ];
+
+    for (const [index, action] of malformedActions.entries()) {
+      const key = buildReplayCacheKey("checkout", "ios", `malformed action ${index}`);
+      writeRawCacheJson(store, key, { ...validEntry(key), actions: [action] });
+      expect(store.get(key)).toBeNull();
+    }
+  });
+
+  test("accepts every serializable recorded action kind and rejects deep selector bombs", () => {
+    const store = makeTempStore();
+    const validActions: RecordedAction[] = [
+      { kind: "tap", selector: { testID: "pay-btn" } },
+      { kind: "doubleTap", selector: "Pay" },
+      { kind: "longPress", selector: { role: "button", name: "Pay" } },
+      { kind: "scrollUntilVisible", selector: { anyOf: [{ testID: "pay-btn" }, { text: "Pay" }] } },
+      { kind: "inputText", text: "{{secret:TOKEN}}", secretRefs: ["TOKEN"] },
+      { kind: "pressKey", key: "Enter" },
+      { kind: "scroll", direction: "down" },
+      { kind: "openLink", url: "https://example.com" },
+    ];
+
+    for (const [index, action] of validActions.entries()) {
+      const key = buildReplayCacheKey("checkout", "ios", `valid action ${index}`);
+      writeRawCacheJson(store, key, { ...validEntry(key), actions: [action] });
+      expect(store.get(key)?.actions).toEqual([action]);
+    }
+
+    let selectorBomb: Record<string, unknown> = { testID: "leaf" };
+    for (let depth = 0; depth < 80; depth++) selectorBomb = { anyOf: [selectorBomb] };
+    const bombKey = buildReplayCacheKey("checkout", "ios", "selector bomb");
+    writeRawCacheJson(store, bombKey, {
+      ...validEntry(bombKey),
+      actions: [{ kind: "tap", selector: selectorBomb }],
+    });
+    expect(store.get(bombKey)).toBeNull();
+  });
+
+  test("strict mode misses rather than replaying a recording for a different goal or flow", async () => {
+    const store = makeTempStore();
+    const key = buildReplayCacheKey("checkout", "ios", "submit payment");
+    store.set({ ...validEntry(key), goal: "cancel payment" });
+
+    const app = makeFakePromiseApp({
+      tap: async () => {
+        throw new Error("replay must not run for a tuple mismatch");
+      },
+    });
+    const strictRun = new ReplaySession({
+      flowName: "checkout",
+      platform: "ios",
+      app,
+      store,
+      mode: "strict",
+    });
+
+    expect(await rejectionOf(strictRun.act("submit payment"))).toContain(
+      "Strict replay cache miss",
+    );
+  });
+
+  test("replays when only surrounding goal whitespace changes", async () => {
+    const store = makeTempStore();
+    const key = buildReplayCacheKey("checkout", "ios", "submit payment");
+    store.set(validEntry(key));
+    const app = makeFakePromiseApp({
+      tap: async () => {},
+    });
+    const strictRun = new ReplaySession({
+      flowName: "checkout",
+      platform: "ios",
+      app,
+      store,
+      mode: "strict",
+    });
+
+    const outcome = await strictRun.act("  submit payment  ");
+    expect(outcome.status).toBe("replayed");
+  });
+
+  test("markFailed discards an unverified live recording instead of persisting it", async () => {
+    const store = makeTempStore();
+    const app = makeFakePromiseApp({});
+    const run = new ReplaySession({
+      flowName: "checkout",
+      platform: "ios",
+      app,
+      store,
+      mode: "read-write",
+      executor: {
+        async act() {
+          return { actions: [{ kind: "tap", selector: { testID: "pay-btn" } }] };
+        },
+      },
+    });
+
+    const outcome = await run.act("submit payment");
+    expect(outcome.writeStatus).toBe("unconfirmed");
+    const key = buildReplayCacheKey("checkout", "ios", "submit payment");
+    expect(store.get(key)).toBeNull();
+
+    run.markFailed(new Error("post-action assertion failed"));
     expect(store.get(key)).toBeNull();
   });
 });

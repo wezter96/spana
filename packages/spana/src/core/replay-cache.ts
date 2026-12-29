@@ -1,7 +1,7 @@
 import { ifDefined } from "./compact.js";
 import { readReplayState, changedControls, checkReplayEnd } from "./replay-state.js";
 import { Option, Predicate, Result, Schema } from "effect";
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { createHash } from "node:crypto";
 import type { ExtendedSelector } from "../schemas/selector.js";
@@ -10,11 +10,147 @@ import { asOptString, isRecord } from "./type-guards.js";
 
 const ReplayCacheJsonSchema = Schema.fromJsonString(Schema.JsonObject);
 
+const MAX_SERIALIZED_SELECTOR_DEPTH = 24;
+const SYSTEM_UI_ELEMENT_TYPES = new Set([
+  "textField",
+  "secureTextField",
+  "button",
+  "switch",
+  "link",
+  "text",
+]);
+
+function isFiniteNumber(value: unknown): value is number {
+  return typeof value === "number" && Number.isFinite(value);
+}
+
+function isOptionalBoolean(value: unknown): boolean {
+  return value === undefined || typeof value === "boolean";
+}
+
+function isOptionalString(value: unknown): boolean {
+  return value === undefined || typeof value === "string";
+}
+
+function isValidSerializedSelector(value: unknown, depth = 0): boolean {
+  if (typeof value === "string") return true;
+  if (!isRecord(value) || depth > MAX_SERIALIZED_SELECTOR_DEPTH) return false;
+
+  if ("point" in value) {
+    const point = value["point"];
+    return isRecord(point) && isFiniteNumber(point["x"]) && isFiniteNumber(point["y"]);
+  }
+
+  if ("selector" in value) {
+    if (!isValidSerializedSelector(value["selector"], depth + 1)) return false;
+    for (const key of ["below", "above", "leftOf", "rightOf", "childOf"] as const) {
+      if (value[key] !== undefined && !isValidSerializedSelector(value[key], depth + 1)) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  let primaryCount = 0;
+  const stringPrimaries = [
+    "testID",
+    "text",
+    "accessibilityLabel",
+    "label",
+    "placeholder",
+    "altText",
+    "title",
+    "role",
+    "css",
+  ] as const;
+  for (const key of stringPrimaries) {
+    if (value[key] === undefined) continue;
+    primaryCount++;
+    if (typeof value[key] !== "string") return false;
+  }
+  if (value["type"] !== undefined) {
+    primaryCount++;
+    if (typeof value["type"] !== "string" || !SYSTEM_UI_ELEMENT_TYPES.has(value["type"])) {
+      return false;
+    }
+  }
+  for (const key of ["anyOf", "allOf"] as const) {
+    if (value[key] === undefined) continue;
+    primaryCount++;
+    const nested = value[key];
+    if (
+      !Array.isArray(nested) ||
+      !nested.every((selector) => isValidSerializedSelector(selector, depth + 1))
+    ) {
+      return false;
+    }
+  }
+  if (primaryCount !== 1) return false;
+
+  for (const key of ["within", "frame", "has", "hasNot"] as const) {
+    if (value[key] !== undefined && !isValidSerializedSelector(value[key], depth + 1)) {
+      return false;
+    }
+  }
+  if (!isOptionalString(value["hasText"]) || !isOptionalString(value["hasNotText"])) return false;
+  if (!isOptionalString(value["name"])) return false;
+  if (value["nth"] !== undefined && !Number.isInteger(value["nth"])) return false;
+  if (value["level"] !== undefined && !Number.isInteger(value["level"])) return false;
+  for (const key of [
+    "first",
+    "last",
+    "systemUI",
+    "exact",
+    "pressed",
+    "checked",
+    "selected",
+    "expanded",
+    "disabled",
+    "includeHidden",
+  ] as const) {
+    if (!isOptionalBoolean(value[key])) return false;
+  }
+  return true;
+}
+
+function isRecordedAction(value: unknown): value is RecordedAction {
+  if (!isRecord(value)) return false;
+  switch (value["kind"]) {
+    case "tap":
+    case "doubleTap":
+    case "longPress":
+    case "scrollUntilVisible":
+      return isValidSerializedSelector(value["selector"]);
+    case "inputText": {
+      const secretRefs = value["secretRefs"];
+      return (
+        typeof value["text"] === "string" &&
+        (secretRefs === undefined ||
+          (Array.isArray(secretRefs) && secretRefs.every((name) => typeof name === "string")))
+      );
+    }
+    case "pressKey":
+      return typeof value["key"] === "string";
+    case "scroll":
+      return (
+        value["direction"] === "up" ||
+        value["direction"] === "down" ||
+        value["direction"] === "left" ||
+        value["direction"] === "right"
+      );
+    case "openLink":
+      return typeof value["url"] === "string";
+    default:
+      return false;
+  }
+}
+
 function isReplayCacheEntry(value: unknown): value is ReplayCacheEntry {
   return (
     isRecord(value) &&
     value["schemaVersion"] === 1 &&
     Array.isArray(value["actions"]) &&
+    value["actions"].every(isRecordedAction) &&
     (value["startRoute"] === undefined || typeof value["startRoute"] === "string") &&
     (value["verificationMs"] === undefined ||
       (typeof value["verificationMs"] === "number" &&
@@ -135,6 +271,19 @@ export function buildReplayCacheKey(flowName: string, platform: string, goal: st
   return `${slug || "flow"}-${platform}-${hash}`;
 }
 
+let cacheWriteCounter = 0;
+
+function writeFileAtomically(path: string, content: string): void {
+  const tempPath = `${path}.${process.pid}.${++cacheWriteCounter}.tmp`;
+  try {
+    writeFileSync(tempPath, content, "utf-8");
+    renameSync(tempPath, path);
+  } catch (error) {
+    rmSync(tempPath, { force: true });
+    throw error;
+  }
+}
+
 /** Disk-backed replay cache store (default directory: `.spana/cache`). */
 export class ReplayCacheStore {
   readonly cacheDir: string;
@@ -153,13 +302,15 @@ export class ReplayCacheStore {
     const raw = Result.getOrUndefined(Result.try(() => readFileSync(p, "utf-8")));
     if (raw === undefined) return null;
     const decoded = Schema.decodeOption(ReplayCacheJsonSchema)(raw);
-    return Option.isSome(decoded) && isReplayCacheEntry(decoded.value) ? decoded.value : null;
+    return Option.isSome(decoded) && isReplayCacheEntry(decoded.value) && decoded.value.key === key
+      ? decoded.value
+      : null;
   }
 
   set(entry: ReplayCacheEntry): void {
     const p = this.filePath(entry.key);
     mkdirSync(dirname(p), { recursive: true });
-    writeFileSync(p, JSON.stringify(entry, null, 2), "utf-8");
+    writeFileAtomically(p, JSON.stringify(entry, null, 2));
   }
 
   delete(key: string): boolean {
@@ -304,7 +455,14 @@ export class ReplaySession {
     this.signal?.throwIfAborted();
     const goal = normalize(liveGoal);
     const key = buildReplayCacheKey(this.flowName, this.platform, goal);
-    const cached = this.mode === "off" || this.mode === "refresh" ? null : this.store.get(key);
+    const stored = this.mode === "off" || this.mode === "refresh" ? null : this.store.get(key);
+    const cached =
+      stored &&
+      stored.goal.trim() === goal.trim() &&
+      stored.flowName === this.flowName &&
+      stored.platform === this.platform
+        ? stored
+        : null;
 
     // 1. Try deterministic replay first (zero LLM calls)
     if (cached && cached.actions.length > 0) {
