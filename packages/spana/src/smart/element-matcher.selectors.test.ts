@@ -94,6 +94,12 @@ describe("text selectors", () => {
     expect(matchesSelector(el({}), { text: "x" })).toBe(false);
     expect(matchesSelector(el({}), "x")).toBe(false);
   });
+  test("every normalized whitespace separator counts as one space", () => {
+    for (const separator of ["\t", "\n", "\r", "\v", "\f", "\u00a0", "\u202f", "  "]) {
+      expect(matchesSelector(el({ text: `Pay${separator}now` }), { text: "pay now" })).toBe(true);
+    }
+    expect(matchesSelector(el({ text: "Pay\u0008now" }), { text: "pay now" })).toBe(false);
+  });
   test("accessibilityLabel and testID compare exactly", () => {
     expect(
       matchesSelector(el({ accessibilityLabel: "Close" }), { accessibilityLabel: "Close" }),
@@ -230,8 +236,11 @@ describe("selector modifiers", () => {
     );
     expect(ids(findElements(root, { text: "row", first: true }))).toEqual(["x"]);
     expect(ids(findElements(root, { text: "row", last: true }))).toEqual(["z"]);
+    expect(ids(findElements(root, { text: "row", nth: 0 }))).toEqual(["x"]);
     expect(ids(findElements(root, { text: "row", nth: 1 }))).toEqual(["y"]);
+    expect(ids(findElements(root, { text: "row", nth: 2 }))).toEqual(["z"]);
     expect(ids(findElements(root, { text: "row", nth: -1 }))).toEqual(["z"]);
+    expect(ids(findElements(root, { text: "row", nth: -3 }))).toEqual(["x"]);
     expect(ids(findElements(root, { text: "row", nth: 3 }))).toEqual([]);
     expect(ids(findElements(root, { text: "row", nth: -4 }))).toEqual([]);
     expect(ids(findElements(root, { text: "none", first: true }))).toEqual([]);
@@ -296,6 +305,21 @@ describe("relative selectors", () => {
     expect(findElementExtended(grid, { selector: "cell", above: "anchor" })?.id).toBe("cell4");
     expect(findElementExtended(grid, { selector: "cell", leftOf: "anchor" })?.id).toBe("cell6");
     expect(findElementExtended(grid, { selector: "cell", rightOf: "anchor" })?.id).toBe("cell8");
+  });
+  test("touching edges count as below, above, leftOf and rightOf", () => {
+    const touching = tree(
+      box("anchor", 50, 50),
+      box("below", 50, 60),
+      box("above", 50, 40),
+      box("left", 40, 50),
+      box("right", 60, 50),
+    );
+    expect(findElementExtended(touching, { selector: "below", below: "anchor" })?.id).toBe("below");
+    expect(findElementExtended(touching, { selector: "above", above: "anchor" })?.id).toBe("above");
+    expect(findElementExtended(touching, { selector: "left", leftOf: "anchor" })?.id).toBe("left");
+    expect(findElementExtended(touching, { selector: "right", rightOf: "anchor" })?.id).toBe(
+      "right",
+    );
   });
   test("rightOf picks the element in the anchor's row, not one further down with a smaller x", () => {
     // Settings row: "Sound" label, its switch far right; a nav-bar button sits lower and nearer in x.
