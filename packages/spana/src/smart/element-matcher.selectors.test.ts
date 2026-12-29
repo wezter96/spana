@@ -209,6 +209,30 @@ describe("other selector kinds", () => {
     expect(matchesSelector(el({ id: "c", text: "go" }), both)).toBe(false);
     expect(matchesSelector(el({ id: "b", text: "go" }), { allOf: [] })).toBe(false);
   });
+  test("composition branches apply their own positions before intersecting or unioning", () => {
+    const root = tree(
+      el({ id: "row-1", text: "row first" }),
+      el({ id: "row-2", text: "row second target" }),
+      el({ id: "row-3", text: "row third target" }),
+    );
+    expect(
+      ids(findElements(root, { allOf: [{ text: "row", first: true }, { text: "target" }] })),
+    ).toEqual([]);
+    expect(
+      ids(findElements(root, { allOf: [{ text: "row", last: true }, { text: "target" }] })),
+    ).toEqual(["row-3"]);
+    expect(
+      ids(
+        findElements(root, {
+          anyOf: [
+            { text: "row", first: true },
+            { text: "row", last: true },
+          ],
+        }),
+      ),
+    ).toEqual(["row-1", "row-3"]);
+  });
+
   test("point includes the edges of the bounds", () => {
     const e = el({ bounds: { x: 10, y: 20, width: 30, height: 40 } });
     expect(matchesSelector(e, { point: { x: 10, y: 20 } })).toBe(true);

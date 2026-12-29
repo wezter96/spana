@@ -54,6 +54,9 @@ const SYSTEM_UI_ELEMENT_TYPES: ReadonlyMap<string, ReadonlySet<string>> = new Ma
 type RoleSelector = Extract<ObjectSelector, { role: string }>;
 type NonPointObjectSelector = Exclude<ObjectSelector, { point: { x: number; y: number } }>;
 type RuntimeObjectSelector = Exclude<Selector, string>;
+type CompositionSelector =
+  | Extract<ObjectSelector, { anyOf: Selector[] }>
+  | Extract<ObjectSelector, { allOf: Selector[] }>;
 
 function isObjectSelector(selector: Selector): selector is RuntimeObjectSelector {
   return typeof selector === "object" && selector !== null && !Array.isArray(selector);
@@ -345,26 +348,94 @@ function isFirstOnlySelector(selector: Selector): boolean {
   return isObjectSelector(selector) && !("point" in selector) && Boolean(selector.first);
 }
 
-/** Find all elements matching a selector */
-export function findElements(root: Element, selector: Selector): Element[] {
+function isOperativeCompositionSelector(selector: Selector): selector is CompositionSelector {
+  if (!isObjectSelector(selector) || "point" in selector) return false;
+  if (
+    "testID" in selector ||
+    "text" in selector ||
+    "accessibilityLabel" in selector ||
+    "type" in selector ||
+    "role" in selector ||
+    "css" in selector
+  ) {
+    return false;
+  }
+  return (
+    ("anyOf" in selector && Array.isArray(selector.anyOf)) ||
+    ("allOf" in selector && Array.isArray(selector.allOf))
+  );
+}
+
+function unionBranchMatches(flat: readonly Element[], branches: readonly Element[][]): Element[] {
+  const union = new Set(branches.flat());
+  return flat.filter((element) => union.has(element));
+}
+
+function intersectBranchMatches(
+  flat: readonly Element[],
+  branches: readonly Element[][],
+): Element[] {
+  if (branches.length === 0) return [];
+  const sets = branches.map((branch) => new Set(branch));
+  return flat.filter((element) => sets.every((branch) => branch.has(element)));
+}
+
+function evaluateSimpleSelectorSet(root: Element, selector: Selector): Element[] {
   const skipAriaHidden = shouldSkipAriaHidden(selector);
   const matcher = compileSelectorMatcher(selector);
   const stopOnFirst = isFirstOnlySelector(selector);
-
   const matched: Element[] = [];
   const stack: Element[] = [root];
   while (stack.length > 0) {
-    const node = stack.pop();
-    if (!node) continue;
-    if (skipAriaHidden && node.attributes?.["aria-hidden"] === "true") continue;
-    if (matcher(node)) {
-      matched.push(node);
+    const element = stack.pop();
+    if (!element) continue;
+    if (skipAriaHidden && element.attributes?.["aria-hidden"] === "true") continue;
+    if (matcher(element)) {
+      matched.push(element);
       if (stopOnFirst) return matched;
     }
-    pushChildrenReversed(stack, node.children);
+    pushChildrenReversed(stack, element.children);
+  }
+  return sliceMatchedElements(matched, selector);
+}
+
+function evaluateSelectorSet(
+  root: Element,
+  flat: readonly Element[],
+  selector: Selector,
+  visiting: Set<object>,
+  depth: number,
+): Element[] {
+  if (!isOperativeCompositionSelector(selector) || visiting.has(selector) || depth >= 128) {
+    return evaluateSimpleSelectorSet(root, selector);
   }
 
-  return sliceMatchedElements(matched, selector);
+  visiting.add(selector);
+  try {
+    const branches = (
+      "anyOf" in selector && Array.isArray(selector.anyOf)
+        ? selector.anyOf
+        : "allOf" in selector && Array.isArray(selector.allOf)
+          ? selector.allOf
+          : []
+    ).map((branch) => evaluateSelectorSet(root, flat, branch, visiting, depth + 1));
+    let matched =
+      "anyOf" in selector && Array.isArray(selector.anyOf)
+        ? unionBranchMatches(flat, branches)
+        : intersectBranchMatches(flat, branches);
+    const modifierChecks = compileModifierChecks(selector, visiting, depth + 1);
+    if (modifierChecks.length > 0) {
+      matched = matched.filter((element) => modifierChecks.every((check) => check(element)));
+    }
+    return sliceMatchedElements(matched, selector);
+  } finally {
+    visiting.delete(selector);
+  }
+}
+
+/** Find all elements matching a selector */
+export function findElements(root: Element, selector: Selector): Element[] {
+  return evaluateSelectorSet(root, flattenElements(root), selector, new Set(), 0);
 }
 
 interface ElementPath {
