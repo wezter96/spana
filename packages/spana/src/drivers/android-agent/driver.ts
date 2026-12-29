@@ -282,12 +282,19 @@ function launchAndroidAppEffect(
       if (Option.isSome(reset)) return;
     }
 
+    const needsColdRestart =
+      Boolean(opts?.clearState) || !state.hasLaunchedOnce || state.appStopped;
+
     yield* agentEffect("Launch app failed", async () => {
       if (opts?.clearState || !opts?.deepLink) await domChannel?.disconnect().catch(() => {});
-      await launchWithAdb(state.serial, bundleId, opts, launchUI(state.client));
+      await launchWithAdb(state.serial, bundleId, opts, launchUI(state.client), undefined, {
+        coldRestart: needsColdRestart,
+      });
     });
 
-    yield* waitForAndroidReady(state.client, opts?.deepLink ? 500 : 800);
+    if (needsColdRestart || opts?.deepLink) {
+      yield* waitForAndroidReady(state.client, opts?.deepLink ? 500 : 800);
+    }
     state.hasLaunchedOnce = true;
     state.appStopped = false;
   });

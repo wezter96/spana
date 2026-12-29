@@ -259,10 +259,24 @@
         },
         {
           "runner": "Spana Android Lean Agent (AVD sokhem35, warm)",
-          "runsMs": [4745, 4637, 3116],
-          "medianMs": 4637,
+          "runsMs": [3313, 2824, 6758],
+          "medianMs": 3313,
           "passed": "6/6",
-          "note": "Warm on-device agent + reuseRunningApp: true (single shared app session, parity with WDIO/Appium)"
+          "note": "Warm on-device agent + reuseRunningApp: true (single shared app session, parity with WDIO/Appium; 5.07x faster than WDIO)"
+        },
+        {
+          "runner": "Spana Android Lean Agent (AVD sokhem35)",
+          "runsMs": [7849, 10517, 8566],
+          "medianMs": 8566,
+          "passed": "6/6",
+          "note": "Cold on-device app_process agent per CLI run + fresh Activity per flow via am start --activity-clear-task (1.96x faster than WDIO warm)"
+        },
+        {
+          "runner": "Spana Android Direct UiAutomator2 (AVD sokhem35)",
+          "runsMs": [10708, 11305, 9373],
+          "medianMs": 10708,
+          "passed": "6/6",
+          "note": "Zero Appium server; fresh Activity per flow + waitForIdleTimeout=0 (1.57x faster than WDIO warm)"
         },
         {
           "runner": "WebdriverIO + Appium UiAutomator2 (AVD sokhem35)",
@@ -271,20 +285,6 @@
           "coldFirstRunMs": 59503,
           "passed": "6/6",
           "note": "Single shared Appium session across all 6 Mocha tests; cold first run installs UiAutomator2 server APKs"
-        },
-        {
-          "runner": "Spana Android Lean Agent (AVD sokhem35)",
-          "runsMs": [17872, 19953, 13107],
-          "medianMs": 17872,
-          "passed": "6/6",
-          "note": "Per-flow lifecycle; cold on-device app_process agent per CLI run"
-        },
-        {
-          "runner": "Spana Android Direct UiAutomator2 (AVD sokhem35)",
-          "runsMs": [12577, 19309, 25348],
-          "medianMs": 19309,
-          "passed": "6/6",
-          "note": "Zero Appium server; per-flow lifecycle"
         },
         {
           "runner": "Argent e2e (AVD sokhem35)",

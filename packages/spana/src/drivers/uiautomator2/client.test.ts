@@ -71,6 +71,7 @@ describe("UiAutomator2 client", () => {
       { body: { value: null } },
       { body: { value: null } },
       { body: { value: null } },
+      { body: { value: null } },
     );
     const client = new UiAutomator2Client("127.0.0.1", port);
 
@@ -87,7 +88,16 @@ describe("UiAutomator2 client", () => {
         "appium:appPackage": "com.example.app",
       },
     });
+    expect(calls[1]?.path).toBe("/session/session-1/appium/settings");
     expect(JSON.parse(calls[1]?.body ?? "{}")).toEqual({
+      settings: {
+        waitForIdleTimeout: 0,
+        waitForSelectorTimeout: 0,
+        actionAcknowledgmentTimeout: 0,
+        scrollAcknowledgmentTimeout: 0,
+      },
+    });
+    expect(JSON.parse(calls[2]?.body ?? "{}")).toEqual({
       actions: [
         {
           type: "key",
@@ -101,16 +111,17 @@ describe("UiAutomator2 client", () => {
         },
       ],
     });
-    expect(JSON.parse(calls[2]?.body ?? "{}")).toEqual({
+    expect(JSON.parse(calls[3]?.body ?? "{}")).toEqual({
       keycode: 66,
     });
-    expect(calls[3]?.path).toBe("/session/session-1");
-    expect(calls[3]?.method).toBe("DELETE");
+    expect(calls[4]?.path).toBe("/session/session-1");
+    expect(calls[4]?.method).toBe("DELETE");
   });
 
   test("sendKeys skips unsupported emoji and sends remaining graphemes", async () => {
     queue.push(
       { body: { value: { sessionId: "session-2" } } },
+      { body: { value: null } },
       { body: { value: null } },
       { body: { value: null } },
     );
@@ -119,7 +130,7 @@ describe("UiAutomator2 client", () => {
     await client.createSession("com.example.app");
     await client.sendKeys("A👨‍👩‍👧‍👦e\u0301");
 
-    expect(JSON.parse(calls[1]?.body ?? "{}")).toEqual({
+    expect(JSON.parse(calls[2]?.body ?? "{}")).toEqual({
       actions: [
         {
           type: "key",
@@ -131,7 +142,7 @@ describe("UiAutomator2 client", () => {
         },
       ],
     });
-    expect(JSON.parse(calls[2]?.body ?? "{}")).toEqual({
+    expect(JSON.parse(calls[3]?.body ?? "{}")).toEqual({
       actions: [
         {
           type: "key",
@@ -148,6 +159,7 @@ describe("UiAutomator2 client", () => {
   test("surfaces embedded UiAutomator2 errors and non-OK request failures", async () => {
     queue.push(
       { body: { sessionId: "session-2", value: {} } },
+      { body: { value: null } },
       { body: { value: { error: "invalid element state", message: "bad tap" } } },
       { status: 404, body: { value: { message: "missing keyboard" } } },
     );

@@ -203,7 +203,21 @@ export class UiAutomator2Client {
     }
 
     this.sessionId = sessionId;
+    // Zero out UiAutomator2's internal idle/acknowledgment waits (defaults: 10s waitForIdleTimeout,
+    // 3s actionAcknowledgmentTimeout) which stall on live Compose animations and shaders. Spana's
+    // coordinator handles smart polling and waiting directly.
+    await this.updateSettings({
+      waitForIdleTimeout: 0,
+      waitForSelectorTimeout: 0,
+      actionAcknowledgmentTimeout: 0,
+      scrollAcknowledgmentTimeout: 0,
+    }).catch(() => {});
     return sessionId;
+  }
+
+  /** Update Appium UiAutomator2 server settings for the active session. */
+  async updateSettings(settings: Record<string, number | boolean | string>): Promise<void> {
+    await this.request("POST", this.sessionPath("/appium/settings"), { settings });
   }
 
   async deleteSession(): Promise<void> {

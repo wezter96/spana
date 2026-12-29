@@ -5,6 +5,7 @@ import {
   adbForegroundPackage,
   adbLaunchApp,
   adbOpenLink,
+  adbRestartActivity,
   type AdbCommandDeps,
 } from "../../device/android.js";
 import type { Element } from "../../schemas/element.js";
@@ -83,12 +84,25 @@ export async function launchWithAdb(
   opts: LaunchOptions | undefined,
   ui: LaunchUI,
   deps?: AdbCommandDeps,
+  launchState?: { coldRestart?: boolean },
 ): Promise<void> {
   if (opts?.clearState) adbClearApp(serial, pkg, deps);
   await launchInForeground(pkg, !!opts?.clearState, {
     ...ui,
     foreground: async () => adbForegroundPackage(serial, deps),
     start: async (retry) => {
+      if (!retry && !opts?.deepLink && !opts?.clearState && launchState?.coldRestart === false) {
+        adbRestartActivity(
+          serial,
+          pkg,
+          {
+            coldRestart: false,
+            ...(opts?.launchArguments ? { launchArguments: opts.launchArguments } : {}),
+          },
+          deps,
+        );
+        return;
+      }
       if ((!opts?.deepLink && !opts?.clearState) || (retry && opts?.clearState)) {
         adbForceStop(serial, pkg, deps);
       }
