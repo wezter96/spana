@@ -31,10 +31,43 @@ const CREDENTIAL_TOKEN_QUALIFIERS = new Set([
   "refresh",
   "id",
   "csrf",
+  "xsrf",
   "session",
   "api",
   "bearer",
   "jwt",
+  "private",
+  "secret",
+  "reset",
+  "recovery",
+  "verification",
+  "verify",
+  "invite",
+  "magic",
+  "client",
+  "service",
+  "user",
+  "app",
+  "bot",
+  "webhook",
+  "device",
+  "push",
+  "signing",
+  "sso",
+  "oidc",
+  "saml",
+  "github",
+  "gitlab",
+  "slack",
+  "npm",
+  "personal",
+  "pat",
+  "mfa",
+  "totp",
+  "otp",
+  "security",
+  "login",
+  "signup",
 ]);
 const CREDENTIAL_KEY_QUALIFIERS = new Set([
   "api",
@@ -55,11 +88,45 @@ const CREDENTIAL_KEY_QUALIFIERS = new Set([
   "ssh",
   "database",
   "db",
+  "browserstack",
+  "sauce",
+  "stripe",
+  "deploy",
+  "kms",
+  "gpg",
+  "pgp",
+  "tls",
+  "ssl",
+  "hmac",
+  "jwt",
+  "refresh",
+  "csrf",
+  "xsrf",
 ]);
-
-function normalizeKeyLabel(key: string): string {
-  return key.toLowerCase().replaceAll(/[._-]/g, "");
-}
+const NON_SECRET_TOKEN_PARENTS = new Set([
+  "design",
+  "theme",
+  "style",
+  "color",
+  "font",
+  "spacing",
+  "radius",
+  "border",
+  "layout",
+  "typography",
+  "shadow",
+  "elevation",
+  "opacity",
+  "motion",
+  "surface",
+  "icon",
+  "grid",
+  "size",
+  "breakpoint",
+  "zindex",
+  "duration",
+  "easing",
+]);
 
 function keyLabelWords(key: string): string[] {
   return key
@@ -71,6 +138,48 @@ function keyLabelWords(key: string): string[] {
     .filter((word) => word.length > 0);
 }
 
+function parseKeyLabel(key: string): { leafWords: string[]; parentLastWord: string | undefined } {
+  const dotIndex = key.lastIndexOf(".");
+  if (dotIndex < 0) {
+    return { leafWords: keyLabelWords(key), parentLastWord: undefined };
+  }
+  const parentWords = keyLabelWords(key.slice(0, dotIndex));
+  return {
+    leafWords: keyLabelWords(key.slice(dotIndex + 1)),
+    parentLastWord: parentWords.at(-1),
+  };
+}
+
+function hasCredentialSuffix(normalized: string, finalWord: string | undefined): boolean {
+  if (
+    finalWord === "key" ||
+    finalWord === "token" ||
+    finalWord === "secret" ||
+    finalWord === "password"
+  ) {
+    return true;
+  }
+  return (
+    normalized.endsWith("key") ||
+    normalized.endsWith("token") ||
+    normalized.endsWith("secret") ||
+    normalized.endsWith("password")
+  );
+}
+
+function isPublicKeyLabel(
+  leafWords: readonly string[],
+  normalized: string,
+  finalWord: string | undefined,
+  parentLastWord: string | undefined,
+): boolean {
+  if (normalized.startsWith("public") && normalized.endsWith("key")) return true;
+  return (
+    finalWord === "key" &&
+    (leafWords[0] === "public" || (leafWords.length === 1 && parentLastWord === "public"))
+  );
+}
+
 function hasEmbeddedCredentialQualifier(
   normalized: string,
   suffix: "token" | "key",
@@ -79,31 +188,52 @@ function hasEmbeddedCredentialQualifier(
   if (!normalized.endsWith(suffix)) return false;
   const prefix = normalized.slice(0, -suffix.length);
   for (const qualifier of qualifiers) {
-    if (prefix === qualifier || prefix.endsWith(qualifier)) return true;
+    if (prefix === qualifier) return true;
+    // Require >= 4 chars (or "api") for suffix matching so short words like "id"/"db"
+    // do not turn single-word labels such as gridtoken or fdbkey into false positives.
+    if ((qualifier === "api" || qualifier.length >= 4) && prefix.endsWith(qualifier)) return true;
   }
   return false;
 }
 
-function isCredentialKeyLabel(key: string): boolean {
-  const words = keyLabelWords(key);
-  const normalized = words.join("");
-  // Public keys are not secret merely because they are keys.
-  if (words[0] === "public" || (normalized.startsWith("public") && normalized.endsWith("key"))) {
+function isCredentialKeyLabel(
+  leafWords: readonly string[],
+  normalized: string,
+  finalWord: string | undefined,
+  parentLastWord: string | undefined,
+): boolean {
+  // Public keys are not secret merely because they are keys,
+  // but publicSecret / publicPassword / publicAuthToken must still redact.
+  if (isPublicKeyLabel(leafWords, normalized, finalWord, parentLastWord)) {
     return false;
   }
-  if (EXACT_CREDENTIAL_LABELS.has(normalized)) return true;
   // Labels ending in secret/password are credential-shaped even when qualified
-  // (`client_secret`, `db_password`); token/key need a credential qualifier so
-  // public design tokens and object keys do not become false positives.
-  const finalWord = words.at(-1);
-  if (finalWord === "secret" || finalWord === "password") return true;
-  const qualifiers = words.slice(0, -1);
-  const qualifier = qualifiers.at(-1);
+  // (`client_secret`, `db_password`, `clientsecret`); token/key need a credential
+  // qualifier so public design tokens and object keys do not become false positives.
+  if (
+    finalWord === "secret" ||
+    finalWord === "password" ||
+    normalized.endsWith("secret") ||
+    normalized.endsWith("password")
+  ) {
+    return true;
+  }
+  if (EXACT_CREDENTIAL_LABELS.has(normalized)) {
+    return !(
+      normalized === "token" &&
+      parentLastWord !== undefined &&
+      NON_SECRET_TOKEN_PARENTS.has(parentLastWord)
+    );
+  }
+  if (leafWords.length > 1) {
+    const qualifier = leafWords.at(-2);
+    if (qualifier === undefined) return false;
+    return (
+      (finalWord === "token" && CREDENTIAL_TOKEN_QUALIFIERS.has(qualifier)) ||
+      (finalWord === "key" && CREDENTIAL_KEY_QUALIFIERS.has(qualifier))
+    );
+  }
   return (
-    (finalWord === "token" &&
-      qualifier !== undefined &&
-      CREDENTIAL_TOKEN_QUALIFIERS.has(qualifier)) ||
-    (finalWord === "key" && qualifier !== undefined && CREDENTIAL_KEY_QUALIFIERS.has(qualifier)) ||
     hasEmbeddedCredentialQualifier(normalized, "token", CREDENTIAL_TOKEN_QUALIFIERS) ||
     hasEmbeddedCredentialQualifier(normalized, "key", CREDENTIAL_KEY_QUALIFIERS)
   );
@@ -127,11 +257,15 @@ function redactKeyValueSecrets(input: string): string {
     const rawValue =
       separator === undefined ? undefined : matchAt(KEY_VALUE_CHARS, input, valueStart);
     const value = rawValue?.replace(/\.+$/, "");
-    if (rawValue && value && value.length >= 8 && isCredentialKeyLabel(key)) {
-      const normalized = normalizeKeyLabel(key);
-      const dotted = value.includes(".");
-      const shouldRedact =
-        JWT_SHAPE.test(value) || (rawValue.length >= 16 && (!dotted || normalized !== "key"));
+    if (rawValue && value && value.length >= 8) {
+      const { leafWords, parentLastWord } = parseKeyLabel(key);
+      const normalized = leafWords.join("");
+      const finalWord = leafWords.at(-1);
+      const shouldRedact = JWT_SHAPE.test(value)
+        ? hasCredentialSuffix(normalized, finalWord)
+        : rawValue.length >= 16 &&
+          isCredentialKeyLabel(leafWords, normalized, finalWord, parentLastWord) &&
+          (!value.includes(".") || normalized !== "key");
       if (shouldRedact) {
         const valueEnd = valueStart + value.length;
         output += `${input.slice(cursor, valueStart)}${REDACTED}`;

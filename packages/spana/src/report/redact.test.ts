@@ -64,6 +64,44 @@ describe("createRedactor", () => {
     expect(r.redact("stripeApiKey=ABCDEFGHIJKLMNOP")).toBe("stripeApiKey=***");
     expect(r.redact("stripeapikey=ABCDEFGHIJKLMNOP")).toBe("stripeapikey=***");
     expect(r.redact("publicKey=ABCDEFGHIJKLMNOP")).toBe("publicKey=ABCDEFGHIJKLMNOP");
+    expect(r.redact("publickey=ABCDEFGHIJKLMNOP")).toBe("publickey=ABCDEFGHIJKLMNOP");
+    expect(r.redact("public.key=ABCDEFGHIJKLMNOP")).toBe("public.key=ABCDEFGHIJKLMNOP");
+    expect(r.redact("publicSecret=ABCDEFGHIJKLMNOP")).toBe("publicSecret=***");
+    expect(r.redact("public_password=ABCDEFGHIJKLMNOP")).toBe("public_password=***");
+    expect(r.redact("publicAuthToken=ABCDEFGHIJKLMNOP")).toBe("publicAuthToken=***");
+    expect(r.redact("publicKey=eyJhbGciOiJIUzI1NiJ9.payload.signature")).toBe("publicKey=***");
+    expect(r.redact("clientsecret=ABCDEFGHIJKLMNOP")).toBe("clientsecret=***");
+    expect(r.redact("dbpassword=ABCDEFGHIJKLMNOP")).toBe("dbpassword=***");
+    expect(r.redact("private_token=glpat-1234567890abcdef")).toBe("private_token=***");
+    expect(r.redact("reset_token=ABCDEFGHIJKLMNOP")).toBe("reset_token=***");
+    expect(r.redact("password_reset_token=ABCDEFGHIJKLMNOP")).toBe("password_reset_token=***");
+    expect(r.redact("github_token=ghp_1234567890abcdef")).toBe("github_token=***");
+    expect(r.redact("browserstack_key=ABCDEFGHIJKLMNOP")).toBe("browserstack_key=***");
+    expect(r.redact("response.token=ABCDEFGHIJKLMNOP")).toBe("response.token=***");
+    expect(r.redact("response.key=ABCDEFGHIJKLMNOP")).toBe("response.key=***");
+    expect(r.redact("response.key: checkout.payment.submit")).toBe(
+      "response.key: checkout.payment.submit",
+    );
+    expect(r.redact("body.token=eyJhbGciOiJIUzI1NiJ9.payload.signature")).toBe("body.token=***");
+    expect(r.redact("reset_token=eyJhbGciOiJIUzI1NiJ9.payload.signature")).toBe("reset_token=***");
+    expect(r.redact("design.token: color.background.primary")).toBe(
+      "design.token: color.background.primary",
+    );
+    expect(r.redact("gridToken: layout.grid.medium")).toBe("gridToken: layout.grid.medium");
+    expect(r.redact("gridtoken: layout.grid.medium")).toBe("gridtoken: layout.grid.medium");
+    expect(r.redact("solidToken: border.solid.thin")).toBe("solidToken: border.solid.thin");
+    expect(r.redact("fluidToken: spacing.fluid.large")).toBe("fluidToken: spacing.fluid.large");
+    expect(r.redact("androidToken: color.android.primary")).toBe(
+      "androidToken: color.android.primary",
+    );
+    expect(r.redact("theme_grid_token: layout.grid.md")).toBe("theme_grid_token: layout.grid.md");
+    expect(r.redact("validToken: state.valid.success")).toBe("validToken: state.valid.success");
+    expect(r.redact("fdb_key: schema.fdb.primary")).toBe("fdb_key: schema.fdb.primary");
+    expect(r.redact("idToken=ABCDEFGHIJKLMNOP")).toBe("idToken=***");
+    expect(r.redact("idtoken=ABCDEFGHIJKLMNOP")).toBe("idtoken=***");
+    expect(r.redact("db_key=ABCDEFGHIJKLMNOP")).toBe("db_key=***");
+    expect(r.redact("dbkey=ABCDEFGHIJKLMNOP")).toBe("dbkey=***");
+    expect(r.redact("compattoken: compat.mode.legacy")).toBe("compattoken: compat.mode.legacy");
     expect(r.redact("client_secret=ab12cd34ef56.gh78ij90kl12.mn34op56qr78")).toBe(
       "client_secret=***",
     );
