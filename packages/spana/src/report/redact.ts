@@ -196,16 +196,18 @@ function hasEmbeddedCredentialQualifier(
   return false;
 }
 
-function isCredentialKeyLabel(
+type CredentialLabelConfidence = "none" | "generic" | "high";
+
+function credentialKeyLabelConfidence(
   leafWords: readonly string[],
   normalized: string,
   finalWord: string | undefined,
   parentLastWord: string | undefined,
-): boolean {
+): CredentialLabelConfidence {
   // Public keys are not secret merely because they are keys,
   // but publicSecret / publicPassword / publicAuthToken must still redact.
   if (isPublicKeyLabel(leafWords, normalized, finalWord, parentLastWord)) {
-    return false;
+    return "none";
   }
   // Labels ending in secret/password are credential-shaped even when qualified
   // (`client_secret`, `db_password`, `clientsecret`); token/key need a credential
@@ -216,27 +218,30 @@ function isCredentialKeyLabel(
     normalized.endsWith("secret") ||
     normalized.endsWith("password")
   ) {
-    return true;
+    return "high";
   }
   if (EXACT_CREDENTIAL_LABELS.has(normalized)) {
-    return !(
+    if (
       normalized === "token" &&
       parentLastWord !== undefined &&
       NON_SECRET_TOKEN_PARENTS.has(parentLastWord)
-    );
+    ) {
+      return "none";
+    }
+    return normalized === "key" || normalized === "token" ? "generic" : "high";
   }
   if (leafWords.length > 1) {
     const qualifier = leafWords.at(-2);
-    if (qualifier === undefined) return false;
-    return (
-      (finalWord === "token" && CREDENTIAL_TOKEN_QUALIFIERS.has(qualifier)) ||
+    if (qualifier === undefined) return "none";
+    return (finalWord === "token" && CREDENTIAL_TOKEN_QUALIFIERS.has(qualifier)) ||
       (finalWord === "key" && CREDENTIAL_KEY_QUALIFIERS.has(qualifier))
-    );
+      ? "high"
+      : "none";
   }
-  return (
-    hasEmbeddedCredentialQualifier(normalized, "token", CREDENTIAL_TOKEN_QUALIFIERS) ||
+  return hasEmbeddedCredentialQualifier(normalized, "token", CREDENTIAL_TOKEN_QUALIFIERS) ||
     hasEmbeddedCredentialQualifier(normalized, "key", CREDENTIAL_KEY_QUALIFIERS)
-  );
+    ? "high"
+    : "none";
 }
 
 function matchAt(pattern: RegExp, input: string, index: number): string | undefined {
@@ -261,17 +266,19 @@ function redactKeyValueSecrets(input: string): string {
       const { leafWords, parentLastWord } = parseKeyLabel(key);
       const normalized = leafWords.join("");
       const finalWord = leafWords.at(-1);
-      const highConfidence =
-        finalWord === "secret" ||
-        finalWord === "password" ||
-        normalized.endsWith("secret") ||
-        normalized.endsWith("password");
-      const longEnough = highConfidence ? value.length >= 8 : value.length >= 16;
-      const shouldRedact = JWT_SHAPE.test(value)
-        ? hasCredentialSuffix(normalized, finalWord)
-        : longEnough &&
-          isCredentialKeyLabel(leafWords, normalized, finalWord, parentLastWord) &&
-          (!value.includes(".") || normalized !== "key");
+      const confidence = credentialKeyLabelConfidence(
+        leafWords,
+        normalized,
+        finalWord,
+        parentLastWord,
+      );
+      const longEnough = confidence === "high" ? value.length >= 8 : value.length >= 16;
+      const keyValueDelimiter = separator !== undefined && /[=:]/.test(separator);
+      const shouldRedact =
+        keyValueDelimiter &&
+        (JWT_SHAPE.test(value)
+          ? hasCredentialSuffix(normalized, finalWord)
+          : confidence !== "none" && longEnough && (!value.includes(".") || normalized !== "key"));
       if (shouldRedact) {
         const valueEnd = valueStart + value.length;
         output += `${input.slice(cursor, valueStart)}${REDACTED}`;
