@@ -246,23 +246,97 @@ function packageOwnerPattern(packageName: string): RegExp {
   return new RegExp(`(^|[\\s{=])${escapedPackage}(?:[/\\s}]|$)`);
 }
 
+const KNOWN_SYSTEM_WINDOW_PATTERN =
+  /\b(?:NotificationShade|StatusBar|NavigationBar\d*|ScreenDecorOverlay|Keyguard|LockScreen|Bouncer|VolumeDialog(?:Impl)?|AssistPreviewPanel|BiometricPrompt|PipMenu(?:Activity)?|Taskbar|EdgeBackGestureHandler|InputMethod|com\.android\.systemui|Application Not Responding|Application Error)\b/;
+
 function legacyInputTargetOwnership(output: string, packageName: string): boolean | undefined {
-  const target = /^\s*m(?:Cur)?Input(?:Method)?Target=.*$/m.exec(output)?.[0];
+  const target = /^\s*m(?:Cur|Ime)?Input(?:Method)?Target=.*$/m.exec(output)?.[0];
   return target === undefined ? undefined : packageOwnerPattern(packageName).test(target);
+}
+
+function containsPackageComponent(line: string): boolean {
+  return /[A-Za-z_][\w]*(?:\.[A-Za-z_][\w]*)+\//.test(line);
+}
+
+function isNullFocus(line: string): boolean {
+  return /(?:=|\s)null\s*$/.test(line);
 }
 
 function isOpaquePopupFocus(line: string): boolean {
   return /\bPopupWindow:/.test(line);
 }
 
-function focusedWindowOwnership(output: string, packageName: string): boolean {
-  const owner = packageOwnerPattern(packageName);
+function extractFocusedWindowToken(line: string): string | undefined {
+  return /Window\{([0-9a-fA-F]+)\s/.exec(line)?.[1];
+}
+
+function windowMetadataPackage(windowWindowsDump: string, token: string): string | undefined {
+  const lines = windowWindowsDump.split(/\r?\n/);
+  const headerPattern = new RegExp(`^\\s*(?:Window #\\d+\\s+)?Window\\{${token}\\b`);
+  const headerIndex = lines.findIndex((line) => headerPattern.test(line));
+  if (headerIndex === -1) return undefined;
+  const headerIndent = lines[headerIndex]?.match(/^\s*/)?.[0].length ?? 0;
+  for (let i = headerIndex + 1; i < lines.length; i += 1) {
+    const line = lines[i] ?? "";
+    if (!line.trim()) continue;
+    const indent = line.match(/^\s*/)?.[0].length ?? 0;
+    if (indent <= headerIndent) break;
+    const pkg = /\bpackage=([A-Za-z_][\w]*(?:\.[A-Za-z_][\w]*)+)\b/.exec(line)?.[1];
+    if (pkg) return pkg;
+  }
+  return undefined;
+}
+
+function resolveOpaqueFocusOwnership(
+  serial: string,
+  currentFocus: string[],
+  validatedPackage: string,
+  deps?: AdbCommandDeps,
+): boolean | undefined {
+  const tokens = currentFocus
+    .map(extractFocusedWindowToken)
+    .filter((token): token is string => token !== undefined);
+  const windowWindowsDump = runAdb(serial, ["shell", "dumpsys", "window", "windows"], deps);
+
+  for (const token of tokens) {
+    const ownerPkg = windowMetadataPackage(windowWindowsDump, token);
+    if (ownerPkg !== undefined) {
+      return ownerPkg === validatedPackage;
+    }
+  }
+  return legacyInputTargetOwnership(windowWindowsDump, validatedPackage);
+}
+
+function focusedWindowOwnership(
+  serial: string,
+  output: string,
+  packageName: string,
+  deps?: AdbCommandDeps,
+): boolean {
+  const validatedPackage = validateAndroidPackage(packageName);
+  const owner = packageOwnerPattern(validatedPackage);
   const currentFocus = [...output.matchAll(/^\s*mCurrentFocus=.*$/gm)].map((match) => match[0]);
   if (currentFocus.length > 0) {
     if (currentFocus.some((line) => owner.test(line))) return true;
-    // Allow fallback to mFocusedApp only for opaque PopupWindow titles; system overlays
-    // (NotificationShade, StatusBar, null) do not contain a pkg/cls component.
-    if (currentFocus.some((line) => !isOpaquePopupFocus(line))) return false;
+    if (
+      currentFocus.some(
+        (line) =>
+          isNullFocus(line) ||
+          containsPackageComponent(line) ||
+          KNOWN_SYSTEM_WINDOW_PATTERN.test(line),
+      )
+    ) {
+      return false;
+    }
+
+    // Opaque non-null focus titles (e.g. titled dialogs like Window{12abc u0 Search} or
+    // PopupWindow:<hex>) do not encode the owning package; check window/IME metadata first.
+    const resolved = resolveOpaqueFocusOwnership(serial, currentFocus, validatedPackage, deps);
+    if (resolved !== undefined) return resolved;
+
+    if (currentFocus.some((line) => !isOpaquePopupFocus(line))) {
+      throw new Error("adb: dumpsys window did not identify the focused window owner");
+    }
   }
 
   const focusedApp = [...output.matchAll(/^\s*mFocusedApp=.*$/gm)].map((match) => match[0]);
@@ -286,8 +360,10 @@ export function adbKeyboardShown(
   if (exactOwnership !== undefined) return exactOwnership;
 
   return focusedWindowOwnership(
+    serial,
     runAdb(serial, ["shell", "dumpsys window | grep -E 'mCurrentFocus|mFocusedApp'; true"], deps),
     packageName,
+    deps,
   );
 }
 

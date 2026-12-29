@@ -174,7 +174,7 @@ describe("execution.android.autoLaunch", () => {
   });
 });
 
-function fakeAdb(firstOutput: string, laterOutput = firstOutput) {
+function fakeAdb(...outputs: string[]) {
   const calls: string[][] = [];
   return {
     calls,
@@ -182,7 +182,7 @@ function fakeAdb(firstOutput: string, laterOutput = firstOutput) {
       adbPath: () => "adb",
       command: (_file: string, args: string[]) => {
         calls.push(args);
-        return calls.length === 1 ? firstOutput : laterOutput;
+        return outputs[Math.min(calls.length - 1, outputs.length - 1)] ?? "";
       },
     },
   };
@@ -292,6 +292,7 @@ describe("batched adb calls", () => {
     for (const overlay of [
       "Window{12abc u0 NotificationShade}",
       "Window{12abc u0 StatusBar}",
+      "Window{12abc u0 NavigationBar0}",
       "Window{12abc u0 com.android.systemui}",
       "null",
     ]) {
@@ -301,6 +302,46 @@ describe("batched adb calls", () => {
       );
       expect(adbKeyboardShown("emulator-5554", PKG, overlayFocus.deps)).toBe(false);
     }
+
+    const titledAppDialog = fakeAdb(
+      inputMethod,
+      `  mCurrentFocus=Window{12abc u0 Search}\n  mFocusedApp=AppWindowToken{1 token=Token{2 ActivityRecord{3 u0 ${PKG}/.MainActivity}}}\n`,
+      `  Window #7 Window{12abc u0 Search}:\n    mOwnerUid=10142 package=${PKG} appop=NONE\n  Window #8 Window{34def u0 Other}:\n    mOwnerUid=10143 package=com.other.app appop=NONE\n`,
+    );
+    expect(adbKeyboardShown("emulator-5554", PKG, titledAppDialog.deps)).toBe(true);
+    expect(titledAppDialog.calls).toEqual([
+      ["-s", "emulator-5554", "shell", "dumpsys", "input_method"],
+      [
+        "-s",
+        "emulator-5554",
+        "shell",
+        "dumpsys window | grep -E 'mCurrentFocus|mFocusedApp'; true",
+      ],
+      ["-s", "emulator-5554", "shell", "dumpsys", "window", "windows"],
+    ]);
+
+    const titledOtherDialog = fakeAdb(
+      inputMethod,
+      `  mCurrentFocus=Window{12abc u0 Search}\n  mFocusedApp=AppWindowToken{1 token=Token{2 ActivityRecord{3 u0 ${PKG}/.MainActivity}}}\n`,
+      `  Window #7 Window{12abc u0 Search}:\n    mOwnerUid=10143 package=com.other.app appop=NONE\n`,
+    );
+    expect(adbKeyboardShown("emulator-5554", PKG, titledOtherDialog.deps)).toBe(false);
+
+    const titledImeTarget = fakeAdb(
+      inputMethod,
+      `  mCurrentFocus=Window{12abc u0 Search}\n`,
+      `  mImeInputTarget=Window{12abc u0 ${PKG}/.MainActivity}\n`,
+    );
+    expect(adbKeyboardShown("emulator-5554", PKG, titledImeTarget.deps)).toBe(true);
+
+    const titledUnresolvable = fakeAdb(
+      inputMethod,
+      `  mCurrentFocus=Window{12abc u0 Search}\n  mFocusedApp=AppWindowToken{1 token=Token{2 ActivityRecord{3 u0 ${PKG}/.MainActivity}}}\n`,
+      "  Window #8 Window{34def u0 Other}:\n    mOwnerUid=10143 package=com.other.app appop=NONE\n",
+    );
+    expect(() => adbKeyboardShown("emulator-5554", PKG, titledUnresolvable.deps)).toThrow(
+      "focused window",
+    );
   });
 
   test("adbKeyboardShown rejects ambiguous, missing, or failing dumpsys keyboard state", () => {
