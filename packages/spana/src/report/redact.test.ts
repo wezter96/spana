@@ -50,6 +50,9 @@ describe("createRedactor", () => {
     expect(r.redact("borderRadiusToken: radius.button.medium")).toBe(
       "borderRadiusToken: radius.button.medium",
     );
+    expect(r.redact("authThemeToken: color.background.primary")).toBe(
+      "authThemeToken: color.background.primary",
+    );
     expect(r.redact("private_key=ABCDEFGHIJKLMNOP")).toBe("private_key=***");
     expect(r.redact("client_secret=ABCDEFGHIJKLMNOP")).toBe("client_secret=***");
     expect(r.redact("db_password=ABCDEFGHIJKLMNOP")).toBe("db_password=***");

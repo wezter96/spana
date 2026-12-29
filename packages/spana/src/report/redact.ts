@@ -98,9 +98,12 @@ function isCredentialKeyLabel(key: string): boolean {
   const finalWord = words.at(-1);
   if (finalWord === "secret" || finalWord === "password") return true;
   const qualifiers = words.slice(0, -1);
+  const qualifier = qualifiers.at(-1);
   return (
-    (finalWord === "token" && qualifiers.some((word) => CREDENTIAL_TOKEN_QUALIFIERS.has(word))) ||
-    (finalWord === "key" && qualifiers.some((word) => CREDENTIAL_KEY_QUALIFIERS.has(word))) ||
+    (finalWord === "token" &&
+      qualifier !== undefined &&
+      CREDENTIAL_TOKEN_QUALIFIERS.has(qualifier)) ||
+    (finalWord === "key" && qualifier !== undefined && CREDENTIAL_KEY_QUALIFIERS.has(qualifier)) ||
     hasEmbeddedCredentialQualifier(normalized, "token", CREDENTIAL_TOKEN_QUALIFIERS) ||
     hasEmbeddedCredentialQualifier(normalized, "key", CREDENTIAL_KEY_QUALIFIERS)
   );
