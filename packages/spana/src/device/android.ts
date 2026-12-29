@@ -236,7 +236,7 @@ export function hiddenApiPolicyCommand(action: "put" | "delete"): string {
  */
 
 /** Parse Android's `dumpsys input_method` keyboard visibility flag. */
-export function parseAndroidInputMethodShown(output: string, packageName?: string): boolean {
+function parseAndroidInputMethodShown(output: string, packageName?: string): boolean {
   const match = /^\s*mInputShown=(true|false)\s*$/m.exec(output);
   if (!match?.[1]) {
     throw new Error("adb: dumpsys input_method did not contain mInputShown");
