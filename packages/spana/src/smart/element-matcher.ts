@@ -482,8 +482,14 @@ function formatSelectorBase(sel: NonPointObjectSelector): string | undefined {
   if (identity !== undefined) return identity;
   if ("role" in sel) return formatRoleSelector(sel);
   if ("css" in sel) return `css: "${sel.css}"`;
-  if ("anyOf" in sel) return `or(${sel.anyOf.map(formatSimpleSelector).join(", ")})`;
-  if ("allOf" in sel) return `and(${sel.allOf.map(formatSimpleSelector).join(", ")})`;
+  if ("anyOf" in sel) {
+    const branches = Array.isArray(sel.anyOf) ? sel.anyOf : [];
+    return `or(${branches.map(formatSimpleSelector).join(", ")})`;
+  }
+  if ("allOf" in sel) {
+    const branches = Array.isArray(sel.allOf) ? sel.allOf : [];
+    return `and(${branches.map(formatSimpleSelector).join(", ")})`;
+  }
   return undefined;
 }
 
@@ -509,7 +515,13 @@ function formatSelectorModifiers(sel: SelectorModifiers): string[] {
 
 function formatSimpleSelector(sel: Selector): string {
   if (typeof sel === "string") return `"${sel}"`;
-  if ("point" in sel) return `point: (${sel.point.x}, ${sel.point.y})`;
+  if (!isRuntimeSelectorInput(sel)) return JSON.stringify(sel) ?? "undefined";
+  if ("point" in sel) {
+    const point: unknown = sel.point;
+    const x = isRecord(point) ? point["x"] : undefined;
+    const y = isRecord(point) ? point["y"] : undefined;
+    return `point: (${String(x)}, ${String(y)})`;
+  }
   const base = formatSelectorBase(sel);
   if (base === undefined) return JSON.stringify(sel);
   const mods = formatSelectorModifiers(sel);

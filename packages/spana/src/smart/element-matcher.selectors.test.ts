@@ -287,6 +287,19 @@ describe("selector modifiers", () => {
   });
 });
 
+describe("malformed selector formatting", () => {
+  test("formatSelector stays total for malformed conjunctions", () => {
+    expect(formatSelector(uncheckedCast<Selector>({ allOf: null }))).toBe("and()");
+    expect(formatSelector(uncheckedCast<Selector>({ allOf: [null, { testID: "x" }] }))).toBe(
+      'and(null, testID: "x")',
+    );
+    expect(formatSelector(uncheckedCast<Selector>({ anyOf: null }))).toBe("or()");
+    expect(formatSelector(uncheckedCast<Selector>({ point: null }))).toBe(
+      "point: (undefined, undefined)",
+    );
+  });
+});
+
 describe("findElement and findActionElement", () => {
   test("skips invisible, zero-size and off-screen matches", () => {
     const at = (id: string, x: number, y: number, w = 10, h = 10, o: Partial<Element> = {}) =>
