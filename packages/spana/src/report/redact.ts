@@ -273,7 +273,16 @@ function redactKeyValueSecrets(input: string): string {
         parentLastWord,
       );
       const longEnough = confidence === "high" ? value.length >= 8 : value.length >= 16;
-      const keyValueDelimiter = separator !== undefined && /[=:]/.test(separator);
+      const explicitKeyValueDelimiter = separator !== undefined && /[=:]/.test(separator);
+      // Console drivers flatten separate arguments with spaces. Treat a credential label
+      // followed by one terminal token as key/value, but not whitespace in the middle of
+      // prose such as "Password validation failed".
+      const terminalSpaceDelimitedValue =
+        separator !== undefined &&
+        !explicitKeyValueDelimiter &&
+        /^\s+$/.test(separator) &&
+        input.slice(valueStart + rawValue.length).trim().length === 0;
+      const keyValueDelimiter = explicitKeyValueDelimiter || terminalSpaceDelimitedValue;
       const shouldRedact =
         keyValueDelimiter &&
         (JWT_SHAPE.test(value)
