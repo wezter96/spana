@@ -430,8 +430,14 @@ function installSymlinkedCandidate(
   const storeModules = dirname(realpathSync(link));
   const slug = consumer === "." ? "root" : consumer.replaceAll(/[^a-z0-9]+/gi, "-");
   const ownStore = join(worktree, "node_modules/.spana-canary", slug);
-  rmSync(ownStore, { recursive: true, force: true });
   const ownModules = join(ownStore, "node_modules");
+  if (storeModules === ownModules) {
+    // Re-running on a cached install: keep peer-dependency symlinks intact and only swap spana-test.
+    rmSync(join(ownModules, "spana-test"), { recursive: true, force: true });
+    cpSync(extracted, join(ownModules, "spana-test"), { recursive: true });
+    return;
+  }
+  rmSync(ownStore, { recursive: true, force: true });
   mkdirSync(ownModules, { recursive: true });
   linkStoreSiblings(storeModules, ownModules);
   cpSync(extracted, join(ownModules, "spana-test"), { recursive: true });
