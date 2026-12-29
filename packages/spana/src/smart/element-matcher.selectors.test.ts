@@ -201,6 +201,13 @@ describe("other selector kinds", () => {
       false,
     );
   });
+  test("allOf matches only the intersection and an empty allOf never matches", () => {
+    const both = { allOf: [{ testID: "b" }, { text: "go" }] } satisfies Selector;
+    expect(matchesSelector(el({ id: "b", text: "go" }), both)).toBe(true);
+    expect(matchesSelector(el({ id: "b", text: "stop" }), both)).toBe(false);
+    expect(matchesSelector(el({ id: "c", text: "go" }), both)).toBe(false);
+    expect(matchesSelector(el({ id: "b", text: "go" }), { allOf: [] })).toBe(false);
+  });
   test("point includes the edges of the bounds", () => {
     const e = el({ bounds: { x: 10, y: 20, width: 30, height: 40 } });
     expect(matchesSelector(e, { point: { x: 10, y: 20 } })).toBe(true);
@@ -209,6 +216,17 @@ describe("other selector kinds", () => {
     expect(matchesSelector(e, { point: { x: 41, y: 30 } })).toBe(false);
     expect(matchesSelector(e, { point: { x: 20, y: 19 } })).toBe(false);
     expect(matchesSelector(e, { point: { x: 20, y: 61 } })).toBe(false);
+  });
+  test("point rejects non-finite coordinates", () => {
+    const e = el({ bounds: { x: 10, y: 20, width: 30, height: 40 } });
+    for (const point of [
+      { x: Number.NaN, y: 20 },
+      { x: 10, y: Number.NaN },
+      { x: Number.POSITIVE_INFINITY, y: 20 },
+      { x: 10, y: Number.NEGATIVE_INFINITY },
+    ]) {
+      expect(matchesSelector(e, { point })).toBe(false);
+    }
   });
 });
 
@@ -221,6 +239,12 @@ describe("selector modifiers", () => {
     expect(matchesSelector(e, { testID: "a", hasNotText: "send" })).toBe(true);
     expect(matchesSelector(el({ id: "a" }), { testID: "a", hasText: "x" })).toBe(false);
   });
+  test("multiple modifiers all have to pass", () => {
+    const e = el({ id: "a", text: "alpha beta" });
+    expect(matchesSelector(e, { testID: "a", hasText: "alpha", hasNotText: "beta" })).toBe(false);
+    expect(matchesSelector(e, { testID: "a", hasText: "alpha", hasNotText: "gamma" })).toBe(true);
+  });
+
   test("has and hasNot look at descendants only, not the element itself", () => {
     const e = el({ id: "a", text: "self", children: [el({ children: [el({ id: "deep" })] })] });
     expect(matchesSelector(e, { testID: "a", has: { testID: "deep" } })).toBe(true);

@@ -22,6 +22,16 @@ describe("splitGraphemes", () => {
     }
   });
 
+  test("falls back to code points when Intl itself is missing", () => {
+    const original = globalThis.Intl;
+    Reflect.deleteProperty(globalThis, "Intl");
+    try {
+      expect(splitGraphemes("a😀")).toEqual(["a", "😀"]);
+    } finally {
+      Reflect.set(globalThis, "Intl", original);
+    }
+  });
+
   test("joining the parts gives back the text", () => {
     fc.assert(
       fc.property(fc.string({ unit: "grapheme", maxLength: 40 }), (text) => {
