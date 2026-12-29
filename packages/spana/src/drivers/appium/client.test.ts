@@ -2,6 +2,7 @@ import { Predicate } from "effect";
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from "bun:test";
 import { createServer, type IncomingMessage, type Server } from "node:http";
 import { runEffectPromise } from "../../effect/runtime.js";
+import { rejectionOf } from "../../testing/rejection-of.js";
 import { createAppiumAndroidDriver } from "./android.js";
 import { AppiumClient } from "./client.js";
 
@@ -185,10 +186,10 @@ describe("Appium client", () => {
     const driver = await runEffectPromise(createAppiumAndroidDriver(client));
     if (!driver.isKeyboardShown) throw new Error("Expected keyboard visibility capability");
 
-    await expect(runEffectPromise(driver.isKeyboardShown)).rejects.toThrow(
+    expect(await rejectionOf(runEffectPromise(driver.isKeyboardShown))).toContain(
       "Expected boolean from is_keyboard_shown",
     );
-    await expect(runEffectPromise(driver.isKeyboardShown)).rejects.toThrow(
+    expect(await rejectionOf(runEffectPromise(driver.isKeyboardShown))).toContain(
       "Expected boolean from is_keyboard_shown",
     );
   });
