@@ -234,6 +234,21 @@ export function hiddenApiPolicyCommand(action: "put" | "delete"): string {
  * App lifecycle state in one `adb shell` call. The script always exits 0, since `pidof` and
  * `grep` exit 1 on no match and adb would turn that into a thrown error.
  */
+
+/** Parse Android's `dumpsys input_method` keyboard visibility flag. */
+export function parseAndroidInputMethodShown(output: string): boolean {
+  const match = /^\s*mInputShown=(true|false)\s*$/m.exec(output);
+  if (!match?.[1]) {
+    throw new Error("adb: dumpsys input_method did not contain mInputShown");
+  }
+  return match[1] === "true";
+}
+
+/** Query the Android input-method service once for software-keyboard visibility. */
+export function adbKeyboardShown(serial: string, deps?: AdbCommandDeps): boolean {
+  return parseAndroidInputMethodShown(runAdb(serial, ["shell", "dumpsys", "input_method"], deps));
+}
+
 export function adbAppState(
   serial: string,
   packageName: string,

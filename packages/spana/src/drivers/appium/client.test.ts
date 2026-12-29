@@ -1,6 +1,8 @@
 import { Predicate } from "effect";
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from "bun:test";
 import { createServer, type IncomingMessage, type Server } from "node:http";
+import { runEffectPromise } from "../../effect/runtime.js";
+import { createAppiumAndroidDriver } from "./android.js";
 import { AppiumClient } from "./client.js";
 
 interface QueuedResponse {
@@ -151,6 +153,27 @@ describe("Appium client", () => {
     expect(calls[2]?.path).toBe("/session/s-2/appium/gestures/click");
     expect(JSON.parse(calls[2]?.body ?? "{}")).toEqual({
       offset: { x: 100, y: 200 },
+    });
+  });
+
+  test("Android keyboard visibility uses the Appium mobile protocol", async () => {
+    queue.push(
+      { body: { value: { sessionId: "s-keyboard", capabilities: {} } } },
+      { body: { value: true } },
+    );
+    const client = new AppiumClient(baseUrl);
+    await client.createSession({ platformName: "Android" });
+    const driver = await runEffectPromise(createAppiumAndroidDriver(client));
+    if (!driver.isKeyboardShown) throw new Error("Expected keyboard visibility capability");
+
+    const shown = await runEffectPromise(driver.isKeyboardShown);
+
+    expect(shown).toBe(true);
+    expect(calls[1]?.method).toBe("POST");
+    expect(calls[1]?.path).toBe("/session/s-keyboard/execute/sync");
+    expect(JSON.parse(calls[1]?.body ?? "{}")).toEqual({
+      script: "mobile: isKeyboardShown",
+      args: [{}],
     });
   });
 

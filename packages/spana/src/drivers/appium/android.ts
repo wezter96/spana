@@ -31,12 +31,14 @@ export function createAppiumAndroidDriver(
   client: AppiumClient,
   defaultBundleId?: string,
 ): Effect.Effect<RawDriverService, DriverError> {
-  const mobile = async (command: string, params: Record<string, unknown>) => {
-    await client.request("POST", client.sessionPath("/execute/sync"), {
+  const mobile = async <T = undefined>(
+    command: string,
+    params: Record<string, unknown>,
+  ): Promise<T> =>
+    client.request<T>("POST", client.sessionPath("/execute/sync"), {
       script: `mobile: ${command}`,
       args: [params],
     });
-  };
   const service: RawDriverService = {
     setGeolocation: (point) =>
       deviceEffect("setGeolocation", () => mobile("setGeolocation", { ...point })),
@@ -190,6 +192,10 @@ export function createAppiumAndroidDriver(
         await client.request("POST", client.sessionPath("/appium/device/hide_keyboard"));
       },
       catch: (e) => new DriverError({ message: `Hide keyboard failed: ${formatError(e)}` }),
+    }),
+    isKeyboardShown: Effect.tryPromise({
+      try: async () => Boolean(await mobile<unknown>("isKeyboardShown", {})),
+      catch: (e) => new DriverError({ message: `isKeyboardShown failed: ${formatError(e)}` }),
     }),
 
     // Queries

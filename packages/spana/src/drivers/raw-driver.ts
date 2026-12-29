@@ -445,6 +445,8 @@ export interface RawDriverService<_T extends string = string, R extends string =
     deltaY: number,
   ) => Effect.Effect<void, DriverError>;
   readonly hideKeyboard: Effect.Effect<void, DriverError>;
+  /** Whether the virtual keyboard is currently shown, when the driver can observe it. */
+  readonly isKeyboardShown?: Effect.Effect<boolean, DriverError>;
   readonly waitForNativeIdle?: (timeoutMs?: number) => Effect.Effect<void, DriverError>;
   /** Scroll a container natively until `selector` is fully visible (e.g. O-negative `reach`). */
   readonly scrollToElement?: (

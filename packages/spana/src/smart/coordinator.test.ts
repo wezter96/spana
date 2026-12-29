@@ -217,6 +217,130 @@ describe("coordinator", () => {
     expect(backCalls).toEqual([1]);
   });
 
+  test("dismissKeyboard takes no action when Android reports no keyboard", async () => {
+    let hideCalls = 0;
+    const backCalls: number[] = [];
+    const { driver } = createDriver([createElement()], {
+      getDeviceInfo: Effect.succeed({
+        ...deviceInfo,
+        platform: "android",
+        driverType: "uiautomator2",
+      }),
+      hideKeyboard: Effect.sync(() => {
+        hideCalls += 1;
+      }),
+      isKeyboardShown: Effect.succeed(false),
+      back: Effect.sync(() => {
+        backCalls.push(1);
+      }),
+    });
+    const coordinator = createCoordinator(driver, { parse });
+
+    await runEffectPromise(coordinator.dismissKeyboard());
+
+    expect(hideCalls).toBe(0);
+    expect(backCalls).toEqual([]);
+  });
+
+  test("dismissKeyboard presses back only while a keyboard is shown and verifies it is gone", async () => {
+    let hideCalls = 0;
+    const backCalls: number[] = [];
+    const keyboardStates = [true, true, false];
+    let keyboardReads = 0;
+    const { driver } = createDriver([createElement()], {
+      getDeviceInfo: Effect.succeed({
+        ...deviceInfo,
+        platform: "android",
+        driverType: "uiautomator2",
+      }),
+      hideKeyboard: Effect.gen(function* () {
+        hideCalls += 1;
+        return yield* new DriverError({ message: "native dismiss failed" });
+      }),
+      isKeyboardShown: Effect.sync(() => {
+        const shown = keyboardStates[Math.min(keyboardReads, keyboardStates.length - 1)] ?? false;
+        keyboardReads += 1;
+        return shown;
+      }),
+      back: Effect.sync(() => {
+        backCalls.push(1);
+      }),
+    });
+    const coordinator = createCoordinator(driver, { parse });
+
+    await runEffectPromise(coordinator.dismissKeyboard());
+
+    expect(hideCalls).toBe(1);
+    expect(backCalls).toEqual([1]);
+    expect(keyboardReads).toBe(3);
+  });
+
+  test("dismissKeyboard falls back to back when hideKeyboard leaves the keyboard visible", async () => {
+    let hideCalls = 0;
+    const backCalls: number[] = [];
+    const keyboardStates = [true, true, true, false];
+    let keyboardReads = 0;
+    const { driver } = createDriver([createElement()], {
+      getDeviceInfo: Effect.succeed({
+        ...deviceInfo,
+        platform: "android",
+        driverType: "uiautomator2",
+      }),
+      hideKeyboard: Effect.sync(() => {
+        hideCalls += 1;
+      }),
+      isKeyboardShown: Effect.sync(() => {
+        const shown = keyboardStates[Math.min(keyboardReads, keyboardStates.length - 1)] ?? false;
+        keyboardReads += 1;
+        return shown;
+      }),
+      back: Effect.sync(() => {
+        backCalls.push(1);
+      }),
+    });
+    const coordinator = createCoordinator(driver, { parse });
+
+    await runEffectPromise(coordinator.dismissKeyboard());
+
+    expect(hideCalls).toBe(1);
+    expect(backCalls).toEqual([1]);
+    expect(keyboardReads).toBe(4);
+  });
+
+  test("dismissKeyboard fails when a visible keyboard remains after the fallback", async () => {
+    const { driver } = createDriver([createElement()], {
+      getDeviceInfo: Effect.succeed({
+        ...deviceInfo,
+        platform: "android",
+        driverType: "uiautomator2",
+      }),
+      hideKeyboard: Effect.fail(new DriverError({ message: "native dismiss failed" })),
+      isKeyboardShown: Effect.succeed(true),
+    });
+    const coordinator = createCoordinator(driver, { parse });
+
+    const result = await runEffectPromise(Effect.result(coordinator.dismissKeyboard()));
+
+    expect(unwrapFailure(result).message).toContain(
+      "back() reported success but the keyboard is still visible",
+    );
+  });
+
+  test("explicit back strategy does not press back when no keyboard is shown", async () => {
+    const backCalls: number[] = [];
+    const { driver } = createDriver([createElement()], {
+      isKeyboardShown: Effect.succeed(false),
+      back: Effect.sync(() => {
+        backCalls.push(1);
+      }),
+    });
+    const coordinator = createCoordinator(driver, { parse });
+
+    await runEffectPromise(coordinator.dismissKeyboard({ strategy: "back" }));
+
+    expect(backCalls).toEqual([]);
+  });
+
   test("backUntilVisible navigates back until the target appears", async () => {
     const backCalls: number[] = [];
     const { driver } = createDriver(

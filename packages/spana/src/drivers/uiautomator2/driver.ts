@@ -2,6 +2,7 @@ import { Effect, Option, Schedule, Schema } from "effect";
 import { DriverError, formatError } from "../../errors.js";
 import {
   adbAppState,
+  adbKeyboardShown,
   adbLaunchApp,
   adbForceStop,
   adbClearApp,
@@ -550,6 +551,9 @@ function buildUiAutomator2Service(state: UiAutomator2State): RawDriverService {
     pressKey: (key) =>
       ui2Effect("Press key failed", () => client.pressKeyCode(resolveAndroidKeyCode(key))),
     hideKeyboard: ui2Effect("Hide keyboard failed", () => client.hideKeyboard()),
+    isKeyboardShown: ui2Effect("Read keyboard visibility failed", async () =>
+      adbKeyboardShown(serial),
+    ),
 
     takeScreenshot: ui2Effect("Screenshot failed", async () => {
       const base64 = await client.getScreenshot();

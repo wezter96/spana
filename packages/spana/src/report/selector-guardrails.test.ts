@@ -56,6 +56,31 @@ describe("selector guardrails", () => {
     expect(warnings).toEqual([]);
   });
 
+  test("exactly half text selectors does not trigger the text-heavy warning", () => {
+    const steps: StepResult[] = [
+      { command: "tap", selector: { text: "Continue" }, status: "passed", durationMs: 50 },
+      { command: "tap", selector: { testID: "btn" }, status: "passed", durationMs: 50 },
+    ];
+
+    expect(analyzeStepQuality(steps).some((w) => w.rule === "text-heavy")).toBe(false);
+  });
+
+  test("systemUI labels are exempt from text-heavy counting", () => {
+    const steps: StepResult[] = [
+      { command: "tap", selector: { text: "Continue" }, status: "passed", durationMs: 50 },
+      {
+        command: "tap",
+        selector: { text: "Allow", systemUI: true },
+        status: "passed",
+        durationMs: 50,
+      },
+      { command: "tap", selector: { testID: "btn" }, status: "passed", durationMs: 50 },
+      { command: "tap", selector: { testID: "next" }, status: "passed", durationMs: 50 },
+    ];
+
+    expect(analyzeStepQuality(steps).some((w) => w.rule === "text-heavy")).toBe(false);
+  });
+
   test("ignores steps without selectors (inputText, pressKey)", () => {
     const steps: StepResult[] = [
       { command: "inputText", status: "passed", durationMs: 50 },

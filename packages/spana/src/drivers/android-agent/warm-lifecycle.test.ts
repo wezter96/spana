@@ -10,7 +10,12 @@ import type { FlowConfig, FlowDefinition } from "../../api/flow.js";
 import { buildEngineConfig } from "../../runtime/local.js";
 import { validateConfig } from "../../schemas/config.js";
 import { executeFlow, type EngineConfig } from "../../core/engine.js";
-import { adbAppState, hiddenApiPolicyCommand, setAndroidAnimations } from "../../device/android.js";
+import {
+  adbAppState,
+  adbKeyboardShown,
+  hiddenApiPolicyCommand,
+  setAndroidAnimations,
+} from "../../device/android.js";
 import { registerWarmDaemon } from "../../runtime/daemon-manager.js";
 import { isRecord } from "../../core/type-guards.js";
 import { setupAndroidAgent } from "./installer.js";
@@ -230,6 +235,20 @@ describe("batched adb calls", () => {
     const { calls, deps } = fakeAdb(output);
     expect(adbAppState("emulator-5554", PKG, deps)).toBe(expected);
     expect(calls).toHaveLength(1);
+  });
+
+  test.each([
+    ["Input Method List:\n  mInputShown=true\n  mShowExplicitlyRequested=true\n", true],
+    ["Input Method List:\n  mInputShown=false\n", false],
+  ] as const)("adbKeyboardShown parses mInputShown from one dumpsys call", (output, expected) => {
+    const { calls, deps } = fakeAdb(output);
+    expect(adbKeyboardShown("emulator-5554", deps)).toBe(expected);
+    expect(calls).toEqual([["-s", "emulator-5554", "shell", "dumpsys", "input_method"]]);
+  });
+
+  test("adbKeyboardShown rejects dumpsys output without mInputShown", () => {
+    const { deps } = fakeAdb("Input Method List:\n  mShowExplicitlyRequested=false\n");
+    expect(() => adbKeyboardShown("emulator-5554", deps)).toThrow("mInputShown");
   });
 
   test("adbAppState rejects a package name that could inject shell", () => {
