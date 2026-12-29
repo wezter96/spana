@@ -1,5 +1,6 @@
 // Edge cases the Stryker run (bun run mutation) showed no test covered.
 import { describe, expect, test } from "bun:test";
+import { uncheckedCast } from "../core/unchecked-generic.js";
 import type { Element } from "../schemas/element.js";
 import type { Selector } from "../schemas/selector.js";
 import {
@@ -93,6 +94,12 @@ describe("text selectors", () => {
     expect(matchesSelector(el({ text: "Please PAY NOW" }), { text: "pay now" })).toBe(true);
     expect(matchesSelector(el({}), { text: "x" })).toBe(false);
     expect(matchesSelector(el({}), "x")).toBe(false);
+  });
+  test("every normalized whitespace separator counts as one space", () => {
+    for (const separator of ["\t", "\n", "\r", "\v", "\f", "\u00a0", "\u202f", "  "]) {
+      expect(matchesSelector(el({ text: `Pay${separator}now` }), { text: "pay now" })).toBe(true);
+    }
+    expect(matchesSelector(el({ text: "Pay\u0008now" }), { text: "pay now" })).toBe(false);
   });
   test("accessibilityLabel and testID compare exactly", () => {
     expect(
@@ -195,6 +202,107 @@ describe("other selector kinds", () => {
       false,
     );
   });
+  test("allOf matches only the intersection and an empty allOf never matches", () => {
+    const both = { allOf: [{ testID: "b" }, { text: "go" }] } satisfies Selector;
+    expect(matchesSelector(el({ id: "b", text: "go" }), both)).toBe(true);
+    expect(matchesSelector(el({ id: "b", text: "stop" }), both)).toBe(false);
+    expect(matchesSelector(el({ id: "c", text: "go" }), both)).toBe(false);
+    expect(matchesSelector(el({ id: "b", text: "go" }), { allOf: [] })).toBe(false);
+  });
+  test("composition branches apply their own positions before intersecting or unioning", () => {
+    const root = tree(
+      el({ id: "row-1", text: "row first" }),
+      el({ id: "row-2", text: "row second target" }),
+      el({ id: "row-3", text: "row third target" }),
+    );
+    expect(
+      ids(findElements(root, { allOf: [{ text: "row", first: true }, { text: "target" }] })),
+    ).toEqual([]);
+    expect(
+      ids(findElements(root, { allOf: [{ text: "row", last: true }, { text: "target" }] })),
+    ).toEqual(["row-3"]);
+    expect(
+      ids(
+        findElements(root, {
+          anyOf: [
+            { text: "row", first: true },
+            { text: "row", last: true },
+          ],
+        }),
+      ),
+    ).toEqual(["row-1", "row-3"]);
+  });
+
+  test("composition evaluation stops at the nested selector depth limit", () => {
+    const target = el({ id: "target", children: [el({ id: "child" })] });
+    const root = tree(target);
+    let atLimitMinusOne: Selector = { testID: "target" };
+    for (let i = 0; i < 127; i += 1) atLimitMinusOne = { allOf: [atLimitMinusOne] };
+    const atLimit: Selector = { allOf: [atLimitMinusOne] };
+    expect(matchesSelector(target, atLimitMinusOne)).toBe(true);
+    expect(ids(findElements(root, atLimitMinusOne))).toEqual(["target"]);
+    expect(matchesSelector(target, atLimit)).toBe(false);
+    expect(findElements(root, atLimit)).toEqual([]);
+
+    let withModifier: Selector = { allOf: [{ testID: "target" }], has: { testID: "child" } };
+    for (let i = 0; i < 126; i += 1) withModifier = { allOf: [withModifier] };
+    expect(matchesSelector(target, withModifier)).toBe(true);
+    expect(ids(findElements(root, withModifier))).toEqual(["target"]);
+  });
+
+  test("hasNot fails closed when its operand exceeds the depth limit or cycles", () => {
+    const withChild = el({ id: "target", children: [el({ id: "child" })] });
+    const withoutChild = el({ id: "target" });
+    const wrapAllOf = (inner: Selector, levels: number): Selector => {
+      let wrapped = inner;
+      for (let i = 0; i < levels; i += 1) wrapped = { allOf: [wrapped] };
+      return wrapped;
+    };
+
+    // Depth 126: hasNot operand sits at depth 127 (< 128), so normal negation still applies.
+    const withinBudget = wrapAllOf({ testID: "target", hasNot: { testID: "child" } }, 126);
+    expect(matchesSelector(withChild, withinBudget)).toBe(false);
+    expect(findElements(tree(withChild), withinBudget)).toEqual([]);
+    expect(matchesSelector(withoutChild, withinBudget)).toBe(true);
+    expect(ids(findElements(tree(withoutChild), withinBudget))).toEqual(["target"]);
+
+    // Depth 127: hasNot operand sits at depth 128, so it must fail closed even without child.
+    const atCutoff = wrapAllOf({ testID: "target", hasNot: { testID: "child" } }, 127);
+    expect(matchesSelector(withChild, atCutoff)).toBe(false);
+    expect(findElements(tree(withChild), atCutoff)).toEqual([]);
+    expect(matchesSelector(withoutChild, atCutoff)).toBe(false);
+    expect(findElements(tree(withoutChild), atCutoff)).toEqual([]);
+
+    // Depth 126 composition whose hasNot branch exceeds depth 128 also fails closed.
+    const nestedComposition = wrapAllOf(
+      { allOf: [{ testID: "target" }], hasNot: { allOf: [{ testID: "child" }] } },
+      126,
+    );
+    expect(matchesSelector(withChild, nestedComposition)).toBe(false);
+    expect(findElements(tree(withChild), nestedComposition)).toEqual([]);
+    expect(matchesSelector(withoutChild, nestedComposition)).toBe(false);
+    expect(findElements(tree(withoutChild), nestedComposition)).toEqual([]);
+
+    // Double negation must not turn an unevaluable inner hasNot back into a match.
+    const container = el({ id: "container", children: [withChild] });
+    const doubleNegated = wrapAllOf(
+      { testID: "container", hasNot: { testID: "target", hasNot: { testID: "child" } } },
+      126,
+    );
+    expect(matchesSelector(container, doubleNegated)).toBe(false);
+    expect(findElements(tree(container), doubleNegated)).toEqual([]);
+
+    // Cyclic hasNot fails closed rather than negating a cycle sentinel into true.
+    const cyclic: Record<string, unknown> = { testID: "target" };
+    cyclic["hasNot"] = cyclic;
+    const cyclicSel = uncheckedCast<Selector>(cyclic);
+    const parentTarget = el({ id: "target", children: [el({ id: "target" })] });
+    expect(matchesSelector(parentTarget, cyclicSel)).toBe(false);
+    expect(findElements(tree(parentTarget), cyclicSel)).toEqual([]);
+    expect(matchesSelector(withoutChild, cyclicSel)).toBe(false);
+    expect(findElements(tree(withoutChild), cyclicSel)).toEqual([]);
+  });
+
   test("point includes the edges of the bounds", () => {
     const e = el({ bounds: { x: 10, y: 20, width: 30, height: 40 } });
     expect(matchesSelector(e, { point: { x: 10, y: 20 } })).toBe(true);
@@ -203,6 +311,17 @@ describe("other selector kinds", () => {
     expect(matchesSelector(e, { point: { x: 41, y: 30 } })).toBe(false);
     expect(matchesSelector(e, { point: { x: 20, y: 19 } })).toBe(false);
     expect(matchesSelector(e, { point: { x: 20, y: 61 } })).toBe(false);
+  });
+  test("point rejects non-finite coordinates", () => {
+    const e = el({ bounds: { x: 10, y: 20, width: 30, height: 40 } });
+    for (const point of [
+      { x: Number.NaN, y: 20 },
+      { x: 10, y: Number.NaN },
+      { x: Number.POSITIVE_INFINITY, y: 20 },
+      { x: 10, y: Number.NEGATIVE_INFINITY },
+    ]) {
+      expect(matchesSelector(e, { point })).toBe(false);
+    }
   });
 });
 
@@ -215,6 +334,25 @@ describe("selector modifiers", () => {
     expect(matchesSelector(e, { testID: "a", hasNotText: "send" })).toBe(true);
     expect(matchesSelector(el({ id: "a" }), { testID: "a", hasText: "x" })).toBe(false);
   });
+  test("malformed exclusion filters fail closed", () => {
+    const e = el({
+      id: "a",
+      text: "alpha beta",
+      children: [el({ id: "deep", text: "alpha beta" })],
+    });
+    expect(matchesSelector(e, uncheckedCast<Selector>({ testID: "a", hasNotText: null }))).toBe(
+      false,
+    );
+    expect(matchesSelector(e, uncheckedCast<Selector>({ testID: "a", hasNot: null }))).toBe(false);
+    expect(matchesSelector(e, uncheckedCast<Selector>({ testID: "a", hasNot: [] }))).toBe(false);
+  });
+
+  test("multiple modifiers all have to pass", () => {
+    const e = el({ id: "a", text: "alpha beta" });
+    expect(matchesSelector(e, { testID: "a", hasText: "alpha", hasNotText: "beta" })).toBe(false);
+    expect(matchesSelector(e, { testID: "a", hasText: "alpha", hasNotText: "gamma" })).toBe(true);
+  });
+
   test("has and hasNot look at descendants only, not the element itself", () => {
     const e = el({ id: "a", text: "self", children: [el({ children: [el({ id: "deep" })] })] });
     expect(matchesSelector(e, { testID: "a", has: { testID: "deep" } })).toBe(true);
@@ -230,13 +368,69 @@ describe("selector modifiers", () => {
     );
     expect(ids(findElements(root, { text: "row", first: true }))).toEqual(["x"]);
     expect(ids(findElements(root, { text: "row", last: true }))).toEqual(["z"]);
+    expect(ids(findElements(root, { text: "row", nth: 0 }))).toEqual(["x"]);
     expect(ids(findElements(root, { text: "row", nth: 1 }))).toEqual(["y"]);
+    expect(ids(findElements(root, { text: "row", nth: 2 }))).toEqual(["z"]);
     expect(ids(findElements(root, { text: "row", nth: -1 }))).toEqual(["z"]);
+    expect(ids(findElements(root, { text: "row", nth: -3 }))).toEqual(["x"]);
     expect(ids(findElements(root, { text: "row", nth: 3 }))).toEqual([]);
     expect(ids(findElements(root, { text: "row", nth: -4 }))).toEqual([]);
     expect(ids(findElements(root, { text: "none", first: true }))).toEqual([]);
     expect(ids(findElements(root, { text: "none", last: true }))).toEqual([]);
     expect(ids(findElements(root, "row"))).toEqual(["x", "y", "z"]);
+  });
+});
+
+describe("malformed selector formatting", () => {
+  test("formatSelector stays total for malformed conjunctions", () => {
+    expect(formatSelector(uncheckedCast<Selector>({ allOf: null }))).toBe("and()");
+    expect(formatSelector(uncheckedCast<Selector>({ allOf: [null, { testID: "x" }] }))).toBe(
+      'and(null, testID: "x")',
+    );
+    expect(formatSelector(uncheckedCast<Selector>({ anyOf: null }))).toBe("or()");
+    expect(formatSelector(uncheckedCast<Selector>({ point: null }))).toBe(
+      "point: (undefined, undefined)",
+    );
+  });
+
+  test("formatSelector handles cyclic and deeply nested selectors without throwing", () => {
+    const cyclicHasNot: Record<string, unknown> = { testID: "x" };
+    cyclicHasNot["hasNot"] = cyclicHasNot;
+    expect(formatSelector(uncheckedCast<Selector>(cyclicHasNot))).toBe(
+      'testID: "x" [hasNot([circular])]',
+    );
+
+    const cyclicHas: Record<string, unknown> = { testID: "x" };
+    cyclicHas["has"] = cyclicHas;
+    expect(formatSelector(uncheckedCast<Selector>(cyclicHas))).toBe(
+      'testID: "x" [has([circular])]',
+    );
+
+    const cyclicAllOf: Record<string, unknown> = {};
+    cyclicAllOf["allOf"] = [cyclicAllOf];
+    expect(formatSelector(uncheckedCast<Selector>(cyclicAllOf))).toBe("and([circular])");
+
+    const cyclicAnyOf: Record<string, unknown> = {};
+    cyclicAnyOf["anyOf"] = [cyclicAnyOf];
+    expect(formatSelector(uncheckedCast<Selector>(cyclicAnyOf))).toBe("or([circular])");
+
+    const cyclicRelative: Record<string, unknown> = { selector: { testID: "x" } };
+    cyclicRelative["below"] = cyclicRelative;
+    expect(formatSelector(uncheckedCast<Selector>(cyclicRelative))).toBe(
+      'testID: "x" below [circular]',
+    );
+
+    const cyclicUnknown: Record<string, unknown> = {};
+    cyclicUnknown["self"] = cyclicUnknown;
+    expect(formatSelector(uncheckedCast<Selector>(cyclicUnknown))).toBe("[circular]");
+
+    // Shared non-cyclic references should still format normally on each branch.
+    const shared: Selector = { testID: "leaf" };
+    expect(formatSelector({ anyOf: [shared, shared] })).toBe('or(testID: "leaf", testID: "leaf")');
+
+    let deep: Selector = { testID: "leaf" };
+    for (let i = 0; i < 130; i += 1) deep = { allOf: [deep] };
+    expect(formatSelector(deep)).toContain("[max-depth]");
   });
 });
 
@@ -296,6 +490,21 @@ describe("relative selectors", () => {
     expect(findElementExtended(grid, { selector: "cell", above: "anchor" })?.id).toBe("cell4");
     expect(findElementExtended(grid, { selector: "cell", leftOf: "anchor" })?.id).toBe("cell6");
     expect(findElementExtended(grid, { selector: "cell", rightOf: "anchor" })?.id).toBe("cell8");
+  });
+  test("touching edges count as below, above, leftOf and rightOf", () => {
+    const touching = tree(
+      box("anchor", 50, 50),
+      box("below", 50, 60),
+      box("above", 50, 40),
+      box("left", 40, 50),
+      box("right", 60, 50),
+    );
+    expect(findElementExtended(touching, { selector: "below", below: "anchor" })?.id).toBe("below");
+    expect(findElementExtended(touching, { selector: "above", above: "anchor" })?.id).toBe("above");
+    expect(findElementExtended(touching, { selector: "left", leftOf: "anchor" })?.id).toBe("left");
+    expect(findElementExtended(touching, { selector: "right", rightOf: "anchor" })?.id).toBe(
+      "right",
+    );
   });
   test("rightOf picks the element in the anchor's row, not one further down with a smaller x", () => {
     // Settings row: "Sound" label, its switch far right; a nav-bar button sits lower and nearer in x.
@@ -383,6 +592,7 @@ describe("formatSelector", () => {
     expect(formatSelector({ role: "button", name: "Go" })).toBe('role: "button", name: "Go"');
     expect(formatSelector({ css: ".x" })).toBe('css: ".x"');
     expect(formatSelector({ anyOf: [{ testID: "a" }, "b"] })).toBe('or(testID: "a", "b")');
+    expect(formatSelector({ allOf: [{ testID: "a" }, "b"] })).toBe('and(testID: "a", "b")');
     expect(
       formatSelector({
         testID: "a",

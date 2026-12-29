@@ -106,6 +106,24 @@ function single(obj: number[]): Buffer {
   return Buffer.concat([b, Buffer.from([8]), trailer]);
 }
 
+/** A plist whose object bytes are exactly `objects`, with one-byte object references and offsets. */
+function objectTable(objects: number[][]): Buffer {
+  const body = [Buffer.from("bplist00", "latin1")];
+  const offsets: number[] = [];
+  let pos = 8;
+  for (const obj of objects) {
+    offsets.push(pos);
+    body.push(Buffer.from(obj));
+    pos += obj.length;
+  }
+  const trailer = Buffer.alloc(32);
+  trailer[6] = 1;
+  trailer[7] = 1;
+  trailer.writeBigUInt64BE(BigInt(objects.length), 8);
+  trailer.writeBigUInt64BE(BigInt(pos), 24);
+  return Buffer.concat([...body, Buffer.from(offsets), trailer]);
+}
+
 interface Layout {
   refSize: number;
   offsetSize: number;
@@ -253,7 +271,7 @@ const leaf: fc.Arbitrary<Plist> = fc.oneof(
 
 const layout = fc.record({
   refSize: fc.constantFrom(1, 2, 3, 4, 8),
-  offsetSize: fc.constantFrom(2, 3, 4, 5, 8),
+  offsetSize: fc.constantFrom(1, 2, 3, 4, 5, 8),
   rootLast: fc.boolean(),
   share: fc.boolean(),
 });
@@ -273,9 +291,11 @@ describe("parseBinaryPlist laws", () => {
   test("encode → parse gives back the same value", () => {
     fc.assert(
       fc.property(plist, layout, (v, l) => {
-        // refSize 1 holds at most 256 objects.
-        fc.pre(l.refSize > 1 || encode(v, l).readBigUInt64BE(encode(v, l).length - 24) <= 256n);
-        expect(parseBinaryPlist(encode(v, l))).toEqual(decoded(v));
+        const encoded = encode(v, l);
+        // One-byte reference/offset tables hold at most 256 objects and offsets through 255.
+        fc.pre(l.refSize > 1 || encoded.readBigUInt64BE(encoded.length - 24) <= 256n);
+        fc.pre(l.offsetSize > 1 || encoded.readBigUInt64BE(encoded.length - 8) <= 255n);
+        expect(parseBinaryPlist(encoded)).toEqual(decoded(v));
       }),
     );
   });
@@ -383,5 +403,142 @@ describe("parseBinaryPlist edge cases", () => {
       encode([[1], "same", ["same"]], { refSize: 1, offsetSize: 1, rootLast: false, share: true }),
     );
     expect(v).toEqual([[1], "same", ["same"]]);
+  });
+
+  test("constructor, prototype and __proto__ dictionary keys stay ordinary data", () => {
+    const input: Record<string, Plist> = { constructor: { prototype: 1 }, prototype: 2 };
+    Object.defineProperty(input, "__proto__", {
+      value: 3,
+      enumerable: true,
+      writable: true,
+      configurable: true,
+    });
+    const v = parseBinaryPlist(encode(input));
+    if (!isRecord(v)) throw new Error("expected object");
+    expect(v["constructor"]).toEqual({ prototype: 1 });
+    expect(v["prototype"]).toBe(2);
+    expect(v["__proto__"]).toBe(3);
+    expect(Object.prototype.constructor).toBe(Object);
+  });
+
+  test("oversized data and string payloads cannot consume the offset table", () => {
+    for (const obj of [
+      [0x4f, 0x10, 100],
+      [0x5f, 0x10, 100],
+      [0x6f, 0x10, 100],
+      [0x7f, 0x10, 100],
+    ]) {
+      expect(() => parseBinaryPlist(single(obj))).toThrow(
+        "bplist: object payload at offset 8 exceeds the object table",
+      );
+    }
+  });
+
+  test("truncated scalar payloads and length headers cannot consume the offset table", () => {
+    for (const obj of [
+      [0x10],
+      [0x12],
+      [0x14, 0, 0, 0, 0],
+      [0x22],
+      [0x23],
+      [0x33],
+      [0x83],
+      [0x4f],
+      [0x4f, 0x10],
+    ]) {
+      expect(() => parseBinaryPlist(single(obj))).toThrow(
+        "bplist: object payload at offset 8 exceeds the object table",
+      );
+    }
+  });
+
+  test("array and dictionary reference tables cannot consume the offset table", () => {
+    for (const obj of [
+      [0xaf, 0x10, 100],
+      [0xdf, 0x10, 100],
+    ]) {
+      expect(() => parseBinaryPlist(single(obj))).toThrow(
+        "bplist: object payload at offset 8 exceeds the object table",
+      );
+    }
+  });
+
+  test("exactly sized payloads are valid while one missing byte is corrupt", () => {
+    expect(parseBinaryPlist(single([0x41, 7]))).toEqual(Buffer.from([7]));
+    expect(parseBinaryPlist(single([0x10, 42]))).toBe(42);
+    expect(() => parseBinaryPlist(single([0x41]))).toThrow(
+      "bplist: object payload at offset 8 exceeds the object table",
+    );
+  });
+
+  test("negative and unsafe extended lengths are rejected before allocation or slicing", () => {
+    expect(() =>
+      parseBinaryPlist(single([0x4f, 0x13, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff])),
+    ).toThrow("bplist: object payload at offset 8 exceeds the object table");
+    expect(() =>
+      parseBinaryPlist(single([0xaf, 0x13, 0x7f, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff])),
+    ).toThrow("bplist: object payload at offset 8 exceeds the object table");
+  });
+
+  test("object references and object offsets must stay inside their tables", () => {
+    expect(() => parseBinaryPlist(single([0xa1, 0x01]))).toThrow(
+      "bplist: object ref 1 out of range",
+    );
+
+    const zeroOffset = single([0x00]);
+    zeroOffset[zeroOffset.length - 32 - 1] = 0;
+    expect(() => parseBinaryPlist(zeroOffset)).toThrow("bplist: object offset 0 out of range");
+
+    const tableOffset = single([0x00]);
+    tableOffset[tableOffset.length - 32 - 1] = 9;
+    expect(() => parseBinaryPlist(tableOffset)).toThrow("bplist: object offset 9 out of range");
+  });
+
+  test("corrupt trailer sizes and bounds are rejected", () => {
+    const valid = encode(null);
+    const mutateTrailer = (at: number, value: number) => {
+      const copy = Buffer.from(valid);
+      copy[copy.length - 32 + at] = value;
+      return copy;
+    };
+    for (const bad of [
+      mutateTrailer(6, 0),
+      mutateTrailer(6, 9),
+      mutateTrailer(7, 0),
+      mutateTrailer(7, 9),
+    ]) {
+      expect(() => parseBinaryPlist(bad)).toThrow("bplist: corrupt trailer");
+    }
+
+    const noObjects = Buffer.from(valid);
+    noObjects.writeBigUInt64BE(0n, noObjects.length - 24);
+    expect(() => parseBinaryPlist(noObjects)).toThrow("bplist: corrupt trailer");
+
+    const topOutOfRange = Buffer.from(valid);
+    topOutOfRange.writeBigUInt64BE(1n, topOutOfRange.length - 16);
+    expect(() => parseBinaryPlist(topOutOfRange)).toThrow("bplist: corrupt trailer");
+
+    const tableInsideTrailer = Buffer.from(valid);
+    tableInsideTrailer.writeBigUInt64BE(BigInt(valid.length - 31), tableInsideTrailer.length - 8);
+    expect(() => parseBinaryPlist(tableInsideTrailer)).toThrow("bplist: corrupt trailer");
+  });
+
+  test("non-string dictionary keys use stable explicit string forms", () => {
+    const value = [0x51, 0x76];
+    const cases: Array<[number[], string]> = [
+      [[0x10, 42], "42"],
+      [[0x09], "true"],
+      [[0x00], "null"],
+      [[0x41, 0x61], "a"],
+      [[0xa0], "[]"],
+    ];
+    for (const [key, expected] of cases) {
+      const v = parseBinaryPlist(objectTable([[0xd1, 0x01, 0x02], key, value]));
+      expect(isRecord(v) ? v[expected] : undefined).toBe("v");
+    }
+
+    const dateBytes = [0x33, 0, 0, 0, 0, 0, 0, 0, 0];
+    const v = parseBinaryPlist(objectTable([[0xd1, 0x01, 0x02], dateBytes, value]));
+    expect(isRecord(v) ? v[new Date(Date.UTC(2001, 0, 1)).toISOString()] : undefined).toBe("v");
   });
 });

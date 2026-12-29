@@ -91,6 +91,29 @@ describe("tokenizeXML edge cases", () => {
     expect(attrsOf(`<a v="&amp;&lt;&gt;&quot;&apos;&#65;&#x42;&#x1F600;"/>`)).toEqual({
       v: `&<>"'AB😀`,
     });
+    expect(attrsOf(`<a v="&#x10FFFF;&#1114111;"/>`)).toEqual({
+      v: `${String.fromCodePoint(0x10ffff)}${String.fromCodePoint(0x10ffff)}`,
+    });
+  });
+  test("tokenizer whitespace includes ASCII controls and Unicode separator boundaries", () => {
+    for (const separator of [
+      "\t",
+      "\n",
+      "\r",
+      "\v",
+      "\f",
+      " ",
+      "\u00a0",
+      "\u2000",
+      "\u200a",
+      "\u3000",
+    ]) {
+      const parsed = tokenizeXML(
+        `<hierarchy>${separator}<a${separator}k="v"${separator}/>${separator}</hierarchy>`,
+        "hierarchy",
+      );
+      expect(parsed).toEqual([{ tagName: "a", attrs: { k: "v" }, children: [] }]);
+    }
   });
   test("leaves unknown and out-of-range entities as text", () => {
     expect(attrsOf(`<a v="&nbsp; &#99999999; &#x110000; &#X41; &amp"/>`)).toEqual({
@@ -149,5 +172,29 @@ describe("tokenizeXML edge cases", () => {
       { tagName: "a", attrs: {}, children: [{ tagName: "b", attrs: {}, children: [] }] },
       { tagName: "c", attrs: {}, children: [] },
     ]);
+  });
+
+  test("constructor, prototype and __proto__ attribute names stay ordinary data", () => {
+    const parsed = one(`<a __proto__="x" constructor="y" prototype="z"/>`)[0];
+    expect(Object.entries(parsed?.attrs ?? {})).toEqual([
+      ["__proto__", "x"],
+      ["constructor", "y"],
+      ["prototype", "z"],
+    ]);
+    expect(Object.getPrototypeOf(parsed?.attrs)).toBeNull();
+  });
+
+  test("deep nesting parses without exhausting the call stack", () => {
+    const depth = 20_000;
+    const xml = `<hierarchy>${"<a>".repeat(depth)}${"</a>".repeat(depth)}</hierarchy>`;
+    const roots = tokenizeXML(xml, "hierarchy");
+    expect(roots).toHaveLength(1);
+    let current = roots[0];
+    let counted = 0;
+    while (current) {
+      counted++;
+      current = current.children[0];
+    }
+    expect(counted).toBe(depth);
   });
 });

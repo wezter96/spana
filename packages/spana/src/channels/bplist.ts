@@ -79,10 +79,31 @@ function readIntValue(buf: Buffer, offset: number, byteLength: number): number {
   throw new Error(`bplist: unsupported integer byte length ${byteLength}`);
 }
 
-function readLength(buf: Buffer, offset: number, info: number): PlistLength {
+function validateObjectPayload(
+  offset: number,
+  payloadStart: number,
+  byteLength: number,
+  objectTableOffset: number,
+): void {
+  if (
+    !Number.isSafeInteger(byteLength) ||
+    byteLength < 0 ||
+    byteLength > objectTableOffset - payloadStart
+  ) {
+    throw new Error(`bplist: object payload at offset ${offset} exceeds the object table`);
+  }
+}
+
+function readLength(
+  buf: Buffer,
+  offset: number,
+  info: number,
+  objectTableOffset: number,
+): PlistLength {
   if (info !== 0x0f) {
     return { length: info, nextOffset: offset };
   }
+  validateObjectPayload(offset - 1, offset, 1, objectTableOffset);
   const intMarker = buf.readUInt8(offset);
   if ((intMarker & 0xf0) !== 0x10) {
     throw new Error(
@@ -90,6 +111,7 @@ function readLength(buf: Buffer, offset: number, info: number): PlistLength {
     );
   }
   const intBytes = 1 << (intMarker & 0x0f);
+  validateObjectPayload(offset - 1, offset + 1, intBytes, objectTableOffset);
   const length = readIntValue(buf, offset + 1, intBytes);
   return { length, nextOffset: offset + 1 + intBytes };
 }
@@ -143,17 +165,30 @@ function decodeSimpleValue(info: number, marker: number): null | boolean {
   throw new Error(`bplist: unknown simple marker 0x${marker.toString(16)}`);
 }
 
-function decodeRealValue(buf: Buffer, offset: number, info: number): number {
+function decodeRealValue(
+  buf: Buffer,
+  offset: number,
+  info: number,
+  objectTableOffset: number,
+): number {
   const byteLength = 1 << info;
+  validateObjectPayload(offset, offset + 1, byteLength, objectTableOffset);
   if (byteLength === 4) return buf.readFloatBE(offset + 1);
   if (byteLength === 8) return buf.readDoubleBE(offset + 1);
   throw new Error(`bplist: unsupported real byte length ${byteLength}`);
 }
 
-function decodeDateValue(buf: Buffer, offset: number, info: number, marker: number): Date {
+function decodeDateValue(
+  buf: Buffer,
+  offset: number,
+  info: number,
+  marker: number,
+  objectTableOffset: number,
+): Date {
   if (info !== 0x03) {
     throw new Error(`bplist: unsupported date marker 0x${marker.toString(16)}`);
   }
+  validateObjectPayload(offset, offset + 1, 8, objectTableOffset);
   const seconds = buf.readDoubleBE(offset + 1);
   // Round: Date truncates, so a float like 1999.9999 s would lose 1 ms.
   return new Date(Math.round(APPLE_EPOCH_MS + seconds * 1000));
@@ -164,8 +199,11 @@ function decodeSizedBufferOrString(
   offset: number,
   type: number,
   info: number,
+  objectTableOffset: number,
 ): PlistValue {
-  const { length, nextOffset } = readLength(buf, offset + 1, info);
+  const { length, nextOffset } = readLength(buf, offset + 1, info, objectTableOffset);
+  const byteLength = type === 0x60 ? length * 2 : length;
+  validateObjectPayload(offset, nextOffset, byteLength, objectTableOffset);
   if (type === 0x40) return Buffer.from(buf.subarray(nextOffset, nextOffset + length));
   if (type === 0x50) return buf.subarray(nextOffset, nextOffset + length).toString("latin1");
   if (type === 0x60) return decodeUtf16BE(buf, nextOffset, length);
@@ -178,22 +216,25 @@ function decodeScalarObject(
   type: number,
   info: number,
   marker: number,
+  objectTableOffset: number,
 ): PlistValue {
   switch (type) {
     case 0x00:
       return decodeSimpleValue(info, marker);
     case 0x10:
+      validateObjectPayload(offset, offset + 1, 1 << info, objectTableOffset);
       return readIntValue(buf, offset + 1, 1 << info);
     case 0x20:
-      return decodeRealValue(buf, offset, info);
+      return decodeRealValue(buf, offset, info, objectTableOffset);
     case 0x30:
-      return decodeDateValue(buf, offset, info, marker);
+      return decodeDateValue(buf, offset, info, marker, objectTableOffset);
     case 0x40:
     case 0x50:
     case 0x60:
     case 0x70:
-      return decodeSizedBufferOrString(buf, offset, type, info);
+      return decodeSizedBufferOrString(buf, offset, type, info, objectTableOffset);
     case 0x80:
+      validateObjectPayload(offset, offset + 1, info + 1, objectTableOffset);
       return readUIntBE(buf, offset + 1, info + 1);
     default:
       throw new Error(`bplist: unknown object type 0x${type.toString(16)} at offset ${offset}`);
@@ -216,10 +257,16 @@ function decodeArrayObject(
   info: number,
   depth: number,
 ): PlistValue[] {
-  const { length, nextOffset } = readLength(ctx.buf, offset + 1, info);
+  const { length, nextOffset } = readLength(
+    ctx.buf,
+    offset + 1,
+    info,
+    ctx.trailer.offsetTableOffset,
+  );
   const arr: PlistValue[] = [];
   ctx.cache.set(objRef, arr);
   const refSize = ctx.trailer.objectRefSize;
+  validateObjectPayload(offset, nextOffset, length * refSize, ctx.trailer.offsetTableOffset);
   for (let i = 0; i < length; i++) {
     const itemRef = readUIntBE(ctx.buf, nextOffset + i * refSize, refSize);
     arr.push(parseObject(ctx, itemRef, depth + 1));
@@ -234,10 +281,16 @@ function decodeDictObject(
   info: number,
   depth: number,
 ): PlistDict {
-  const { length, nextOffset } = readLength(ctx.buf, offset + 1, info);
+  const { length, nextOffset } = readLength(
+    ctx.buf,
+    offset + 1,
+    info,
+    ctx.trailer.offsetTableOffset,
+  );
   const dict: PlistDict = {};
   ctx.cache.set(objRef, dict);
   const refSize = ctx.trailer.objectRefSize;
+  validateObjectPayload(offset, nextOffset, length * refSize * 2, ctx.trailer.offsetTableOffset);
   const valuesOffset = nextOffset + length * refSize;
   for (let i = 0; i < length; i++) {
     const keyRef = readUIntBE(ctx.buf, nextOffset + i * refSize, refSize);
@@ -285,7 +338,14 @@ function parseObject(ctx: BplistDecodeContext, objRef: number, depth: number): P
     return decodeDictObject(ctx, objRef, offset, info, depth);
   }
 
-  const result = decodeScalarObject(ctx.buf, offset, type, info, marker);
+  const result = decodeScalarObject(
+    ctx.buf,
+    offset,
+    type,
+    info,
+    marker,
+    ctx.trailer.offsetTableOffset,
+  );
   ctx.cache.set(objRef, result);
   return result;
 }
