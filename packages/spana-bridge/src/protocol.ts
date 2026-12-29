@@ -69,6 +69,7 @@ export interface BridgeMockResponse {
 export interface BridgeConsoleLog {
   type: string;
   text: string;
+  argumentCount?: number;
 }
 
 export interface BridgeJSError {

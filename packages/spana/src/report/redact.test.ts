@@ -40,7 +40,63 @@ describe("createRedactor", () => {
     expect(r.redact("token=eyJhbGciOiJIUzI1NiJ9.payload.signature")).toBe("token=***");
     expect(r.redact("key=eyJhbGciOiJIUzI1NiJ9.payload.signature.")).toBe("key=***.");
     expect(r.redact("apiKey=abcdef1234567890.")).toBe("apiKey=***.");
+    expect(r.redact("apiKey=abcdefghijklmno.")).toBe("apiKey=***.");
+    expect(r.redact("apiKey=abcdefghijklmno")).toBe("apiKey=***");
     expect(r.redact("password=abcdefghijklmno.")).toBe("password=***.");
+    expect(r.redact("password=abcdefghijklmno")).toBe("password=***");
+    expect(r.redact("key: shippingAddress.")).toBe("key: shippingAddress.");
+    expect(r.redact("Password validation failed")).toBe("Password validation failed");
+    expect(r.redact("password validation failed")).toBe("password validation failed");
+    expect(r.redact("password abcdefgh trailing")).toBe("password abcdefgh trailing");
+    expect(r.redact("Password requirements")).toBe("Password ***");
+    expect(r.redact("Password requirements", undefined, { consoleArgumentCount: 1 })).toBe(
+      "Password ***",
+    );
+    expect(r.redact("password abcdefghijklmno")).toBe("password ***");
+    expect(r.redact('password "abcdefghijklmno"')).toBe('password "***"');
+    expect(r.redact('apiKey "abcdefghijklmno"')).toBe('apiKey "***"');
+    expect(r.redact("client_secret 'abcdefghijklmnop'")).toBe("client_secret '***'");
+    expect(r.redact('password "abcdefghijklmno" trailing')).toBe(
+      'password "abcdefghijklmno" trailing',
+    );
+    expect(r.redact('expected "password" validation')).toBe('expected "password" validation');
+    expect(r.redact('Expected text "Password confirmation"')).toBe(
+      'Expected text "Password confirmation"',
+    );
+    expect(r.redact('selector: { text: "Enter password" }')).toBe(
+      'selector: { text: "Enter password" }',
+    );
+    expect(r.redact('selector: { text: "Reset password tomorrow" }')).toBe(
+      'selector: { text: "Reset password tomorrow" }',
+    );
+    expect(r.redact("key abcdefghijklmnop")).toBe("key abcdefghijklmnop");
+    expect(r.redact("key abcdefghijklmnop", undefined, { consoleArgumentCount: 1 })).toBe(
+      "key abcdefghijklmnop",
+    );
+    expect(r.redact('key "abcdefghijklmnop"', undefined, { consoleArgumentCount: 1 })).toBe(
+      'key "abcdefghijklmnop"',
+    );
+    expect(r.redact('key "abcdefghijklmnop"', undefined, { consoleArgumentCount: 2 })).toBe(
+      'key "***"',
+    );
+    expect(r.redact("password abcdefghijklmno", undefined, { consoleArgumentCount: 2 })).toBe(
+      "password ***",
+    );
+    expect(r.redact("apiKey abcdefghijklmno", undefined, { consoleArgumentCount: 2 })).toBe(
+      "apiKey ***",
+    );
+    expect(r.redact("key abcdefghijklmnop", undefined, { consoleArgumentCount: 2 })).toBe(
+      "key ***",
+    );
+    expect(r.redact("token eyJhbGciOiJIUzI1NiJ9.payload.signature")).toBe("token ***");
+    expect(r.redact("key eyJhbGciOiJIUzI1NiJ9.payload.signature")).toBe("key ***");
+    expect(r.redact("publicKey eyJhbGciOiJIUzI1NiJ9.payload.signature")).toBe("publicKey ***");
+    expect(r.redact("token eyJhbGciOiJIUzI1NiJ9.payload.signature trailing")).toBe(
+      "token *** trailing",
+    );
+    expect(r.redact('expected "token" eyJhbGciOiJIUzI1NiJ9.payload.signature')).toBe(
+      'expected "token" ***',
+    );
     expect(r.redact("token=ab12cd34ef56.gh78ij90kl12.mn34op56qr78")).toBe("token=***");
     expect(r.redact("authToken=ab12cd34ef56.gh78ij90kl12.mn34op56qr78")).toBe("authToken=***");
     expect(r.redact("key: checkout.payment.submit")).toBe("key: checkout.payment.submit");

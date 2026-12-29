@@ -13,6 +13,7 @@ import {
 } from "../channels/bidi-client.js";
 import { buildDomAriaSnapshotScript } from "../channels/dom-channel.js";
 import { ifDefined, ifTruthy } from "../core/compact.js";
+import { maskError, maskLog } from "./browser-logs.js";
 import { trackLiveProcess, untrackLiveProcess } from "../core/live-processes.js";
 import { isRecord } from "../core/type-guards.js";
 import { uncheckedCast } from "../core/unchecked-generic.js";
@@ -892,13 +893,19 @@ const makeBidiBrowserDriver = Effect.fn("Spana.makeBidiBrowserDriver")(function*
       const level = typeof params["level"] === "string" ? params["level"] : "info";
       const type = typeof params["type"] === "string" ? params["type"] : "console";
       if (type === "javascript" && level === "error") {
-        jsErrors.push({ message: text });
+        jsErrors.push(maskError({ message: text }));
       } else {
-        consoleLogs.push({
-          type: level,
-          text,
-          timestampMs: Date.now(),
-        });
+        const args = params["args"];
+        consoleLogs.push(
+          maskLog({
+            type: level,
+            text,
+            ...ifDefined(Array.isArray(args) ? args.length : undefined, (argumentCount) => ({
+              argumentCount,
+            })),
+            timestampMs: Date.now(),
+          }),
+        );
       }
     });
 
@@ -1666,8 +1673,8 @@ const makeBidiBrowserDriver = Effect.fn("Spana.makeBidiBrowserDriver")(function*
       };
     },
 
-    getConsoleLogs: () => Effect.sync(() => [...consoleLogs]),
-    getJSErrors: () => Effect.sync(() => [...jsErrors]),
+    getConsoleLogs: () => Effect.sync(() => consoleLogs.map(maskLog)),
+    getJSErrors: () => Effect.sync(() => jsErrors.map(maskError)),
 
     getContexts: () => Effect.sync(() => tabs.map((t) => t.contextId)),
     getCurrentContext: () => Effect.sync(() => client.contextId ?? ""),

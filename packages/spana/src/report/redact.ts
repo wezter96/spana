@@ -196,16 +196,18 @@ function hasEmbeddedCredentialQualifier(
   return false;
 }
 
-function isCredentialKeyLabel(
+type CredentialLabelConfidence = "none" | "generic" | "high";
+
+function credentialKeyLabelConfidence(
   leafWords: readonly string[],
   normalized: string,
   finalWord: string | undefined,
   parentLastWord: string | undefined,
-): boolean {
+): CredentialLabelConfidence {
   // Public keys are not secret merely because they are keys,
   // but publicSecret / publicPassword / publicAuthToken must still redact.
   if (isPublicKeyLabel(leafWords, normalized, finalWord, parentLastWord)) {
-    return false;
+    return "none";
   }
   // Labels ending in secret/password are credential-shaped even when qualified
   // (`client_secret`, `db_password`, `clientsecret`); token/key need a credential
@@ -216,27 +218,30 @@ function isCredentialKeyLabel(
     normalized.endsWith("secret") ||
     normalized.endsWith("password")
   ) {
-    return true;
+    return "high";
   }
   if (EXACT_CREDENTIAL_LABELS.has(normalized)) {
-    return !(
+    if (
       normalized === "token" &&
       parentLastWord !== undefined &&
       NON_SECRET_TOKEN_PARENTS.has(parentLastWord)
-    );
+    ) {
+      return "none";
+    }
+    return normalized === "key" || normalized === "token" ? "generic" : "high";
   }
   if (leafWords.length > 1) {
     const qualifier = leafWords.at(-2);
-    if (qualifier === undefined) return false;
-    return (
-      (finalWord === "token" && CREDENTIAL_TOKEN_QUALIFIERS.has(qualifier)) ||
+    if (qualifier === undefined) return "none";
+    return (finalWord === "token" && CREDENTIAL_TOKEN_QUALIFIERS.has(qualifier)) ||
       (finalWord === "key" && CREDENTIAL_KEY_QUALIFIERS.has(qualifier))
-    );
+      ? "high"
+      : "none";
   }
-  return (
-    hasEmbeddedCredentialQualifier(normalized, "token", CREDENTIAL_TOKEN_QUALIFIERS) ||
+  return hasEmbeddedCredentialQualifier(normalized, "token", CREDENTIAL_TOKEN_QUALIFIERS) ||
     hasEmbeddedCredentialQualifier(normalized, "key", CREDENTIAL_KEY_QUALIFIERS)
-  );
+    ? "high"
+    : "none";
 }
 
 function matchAt(pattern: RegExp, input: string, index: number): string | undefined {
@@ -244,7 +249,7 @@ function matchAt(pattern: RegExp, input: string, index: number): string | undefi
   return pattern.exec(input)?.[0];
 }
 
-function redactKeyValueSecrets(input: string): string {
+function redactKeyValueSecrets(input: string, consoleArgumentCount?: number): string {
   KEY_TOKEN_PATTERN.lastIndex = 0;
   let output = "";
   let cursor = 0;
@@ -261,10 +266,44 @@ function redactKeyValueSecrets(input: string): string {
       const { leafWords, parentLastWord } = parseKeyLabel(key);
       const normalized = leafWords.join("");
       const finalWord = leafWords.at(-1);
+      const confidence = credentialKeyLabelConfidence(
+        leafWords,
+        normalized,
+        finalWord,
+        parentLastWord,
+      );
+      const longEnough = confidence === "high" ? value.length >= 8 : value.length >= 16;
+      const explicitKeyValueDelimiter = separator !== undefined && /[=:]/.test(separator);
+      const quoteAfterSpace =
+        separator !== undefined && !explicitKeyValueDelimiter && /^\s+["']$/.test(separator)
+          ? separator.at(-1)
+          : undefined;
+      const whitespaceSeparator =
+        separator !== undefined &&
+        !explicitKeyValueDelimiter &&
+        (/^\s+$/.test(separator) || quoteAfterSpace !== undefined);
+      const trailingAfterValue = input.slice(valueStart + rawValue.length);
+      const isTerminalValue =
+        trailingAfterValue.trim().length === 0 ||
+        (quoteAfterSpace !== undefined &&
+          trailingAfterValue.startsWith(quoteAfterSpace) &&
+          trailingAfterValue.slice(1).trim().length === 0);
+      // Console drivers flatten separate arguments with spaces. Multi-argument entries may
+      // treat a terminal whitespace-delimited token as key/value. Single/unknown-arity strings
+      // get the same treatment only for high-confidence credential labels: this can mask prose
+      // such as "Password requirements", but failing closed is preferable to artifact leakage.
+      const terminalSpaceDelimitedValue =
+        whitespaceSeparator &&
+        isTerminalValue &&
+        ((consoleArgumentCount !== undefined && consoleArgumentCount > 1) || confidence === "high");
+      const keyValueDelimiter = explicitKeyValueDelimiter || terminalSpaceDelimitedValue;
+      // JWT-shaped values after a credential-suffixed label are never prose, so keep masking
+      // them regardless of delimiter or trailing text (preserving #51 behavior).
       const shouldRedact = JWT_SHAPE.test(value)
         ? hasCredentialSuffix(normalized, finalWord)
-        : rawValue.length >= 16 &&
-          isCredentialKeyLabel(leafWords, normalized, finalWord, parentLastWord) &&
+        : keyValueDelimiter &&
+          confidence !== "none" &&
+          longEnough &&
           (!value.includes(".") || normalized !== "key");
       if (shouldRedact) {
         const valueEnd = valueStart + value.length;
@@ -309,9 +348,14 @@ export interface RedactorConfig {
   disabled?: boolean;
 }
 
+interface RedactOptions {
+  /** Argument count of a browser console call when `input` is its flattened text. */
+  consoleArgumentCount?: number;
+}
+
 export interface Redactor {
   /** Redact sensitive content from a string. */
-  redact(input: string, mode?: "literals" | "url"): string;
+  redact(input: string, mode?: "literals" | "url", options?: RedactOptions): string;
   /** Register an additional literal secret to redact. Set force to skip length check. */
   addSecret(secret: string, force?: boolean): void;
 }
@@ -334,7 +378,7 @@ export function createRedactor(config?: RedactorConfig): Redactor {
     }
   }
 
-  function redact(input: string, mode?: "literals" | "url"): string {
+  function redact(input: string, mode?: "literals" | "url", options?: RedactOptions): string {
     let result = input;
 
     // Redact literal secrets (longest first to avoid partial matches)
@@ -364,7 +408,7 @@ export function createRedactor(config?: RedactorConfig): Redactor {
       pattern.lastIndex = 0;
       result = result.replace(pattern, REDACTED);
     }
-    result = redactKeyValueSecrets(result);
+    result = redactKeyValueSecrets(result, options?.consoleArgumentCount);
 
     // Apply custom patterns
     for (const pattern of customPatterns) {
