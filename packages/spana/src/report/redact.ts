@@ -274,16 +274,16 @@ function redactKeyValueSecrets(input: string, consoleArgumentCount?: number): st
       );
       const longEnough = confidence === "high" ? value.length >= 8 : value.length >= 16;
       const explicitKeyValueDelimiter = separator !== undefined && /[=:]/.test(separator);
-      // Console drivers flatten separate arguments with spaces. Only multi-argument console
-      // entries may treat a terminal whitespace-delimited token as key/value; a single string
-      // such as "Password requirements" stays prose.
+      // Console drivers flatten separate arguments with spaces. Multi-argument entries may
+      // treat a terminal whitespace-delimited token as key/value. Single/unknown-arity strings
+      // get the same treatment only for high-confidence credential labels: this can mask prose
+      // such as "Password requirements", but failing closed is preferable to artifact leakage.
       const terminalSpaceDelimitedValue =
-        consoleArgumentCount !== undefined &&
-        consoleArgumentCount > 1 &&
         separator !== undefined &&
         !explicitKeyValueDelimiter &&
         /^\s+$/.test(separator) &&
-        input.slice(valueStart + rawValue.length).trim().length === 0;
+        input.slice(valueStart + rawValue.length).trim().length === 0 &&
+        ((consoleArgumentCount !== undefined && consoleArgumentCount > 1) || confidence === "high");
       const keyValueDelimiter = explicitKeyValueDelimiter || terminalSpaceDelimitedValue;
       const shouldRedact =
         keyValueDelimiter &&

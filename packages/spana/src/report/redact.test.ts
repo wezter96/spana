@@ -48,8 +48,9 @@ describe("createRedactor", () => {
     expect(r.redact("Password validation failed")).toBe("Password validation failed");
     expect(r.redact("password validation failed")).toBe("password validation failed");
     expect(r.redact("password abcdefgh trailing")).toBe("password abcdefgh trailing");
-    expect(r.redact("Password requirements")).toBe("Password requirements");
-    expect(r.redact("password abcdefghijklmno")).toBe("password abcdefghijklmno");
+    expect(r.redact("Password requirements")).toBe("Password ***");
+    expect(r.redact("password abcdefghijklmno")).toBe("password ***");
+    expect(r.redact("key abcdefghijklmnop")).toBe("key abcdefghijklmnop");
     expect(r.redact("password abcdefghijklmno", undefined, { consoleArgumentCount: 2 })).toBe(
       "password ***",
     );
