@@ -533,8 +533,17 @@ describe("promise app", () => {
 
   test("dismissKeyboard records the requested strategy and delegates to back when asked", async () => {
     const { driver, events } = createDriver(createElement());
+    let keyboardShown = true;
+    const probedDriver: RawDriverService = {
+      ...driver,
+      isKeyboardShown: Effect.sync(() => keyboardShown),
+      back: Effect.suspend(() => {
+        keyboardShown = false;
+        return driver.back;
+      }),
+    };
     const { recorder, stepCalls } = createRecorder();
-    const app = createPromiseApp(driver, "com.example.app", { parse }, recorder);
+    const app = createPromiseApp(probedDriver, "com.example.app", { parse }, recorder);
 
     await app.dismissKeyboard({ strategy: "back" });
 
