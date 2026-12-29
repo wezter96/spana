@@ -10,23 +10,281 @@
 
 const REDACTED = "***";
 
+const KEY_TOKEN_PATTERN = /[A-Za-z][A-Za-z0-9_.-]*/g;
+const KEY_SEPARATOR_CHARS = /[=:\s"']+/y;
+const KEY_VALUE_CHARS = /[A-Za-z0-9+/=_.-]+/y;
+const JWT_SHAPE = /^eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/;
+const EXACT_CREDENTIAL_LABELS = new Set([
+  "key",
+  "token",
+  "secret",
+  "password",
+  "apikey",
+  "accesskey",
+]);
+const CREDENTIAL_TOKEN_QUALIFIERS = new Set([
+  "auth",
+  "authentication",
+  "authorization",
+  "oauth",
+  "access",
+  "refresh",
+  "id",
+  "csrf",
+  "xsrf",
+  "session",
+  "api",
+  "bearer",
+  "jwt",
+  "private",
+  "secret",
+  "reset",
+  "recovery",
+  "verification",
+  "verify",
+  "invite",
+  "magic",
+  "client",
+  "service",
+  "user",
+  "app",
+  "bot",
+  "webhook",
+  "device",
+  "push",
+  "signing",
+  "sso",
+  "oidc",
+  "saml",
+  "github",
+  "gitlab",
+  "slack",
+  "npm",
+  "personal",
+  "pat",
+  "mfa",
+  "totp",
+  "otp",
+  "security",
+  "login",
+  "signup",
+]);
+const CREDENTIAL_KEY_QUALIFIERS = new Set([
+  "api",
+  "access",
+  "auth",
+  "authentication",
+  "authorization",
+  "session",
+  "private",
+  "secret",
+  "signing",
+  "master",
+  "encryption",
+  "recovery",
+  "reset",
+  "client",
+  "oauth",
+  "ssh",
+  "database",
+  "db",
+  "browserstack",
+  "sauce",
+  "stripe",
+  "deploy",
+  "kms",
+  "gpg",
+  "pgp",
+  "tls",
+  "ssl",
+  "hmac",
+  "jwt",
+  "refresh",
+  "csrf",
+  "xsrf",
+]);
+const NON_SECRET_TOKEN_PARENTS = new Set([
+  "design",
+  "theme",
+  "style",
+  "color",
+  "font",
+  "spacing",
+  "radius",
+  "border",
+  "layout",
+  "typography",
+  "shadow",
+  "elevation",
+  "opacity",
+  "motion",
+  "surface",
+  "icon",
+  "grid",
+  "size",
+  "breakpoint",
+  "zindex",
+  "duration",
+  "easing",
+]);
+
+function keyLabelWords(key: string): string[] {
+  return key
+    .replaceAll(/([A-Z]+)([A-Z][a-z])/g, "$1 $2")
+    .replaceAll(/([a-z0-9])([A-Z])/g, "$1 $2")
+    .replaceAll(/[._-]+/g, " ")
+    .toLowerCase()
+    .split(" ")
+    .filter((word) => word.length > 0);
+}
+
+function parseKeyLabel(key: string): { leafWords: string[]; parentLastWord: string | undefined } {
+  const dotIndex = key.lastIndexOf(".");
+  if (dotIndex < 0) {
+    return { leafWords: keyLabelWords(key), parentLastWord: undefined };
+  }
+  const parentWords = keyLabelWords(key.slice(0, dotIndex));
+  return {
+    leafWords: keyLabelWords(key.slice(dotIndex + 1)),
+    parentLastWord: parentWords.at(-1),
+  };
+}
+
+function hasCredentialSuffix(normalized: string, finalWord: string | undefined): boolean {
+  if (
+    finalWord === "key" ||
+    finalWord === "token" ||
+    finalWord === "secret" ||
+    finalWord === "password"
+  ) {
+    return true;
+  }
+  return (
+    normalized.endsWith("key") ||
+    normalized.endsWith("token") ||
+    normalized.endsWith("secret") ||
+    normalized.endsWith("password")
+  );
+}
+
+function isPublicKeyLabel(
+  leafWords: readonly string[],
+  normalized: string,
+  finalWord: string | undefined,
+  parentLastWord: string | undefined,
+): boolean {
+  if (normalized.startsWith("public") && normalized.endsWith("key")) return true;
+  return (
+    finalWord === "key" &&
+    (leafWords[0] === "public" || (leafWords.length === 1 && parentLastWord === "public"))
+  );
+}
+
+function hasEmbeddedCredentialQualifier(
+  normalized: string,
+  suffix: "token" | "key",
+  qualifiers: ReadonlySet<string>,
+): boolean {
+  if (!normalized.endsWith(suffix)) return false;
+  const prefix = normalized.slice(0, -suffix.length);
+  for (const qualifier of qualifiers) {
+    if (prefix === qualifier) return true;
+    // Require >= 4 chars (or "api") for suffix matching so short words like "id"/"db"
+    // do not turn single-word labels such as gridtoken or fdbkey into false positives.
+    if ((qualifier === "api" || qualifier.length >= 4) && prefix.endsWith(qualifier)) return true;
+  }
+  return false;
+}
+
+function isCredentialKeyLabel(
+  leafWords: readonly string[],
+  normalized: string,
+  finalWord: string | undefined,
+  parentLastWord: string | undefined,
+): boolean {
+  // Public keys are not secret merely because they are keys,
+  // but publicSecret / publicPassword / publicAuthToken must still redact.
+  if (isPublicKeyLabel(leafWords, normalized, finalWord, parentLastWord)) {
+    return false;
+  }
+  // Labels ending in secret/password are credential-shaped even when qualified
+  // (`client_secret`, `db_password`, `clientsecret`); token/key need a credential
+  // qualifier so public design tokens and object keys do not become false positives.
+  if (
+    finalWord === "secret" ||
+    finalWord === "password" ||
+    normalized.endsWith("secret") ||
+    normalized.endsWith("password")
+  ) {
+    return true;
+  }
+  if (EXACT_CREDENTIAL_LABELS.has(normalized)) {
+    return !(
+      normalized === "token" &&
+      parentLastWord !== undefined &&
+      NON_SECRET_TOKEN_PARENTS.has(parentLastWord)
+    );
+  }
+  if (leafWords.length > 1) {
+    const qualifier = leafWords.at(-2);
+    if (qualifier === undefined) return false;
+    return (
+      (finalWord === "token" && CREDENTIAL_TOKEN_QUALIFIERS.has(qualifier)) ||
+      (finalWord === "key" && CREDENTIAL_KEY_QUALIFIERS.has(qualifier))
+    );
+  }
+  return (
+    hasEmbeddedCredentialQualifier(normalized, "token", CREDENTIAL_TOKEN_QUALIFIERS) ||
+    hasEmbeddedCredentialQualifier(normalized, "key", CREDENTIAL_KEY_QUALIFIERS)
+  );
+}
+
+function matchAt(pattern: RegExp, input: string, index: number): string | undefined {
+  pattern.lastIndex = index;
+  return pattern.exec(input)?.[0];
+}
+
+function redactKeyValueSecrets(input: string): string {
+  KEY_TOKEN_PATTERN.lastIndex = 0;
+  let output = "";
+  let cursor = 0;
+
+  for (let match = KEY_TOKEN_PATTERN.exec(input); match !== null;) {
+    const key = match[0];
+    const separatorStart = match.index + key.length;
+    const separator = matchAt(KEY_SEPARATOR_CHARS, input, separatorStart);
+    const valueStart = separatorStart + (separator?.length ?? 0);
+    const rawValue =
+      separator === undefined ? undefined : matchAt(KEY_VALUE_CHARS, input, valueStart);
+    const value = rawValue?.replace(/\.+$/, "");
+    if (rawValue && value && value.length >= 8) {
+      const { leafWords, parentLastWord } = parseKeyLabel(key);
+      const normalized = leafWords.join("");
+      const finalWord = leafWords.at(-1);
+      const shouldRedact = JWT_SHAPE.test(value)
+        ? hasCredentialSuffix(normalized, finalWord)
+        : rawValue.length >= 16 &&
+          isCredentialKeyLabel(leafWords, normalized, finalWord, parentLastWord) &&
+          (!value.includes(".") || normalized !== "key");
+      if (shouldRedact) {
+        const valueEnd = valueStart + value.length;
+        output += `${input.slice(cursor, valueStart)}${REDACTED}`;
+        cursor = valueEnd;
+        KEY_TOKEN_PATTERN.lastIndex = valueEnd;
+      }
+    }
+    match = KEY_TOKEN_PATTERN.exec(input);
+  }
+
+  return output + input.slice(cursor);
+}
+
 /** Built-in patterns that match sensitive content. */
 const builtinPatterns: RegExp[] = [
   // URL credentials: https://user:pass@host or http://user:pass@host
   /(?<=\/\/)[^/:@\s]+:[^/:@\s]+(?=@)/g,
   // Authorization headers: Basic xxx or Bearer xxx (including JWTs with dots)
   /(?<=(?:Authorization|authorization)[:\s]+(?:Basic|Bearer)\s+)[A-Za-z0-9+/=_.-]+/g,
-  // bs://app-id references are not secrets, but bstack access keys look like hex strings after ':'
-  // JWTs after common key names: the three-part eyJ shape is credential-shaped even
-  // when the key label is as ambiguous as "key".
-  /(?<=(?:key|token|secret|password|apiKey|api_key|accessKey|access_key)[=:\s"']+)eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+/gi,
-  // Dotted opaque values after high-confidence secret labels. Plain "key" and UI
-  // design/theme tokens are excluded so public identifiers such as
-  // checkout.payment.submit and designToken: color.background.primary remain assertable.
-  /(?<=(?:(?<!(?:design|theme|style|color|font|spacing)[_-]?)token|secret|password|(?:api|access|auth|session|private|secret|signing|master|encryption|recovery|(?:password[_-]?)?reset)[_-]?key)[=:\s"']+)(?=[A-Za-z0-9+/=_.-]{16,})[A-Za-z0-9+/=_.-]*\.[A-Za-z0-9+/=_.-]+/gi,
-  // Generic API key patterns: long hex/base64 strings following common key names.
-  // A trailing dot means this is a dotted value handled by the narrower rules above.
-  /(?<=(?:key|token|secret|password|apiKey|api_key|accessKey|access_key)[=:\s"']+)[A-Za-z0-9+/=_-]{16,}(?![A-Za-z0-9+/=_.-])/gi,
 ];
 
 /** Environment variable name patterns that indicate secrets. */
@@ -106,6 +364,7 @@ export function createRedactor(config?: RedactorConfig): Redactor {
       pattern.lastIndex = 0;
       result = result.replace(pattern, REDACTED);
     }
+    result = redactKeyValueSecrets(result);
 
     // Apply custom patterns
     for (const pattern of customPatterns) {
