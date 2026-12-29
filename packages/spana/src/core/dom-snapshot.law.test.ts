@@ -47,113 +47,60 @@ const fragment = fc.constantFrom(
   ":",
   "alert(1)",
   "text",
+  "<a",
+  ".b=",
+  "<title>",
+  "</title>",
+  "<!x",
+  "<!-->",
 );
 
 const html = fc.array(fragment, { maxLength: 40 }).map((parts) => parts.join(""));
 
-const DANGEROUS_TAG_RE =
-  /<\/?(?:script|noscript|meta|base|object|embed|frame|applet)(?![a-z0-9:-])/i;
+const DANGEROUS_TAG_RE = /<\/?(?:script|noscript|meta|base|object|embed|frame|applet)(?=[\s/>]|$)/i;
 
 interface ParsedAttr {
   name: string;
   value: string;
 }
 
-function isAlpha(ch: string): boolean {
-  return (ch >= "a" && ch <= "z") || (ch >= "A" && ch <= "Z");
-}
-
 function isWs(ch: string): boolean {
   return ch === " " || ch === "\t" || ch === "\n" || ch === "\r" || ch === "\f";
 }
 
-function isTagHead(input: string, idx: number): boolean {
-  const next = input[idx + 1] ?? "";
-  return isAlpha(next) || (next === "/" && isAlpha(input[idx + 2] ?? ""));
+/** The attributes a browser gives the opening tag at `lt`, by the HTML standard's tokenizer rules. */
+function attrsOfTagAt(out: string, lt: number): ParsedAttr[] {
+  const attrs: ParsedAttr[] = [];
+  let i = lt + 1;
+  while (i < out.length && !/[\s/>]/.test(out[i] ?? "")) i++;
+  while (i < out.length && out[i] !== ">") {
+    if (isWs(out[i] ?? "") || out[i] === "/") {
+      i++;
+      continue;
+    }
+    const ns = i++; // a leading "=" belongs to the name
+    while (i < out.length && !/[\s/>=]/.test(out[i] ?? "")) i++;
+    const name = out.slice(ns, i).toLowerCase();
+    while (i < out.length && isWs(out[i] ?? "")) i++;
+    if (out[i] !== "=") continue; // without a value there is nothing to run
+    i++;
+    while (i < out.length && isWs(out[i] ?? "")) i++;
+    const q = out[i];
+    const quoted = q === '"' || q === "'";
+    const vs = quoted ? ++i : i;
+    while (i < out.length && (quoted ? out[i] !== q : !/[\s>]/.test(out[i] ?? ""))) i++;
+    attrs.push({ name, value: out.slice(vs, i) });
+    if (quoted) i++;
+  }
+  return attrs;
 }
 
-/** Independent HTML opening-tag attribute scanner for the property test. */
-function collectTagAttrs(out: string): { attrs: ParsedAttr[]; tags: string[] } {
-  const attrs: ParsedAttr[] = [];
-  const tags: string[] = [];
-  let i = 0;
-  while (i < out.length) {
-    const lt = out.indexOf("<", i);
-    if (lt === -1) break;
-    if (out.startsWith("<!--", lt)) {
-      const end = out.indexOf("-->", lt + 4);
-      i = end === -1 ? out.length : end + 3;
-      continue;
-    }
-    if (out.slice(lt, lt + 9).toLowerCase() === "<!doctype") {
-      const gt = out.indexOf(">", lt + 9);
-      i = gt === -1 ? out.length : gt + 1;
-      continue;
-    }
-    if (out[lt + 1] === "/") {
-      const first = out[lt + 2] ?? "";
-      if (isAlpha(first)) {
-        let end = lt + 3;
-        while (end < out.length && /[a-z0-9:-]/i.test(out[end] ?? "")) end++;
-        tags.push(`/${out.slice(lt + 2, end).toLowerCase()}`);
-        i = end;
-        continue;
-      }
-      i = lt + 1;
-      continue;
-    }
-    if (!isAlpha(out[lt + 1] ?? "")) {
-      i = lt + 1;
-      continue;
-    }
-    let nameEnd = lt + 2;
-    while (nameEnd < out.length && /[a-z0-9:-]/i.test(out[nameEnd] ?? "")) nameEnd++;
-    tags.push(out.slice(lt + 1, nameEnd).toLowerCase());
-    i = nameEnd;
-    while (i < out.length) {
-      const ch = out[i] ?? "";
-      if (ch === ">") {
-        i++;
-        break;
-      }
-      if (ch === "<" && isTagHead(out, i)) break;
-      if (isWs(ch) || ch === "/" || ch === '"' || ch === "'" || ch === "=") {
-        i++;
-        continue;
-      }
-      const ns = i;
-      while (i < out.length && !/[\s/>="'<]/.test(out[i] ?? "")) i++;
-      const name = out.slice(ns, i);
-      if (name.length === 0) {
-        i++;
-        continue;
-      }
-      while (i < out.length && isWs(out[i] ?? "")) i++;
-      if (out[i] !== "=") continue;
-      i++;
-      while (i < out.length && isWs(out[i] ?? "")) i++;
-      const q = out[i];
-      let value = "";
-      if (q === '"' || q === "'") {
-        const vs = ++i;
-        while (i < out.length && out[i] !== q) i++;
-        value = out.slice(vs, i);
-        if (out[i] === q) i++;
-      } else {
-        const vs = i;
-        while (
-          i < out.length &&
-          !/[\s>"']/.test(out[i] ?? "") &&
-          !(out[i] === "<" && isTagHead(out, i))
-        ) {
-          i++;
-        }
-        value = out.slice(vs, i);
-      }
-      attrs.push({ name: name.toLowerCase(), value });
-    }
-  }
-  return { attrs, tags };
+/**
+ * Every "<" followed by a letter, wherever it stands: whether it opens a tag depends on what came
+ * before (a title, a comment), so the law holds for all of them.
+ */
+function everyPossibleTag(out: string): ParsedAttr[] {
+  return Array.from(out.matchAll(/<(?=[a-z])/gi)).flatMap((m) => attrsOfTagAt(out, m.index));
 }
 
 function decodeForCheck(value: string): string {
@@ -174,12 +121,8 @@ test("sanitizeSnapshotHtml leaves no executable markup inside tags and is idempo
   fc.assert(
     fc.property(html, (input) => {
       const out = sanitizeSnapshotHtml(input);
-      const { attrs, tags } = collectTagAttrs(out);
-      for (const tag of tags) {
-        const bare = tag.startsWith("/") ? tag.slice(1) : tag;
-        expect(DANGEROUS_TAG_RE.test(`<${bare}`)).toBe(false);
-      }
-      for (const { name, value } of attrs) {
+      expect(DANGEROUS_TAG_RE.test(out)).toBe(false);
+      for (const { name, value } of everyPossibleTag(out)) {
         expect(/^(?:on[a-z0-9_-]*|srcdoc)$/.test(name)).toBe(false);
         const decoded = decodeForCheck(value);
         expect(/^(?:javascript|vbscript|data:text\/html)/.test(decoded)).toBe(false);
@@ -188,6 +131,26 @@ test("sanitizeSnapshotHtml leaves no executable markup inside tags and is idempo
     }),
     { numRuns: 2000 },
   );
+});
+
+test.each([
+  '<a.b="><script>alert(1)</script>',
+  '</a.b="><script>alert(1)</script>',
+  '<a.b=" onclick=x>',
+  '<a b=c"d=" onclick=x>',
+  "<!--><script>alert(1)</script>-->",
+  '<title><a x="</title><script>alert(1)</script>">',
+  '<!x<a b="><script>alert(1)</script>">',
+  "<img</onerror=alert(1)>",
+  '<a x"="><b y=" onclick=x z=">',
+])("sanitizeSnapshotHtml is not fooled by markup only a browser reads as live: %s", (input) => {
+  const out = sanitizeSnapshotHtml(input);
+  expect(DANGEROUS_TAG_RE.test(out)).toBe(false);
+  expect(everyPossibleTag(out).filter((attr) => attr.name.startsWith("on"))).toEqual([]);
+});
+
+test("sanitizeSnapshotHtml keeps the meaning of a quoted value that holds markup", () => {
+  expect(sanitizeSnapshotHtml('<p title="a <b> c">x</p>')).toBe('<p title="a &lt;b> c">x</p>');
 });
 
 test("sanitizeSnapshotHtml preserves visible text mentioning event handlers or script schemes", () => {

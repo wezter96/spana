@@ -389,23 +389,21 @@ function isAsciiAlpha(ch: string): boolean {
   return (ch >= "a" && ch <= "z") || (ch >= "A" && ch <= "Z");
 }
 
+/** Where a browser ends a tag name: at white space, "/" or ">", and nowhere else. */
 function isTagNameChar(ch: string): boolean {
-  return isAsciiAlpha(ch) || (ch >= "0" && ch <= "9") || ch === "-" || ch === ":";
+  return !isWhitespace(ch) && ch !== "/" && ch !== ">";
+}
+
+/**
+ * Text this scanner takes for a name, a value or a comment can be live markup to a browser (inside
+ * `<title>`, after `<!-->`). With no "<" left in it, both readings are inert.
+ */
+function escapeTagOpeners(text: string): string {
+  return text.replaceAll("<", "&lt;");
 }
 
 function isWhitespace(ch: string): boolean {
   return ch === " " || ch === "\t" || ch === "\n" || ch === "\r" || ch === "\f";
-}
-
-function isTagStart(input: string, i: number): boolean {
-  const next = input[i + 1];
-  if (next === undefined) return false;
-  if (isAsciiAlpha(next)) return true;
-  if (next === "/") {
-    const after = input[i + 2];
-    return after !== undefined && isAsciiAlpha(after);
-  }
-  return false;
 }
 
 function unquoteAttrValue(raw: string): string {
@@ -453,79 +451,46 @@ type TagToken =
       rawValue: string;
     };
 
+/** Cuts a tag's attributes where the HTML standard's tokenizer does. */
 function scanTagBody(
   input: string,
   start: number,
 ): { tokens: TagToken[]; closed: boolean; next: number } {
   const tokens: TagToken[] = [];
   let i = start;
+  const skipWhitespace = (): string => {
+    const from = i;
+    while (i < input.length && isWhitespace(input[i] ?? "")) i += 1;
+    return input.slice(from, i);
+  };
   while (i < input.length) {
     const ch = input[i] ?? "";
     if (ch === ">") return { tokens, closed: true, next: i + 1 };
-    if (ch === "<" && isTagStart(input, i)) return { tokens, closed: false, next: i };
-    if (isWhitespace(ch) || ch === "/" || ch === '"' || ch === "'" || ch === "=") {
+    if (isWhitespace(ch) || ch === "/") {
       tokens.push({ kind: "sep", raw: ch });
       i += 1;
       continue;
     }
     const nameStart = i;
-    while (i < input.length) {
-      const c = input[i] ?? "";
-      if (
-        isWhitespace(c) ||
-        c === ">" ||
-        c === "/" ||
-        c === "=" ||
-        c === '"' ||
-        c === "'" ||
-        c === "<"
-      ) {
-        break;
-      }
-      i += 1;
-    }
+    i += 1; // a leading "=" belongs to the name
+    while (i < input.length && isTagNameChar(input[i] ?? "") && input[i] !== "=") i += 1;
     const name = input.slice(nameStart, i);
-    if (name.length === 0) {
-      tokens.push({ kind: "sep", raw: ch });
-      i += 1;
-      continue;
-    }
-    const wsStart = i;
-    while (i < input.length && isWhitespace(input[i] ?? "")) i += 1;
-    const wsBeforeEq = input.slice(wsStart, i);
+    const wsBeforeEq = skipWhitespace();
     if (input[i] !== "=") {
       tokens.push({ kind: "attr", name, wsBeforeEq, hasEq: false, wsAfterEq: "", rawValue: "" });
       continue;
     }
     i += 1;
-    const wsAfterStart = i;
-    while (i < input.length && isWhitespace(input[i] ?? "")) i += 1;
-    const wsAfterEq = input.slice(wsAfterStart, i);
-    let rawValue = "";
+    const wsAfterEq = skipWhitespace();
+    const valueStart = i;
     const quote = input[i];
     if (quote === '"' || quote === "'") {
-      const valStart = i;
-      i += 1;
-      while (i < input.length && input[i] !== quote) i += 1;
-      if (i < input.length && input[i] === quote) i += 1;
-      rawValue = input.slice(valStart, i);
+      const end = input.indexOf(quote, i + 1);
+      i = end === -1 ? input.length : end + 1;
     } else {
-      const valStart = i;
-      while (i < input.length) {
-        const c = input[i] ?? "";
-        if (
-          isWhitespace(c) ||
-          c === ">" ||
-          c === '"' ||
-          c === "'" ||
-          (c === "<" && isTagStart(input, i))
-        ) {
-          break;
-        }
-        i += 1;
-      }
-      rawValue = input.slice(valStart, i);
+      while (i < input.length && !isWhitespace(input[i] ?? "") && input[i] !== ">") i += 1;
     }
+    const rawValue = input.slice(valueStart, i);
     tokens.push({ kind: "attr", name, wsBeforeEq, hasEq: true, wsAfterEq, rawValue });
   }
   return { tokens, closed: false, next: i };
@@ -558,14 +523,14 @@ function sanitizePass(html: string): string {
     if (html.startsWith("<!--", lt)) {
       const end = html.indexOf("-->", lt + 4);
       const next = end === -1 ? html.length : end + 3;
-      out += html.slice(lt, next);
+      out += `<${escapeTagOpeners(html.slice(lt + 1, next))}`;
       i = next;
       continue;
     }
     if (html.slice(lt, lt + 9).toLowerCase() === "<!doctype") {
       const gt = html.indexOf(">", lt + 9);
       const next = gt === -1 ? html.length : gt + 1;
-      out += html.slice(lt, next);
+      out += `<${escapeTagOpeners(html.slice(lt + 1, next))}`;
       i = next;
       continue;
     }
@@ -579,7 +544,7 @@ function sanitizePass(html: string): string {
     }
     let nameEnd = nameStart + 1;
     while (nameEnd < html.length && isTagNameChar(html[nameEnd] ?? "")) nameEnd += 1;
-    const tagName = html.slice(nameStart, nameEnd);
+    const tagName = escapeTagOpeners(html.slice(nameStart, nameEnd));
     const lowerTag = tagName.toLowerCase();
     const prefix = DANGEROUS_TAGS.has(lowerTag)
       ? isClosing
@@ -589,18 +554,16 @@ function sanitizePass(html: string): string {
         ? `</${tagName}`
         : `<${tagName}`;
     const body = scanTagBody(html, nameEnd);
-    if (!isClosing) {
-      for (let t = 0; t < body.tokens.length; t++) {
-        const token = body.tokens[t];
-        if (!token || token.kind !== "attr" || !token.hasEq) continue;
-        const lowerAttr = token.name.toLowerCase();
-        const safeName =
-          lowerAttr.startsWith("on") || lowerAttr === "srcdoc"
-            ? `data-spana-blocked-${token.name}`
-            : token.name;
-        const safeValue = isScriptUrl(token.rawValue) ? '"#"' : token.rawValue;
-        body.tokens[t] = { ...token, name: safeName, rawValue: safeValue };
-      }
+    for (let t = 0; t < body.tokens.length; t++) {
+      const token = body.tokens[t];
+      if (token?.kind !== "attr") continue;
+      const name = escapeTagOpeners(token.name);
+      const blocked = token.hasEq && /^(?:on|srcdoc$)/i.test(name);
+      body.tokens[t] = {
+        ...token,
+        name: blocked ? `data-spana-blocked-${name}` : name,
+        rawValue: isScriptUrl(token.rawValue) ? '"#"' : escapeTagOpeners(token.rawValue),
+      };
     }
     out += prefix + serializeTokens(body.tokens, body.closed);
     i = body.next;
