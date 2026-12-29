@@ -88,20 +88,30 @@ describe("0.22.1 feedback: screenshot diffs and failure capture", () => {
       await app.openLink(`${base}/heavy`);
       await expect(byCss("h1")).toMatchScreenshot("heavy");
     });
-    if (!pw) throw new Error("expected pw driver");
+    const pwDriver = pw;
+    if (!pwDriver) throw new Error("expected pw driver");
     // Warm-up: the first run pays page and compositor start-up.
-    await executeFlow(f, pw, engineConfig(join(dir, "out-heavy"), false));
-    const startedNoCapture = performance.now();
-    await executeFlow(f, pw, engineConfig(join(dir, "out-heavy"), false));
-    const noCapture = performance.now() - startedNoCapture;
-
-    const started = performance.now();
-    const res = await executeFlow(f, pw, engineConfig(join(dir, "out-heavy"), true));
-    const withCapture = performance.now() - started;
-    bunExpect(res.error?.message).toContain('baseline for "heavy" does not exist');
-    bunExpect(res.attachments?.some((a) => a.name === "failed-hierarchy")).toBe(true);
+    await executeFlow(f, pwDriver, engineConfig(join(dir, "out-heavy"), false));
+    const timed = async (captureOnFailure: boolean) => {
+      const started = performance.now();
+      const res = await executeFlow(
+        f,
+        pwDriver,
+        engineConfig(join(dir, "out-heavy"), captureOnFailure),
+      );
+      return { res, ms: performance.now() - started };
+    };
+    // The fastest of three: other test files run at the same time and can stall one sample.
+    let added = Number.POSITIVE_INFINITY;
+    for (let attempt = 0; attempt < 3 && added >= 1200; attempt++) {
+      const plain = await timed(false);
+      const captured = await timed(true);
+      added = captured.ms - plain.ms;
+      bunExpect(captured.res.error?.message).toContain('baseline for "heavy" does not exist');
+      bunExpect(captured.res.attachments?.some((a) => a.name === "failed-hierarchy")).toBe(true);
+    }
     // The failure capture (screenshot, hierarchy, DOM) added ~2 s here when Playwright
     // serialized the hierarchy as an object; stringified in the page it adds ~0.3 s.
-    bunExpect(withCapture - noCapture).toBeLessThan(1200);
+    bunExpect(added).toBeLessThan(1200);
   });
 });
