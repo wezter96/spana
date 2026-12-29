@@ -58,8 +58,12 @@ export function buildXctraceRecordArgs(options: XctraceRecordOptions): string[] 
     safeArg("output", options.outputPath),
     "--no-prompt",
   ];
-  if (options.timeLimitMs !== undefined)
+  if (options.timeLimitMs !== undefined) {
+    if (!Number.isFinite(options.timeLimitMs) || options.timeLimitMs <= 0) {
+      throw new Error(`Invalid xctrace time limit: ${JSON.stringify(options.timeLimitMs)}`);
+    }
     args.push("--time-limit", `${Math.ceil(options.timeLimitMs)}ms`);
+  }
   return args;
 }
 
@@ -173,7 +177,7 @@ function timeProfile(rows: XmlValue[][]) {
   for (const row of rows) {
     // Time Profiler samples every 1 ms unless the row says otherwise.
     const weight = nsToMs(valueOf(row, "weight")?.text);
-    const ms = Number.isFinite(weight) ? weight : 1;
+    const ms = Number.isFinite(weight) && weight >= 0 ? weight : 1;
     const bt = row.find((v) => BACKTRACE_TAGS.has(v.tag));
     const leaf = bt?.leaf || "(unknown)";
     totalMs += ms;
@@ -195,7 +199,9 @@ function timeProfile(rows: XmlValue[][]) {
 
 function hitchFrames(xml: string, hitches: XmlValue[][], frames: XmlValue[][]): FrameMetrics {
   const durations = (rows: XmlValue[][]) =>
-    rows.map((r) => nsToMs(valueOf(r, "duration")?.text)).filter(Number.isFinite);
+    rows
+      .map((r) => nsToMs(valueOf(r, "duration")?.text))
+      .filter((duration) => Number.isFinite(duration) && duration > 0);
   const frameDurations = durations(frames);
   const starts = frames.map((r) => nsToMs(valueOf(r, "start-time")?.text)).filter(Number.isFinite);
   const span =
@@ -211,7 +217,10 @@ function hitchFrames(xml: string, hitches: XmlValue[][], frames: XmlValue[][]): 
     metrics.jankPercent = Math.round((hitches.length / metrics.total) * 10_000) / 100;
   }
   const ratio = /<hitch-time-ratio\b[^>]*>([\d.]+)</.exec(xml)?.[1];
-  if (ratio !== undefined) metrics.hitchTimeRatio = Number(ratio);
+  if (ratio !== undefined) {
+    const value = Number(ratio);
+    if (Number.isFinite(value) && value >= 0) metrics.hitchTimeRatio = value;
+  }
   return metrics;
 }
 
