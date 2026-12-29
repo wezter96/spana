@@ -14,14 +14,7 @@ const KEY_TOKEN_PATTERN = /[A-Za-z][A-Za-z0-9_.-]*/g;
 const KEY_SEPARATOR_CHARS = /[=:\s"']+/y;
 const KEY_VALUE_CHARS = /[A-Za-z0-9+/=_.-]+/y;
 const JWT_SHAPE = /^eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/;
-const EXACT_CREDENTIAL_LABELS = new Set([
-  "key",
-  "token",
-  "secret",
-  "password",
-  "apikey",
-  "accesskey",
-]);
+const EXACT_CREDENTIAL_LABELS = new Set(["key", "token"]);
 const CREDENTIAL_TOKEN_QUALIFIERS = new Set([
   "auth",
   "authentication",
@@ -150,15 +143,7 @@ function parseKeyLabel(key: string): { leafWords: string[]; parentLastWord: stri
   };
 }
 
-function hasCredentialSuffix(normalized: string, finalWord: string | undefined): boolean {
-  if (
-    finalWord === "key" ||
-    finalWord === "token" ||
-    finalWord === "secret" ||
-    finalWord === "password"
-  ) {
-    return true;
-  }
+function hasCredentialSuffix(normalized: string): boolean {
   return (
     normalized.endsWith("key") ||
     normalized.endsWith("token") ||
@@ -169,15 +154,10 @@ function hasCredentialSuffix(normalized: string, finalWord: string | undefined):
 
 function isPublicKeyLabel(
   leafWords: readonly string[],
-  normalized: string,
   finalWord: string | undefined,
   parentLastWord: string | undefined,
 ): boolean {
-  if (normalized.startsWith("public") && normalized.endsWith("key")) return true;
-  return (
-    finalWord === "key" &&
-    (leafWords[0] === "public" || (leafWords.length === 1 && parentLastWord === "public"))
-  );
+  return finalWord === "key" && leafWords.length === 1 && parentLastWord === "public";
 }
 
 function hasEmbeddedCredentialQualifier(
@@ -196,7 +176,7 @@ function hasEmbeddedCredentialQualifier(
   return false;
 }
 
-type CredentialLabelConfidence = "none" | "generic" | "high";
+type CredentialLabelConfidence = "generic" | "high" | undefined;
 
 function credentialKeyLabelConfidence(
   leafWords: readonly string[],
@@ -206,18 +186,13 @@ function credentialKeyLabelConfidence(
 ): CredentialLabelConfidence {
   // Public keys are not secret merely because they are keys,
   // but publicSecret / publicPassword / publicAuthToken must still redact.
-  if (isPublicKeyLabel(leafWords, normalized, finalWord, parentLastWord)) {
-    return "none";
+  if (isPublicKeyLabel(leafWords, finalWord, parentLastWord)) {
+    return undefined;
   }
   // Labels ending in secret/password are credential-shaped even when qualified
   // (`client_secret`, `db_password`, `clientsecret`); token/key need a credential
   // qualifier so public design tokens and object keys do not become false positives.
-  if (
-    finalWord === "secret" ||
-    finalWord === "password" ||
-    normalized.endsWith("secret") ||
-    normalized.endsWith("password")
-  ) {
+  if (normalized.endsWith("secret") || normalized.endsWith("password")) {
     return "high";
   }
   if (EXACT_CREDENTIAL_LABELS.has(normalized)) {
@@ -226,22 +201,22 @@ function credentialKeyLabelConfidence(
       parentLastWord !== undefined &&
       NON_SECRET_TOKEN_PARENTS.has(parentLastWord)
     ) {
-      return "none";
+      return undefined;
     }
-    return normalized === "key" || normalized === "token" ? "generic" : "high";
+    return "generic";
   }
   if (leafWords.length > 1) {
     const qualifier = leafWords.at(-2);
-    if (qualifier === undefined) return "none";
+    if (qualifier === undefined) return undefined;
     return (finalWord === "token" && CREDENTIAL_TOKEN_QUALIFIERS.has(qualifier)) ||
       (finalWord === "key" && CREDENTIAL_KEY_QUALIFIERS.has(qualifier))
       ? "high"
-      : "none";
+      : undefined;
   }
   return hasEmbeddedCredentialQualifier(normalized, "token", CREDENTIAL_TOKEN_QUALIFIERS) ||
     hasEmbeddedCredentialQualifier(normalized, "key", CREDENTIAL_KEY_QUALIFIERS)
     ? "high"
-    : "none";
+    : undefined;
 }
 
 function matchAt(pattern: RegExp, input: string, index: number): string | undefined {
@@ -272,7 +247,7 @@ function redactKeyValueSecrets(input: string, consoleArgumentCount?: number): st
         finalWord,
         parentLastWord,
       );
-      const longEnough = confidence === "high" ? value.length >= 8 : value.length >= 16;
+      const longEnough = confidence === "high" || value.length >= 16;
       const explicitKeyValueDelimiter = separator !== undefined && /[=:]/.test(separator);
       const quoteAfterSpace =
         separator !== undefined && !explicitKeyValueDelimiter && /^\s+["']$/.test(separator)
@@ -295,14 +270,14 @@ function redactKeyValueSecrets(input: string, consoleArgumentCount?: number): st
       const terminalSpaceDelimitedValue =
         whitespaceSeparator &&
         isTerminalValue &&
-        ((consoleArgumentCount !== undefined && consoleArgumentCount > 1) || confidence === "high");
+        ((consoleArgumentCount ?? 1) > 1 || confidence === "high");
       const keyValueDelimiter = explicitKeyValueDelimiter || terminalSpaceDelimitedValue;
       // JWT-shaped values after a credential-suffixed label are never prose, so keep masking
       // them regardless of delimiter or trailing text (preserving #51 behavior).
       const shouldRedact = JWT_SHAPE.test(value)
-        ? hasCredentialSuffix(normalized, finalWord)
+        ? hasCredentialSuffix(normalized)
         : keyValueDelimiter &&
-          confidence !== "none" &&
+          (confidence === "high" || confidence === "generic") &&
           longEnough &&
           (!value.includes(".") || normalized !== "key");
       if (shouldRedact) {
@@ -323,7 +298,7 @@ const builtinPatterns: RegExp[] = [
   // URL credentials: https://user:pass@host or http://user:pass@host
   /(?<=\/\/)[^/:@\s]+:[^/:@\s]+(?=@)/g,
   // Authorization headers: Basic xxx or Bearer xxx (including JWTs with dots)
-  /(?<=(?:Authorization|authorization)[:\s]+(?:Basic|Bearer)\s+)[A-Za-z0-9+/=_.-]+/g,
+  /(?<=Authorization[:\s]+(?:Basic|Bearer)\s+)[A-Za-z0-9+/=_.-]+/gi,
 ];
 
 /** Environment variable name patterns that indicate secrets. */
@@ -384,9 +359,7 @@ export function createRedactor(config?: RedactorConfig): Redactor {
     // Redact literal secrets (longest first to avoid partial matches)
     const sorted = [...literalSecrets].toSorted((a, b) => b.length - a.length);
     for (const secret of sorted) {
-      if (result.includes(secret)) {
-        result = result.replaceAll(secret, REDACTED);
-      }
+      result = result.replaceAll(secret, REDACTED);
     }
 
     if (mode === "literals") return result;
