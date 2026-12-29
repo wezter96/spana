@@ -552,7 +552,7 @@ function buildUiAutomator2Service(state: UiAutomator2State): RawDriverService {
       ui2Effect("Press key failed", () => client.pressKeyCode(resolveAndroidKeyCode(key))),
     hideKeyboard: ui2Effect("Hide keyboard failed", () => client.hideKeyboard()),
     isKeyboardShown: ui2Effect("Read keyboard visibility failed", async () =>
-      adbKeyboardShown(serial),
+      adbKeyboardShown(serial, packageName),
     ),
 
     takeScreenshot: ui2Effect("Screenshot failed", async () => {

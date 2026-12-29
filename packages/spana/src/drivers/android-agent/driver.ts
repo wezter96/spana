@@ -464,7 +464,7 @@ function buildAndroidAgentService(state: AndroidAgentState): RawDriverService {
       agentEffect("Press key failed", () => client.pressKeyCode(resolveAndroidKeyCode(key))),
     hideKeyboard: agentEffect("Hide keyboard failed", () => client.pressKeyCode(111)),
     isKeyboardShown: agentEffect("Read keyboard visibility failed", async () =>
-      adbKeyboardShown(serial),
+      adbKeyboardShown(serial, packageName),
     ),
 
     takeVisualScreenshot: agentEffect("PNG screenshot failed", () =>

@@ -236,17 +236,34 @@ export function hiddenApiPolicyCommand(action: "put" | "delete"): string {
  */
 
 /** Parse Android's `dumpsys input_method` keyboard visibility flag. */
-export function parseAndroidInputMethodShown(output: string): boolean {
+export function parseAndroidInputMethodShown(output: string, packageName?: string): boolean {
   const match = /^\s*mInputShown=(true|false)\s*$/m.exec(output);
   if (!match?.[1]) {
     throw new Error("adb: dumpsys input_method did not contain mInputShown");
   }
-  return match[1] === "true";
+  if (match[1] === "false" || packageName === undefined) {
+    return match[1] === "true";
+  }
+
+  validateAndroidPackage(packageName);
+  const target = /^\s*m(?:Cur)?Input(?:Method)?Target=.*$/m.exec(output)?.[0];
+  if (!target) {
+    throw new Error("adb: dumpsys input_method did not contain the keyboard input target");
+  }
+  const escapedPackage = packageName.replaceAll(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  return new RegExp(`(^|[\\s{])${escapedPackage}(?:[/\\s}]|$)`).test(target);
 }
 
 /** Query the Android input-method service once for software-keyboard visibility. */
-export function adbKeyboardShown(serial: string, deps?: AdbCommandDeps): boolean {
-  return parseAndroidInputMethodShown(runAdb(serial, ["shell", "dumpsys", "input_method"], deps));
+export function adbKeyboardShown(
+  serial: string,
+  packageName?: string,
+  deps?: AdbCommandDeps,
+): boolean {
+  return parseAndroidInputMethodShown(
+    runAdb(serial, ["shell", "dumpsys", "input_method"], deps),
+    packageName,
+  );
 }
 
 export function adbAppState(

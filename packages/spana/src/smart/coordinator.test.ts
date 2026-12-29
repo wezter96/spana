@@ -326,6 +326,24 @@ describe("coordinator", () => {
     );
   });
 
+  test("explicit back strategy does not press back when keyboard visibility cannot be verified", async () => {
+    const backCalls: number[] = [];
+    const { driver } = createDriver([createElement()], {
+      isKeyboardShown: Effect.fail(new DriverError({ message: "dumpsys unavailable" })),
+      back: Effect.sync(() => {
+        backCalls.push(1);
+      }),
+    });
+    const coordinator = createCoordinator(driver, { parse });
+
+    const result = await runEffectPromise(
+      Effect.result(coordinator.dismissKeyboard({ strategy: "back" })),
+    );
+
+    expect(unwrapFailure(result).message).toContain("Back was not pressed");
+    expect(backCalls).toEqual([]);
+  });
+
   test("explicit back strategy does not press back when no keyboard is shown", async () => {
     const backCalls: number[] = [];
     const { driver } = createDriver([createElement()], {

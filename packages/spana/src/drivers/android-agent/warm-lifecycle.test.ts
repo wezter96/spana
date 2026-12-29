@@ -238,17 +238,32 @@ describe("batched adb calls", () => {
   });
 
   test.each([
-    ["Input Method List:\n  mInputShown=true\n  mShowExplicitlyRequested=true\n", true],
+    [
+      `Input Method List:\n  mInputMethodTarget=12abc ${PKG}/.MainActivity\n  mInputShown=true\n`,
+      true,
+    ],
+    [
+      "Input Method List:\n  mInputTarget=InputTarget{12abc com.android.systemui/.StatusBar}\n  mInputShown=true\n",
+      false,
+    ],
     ["Input Method List:\n  mInputShown=false\n", false],
-  ] as const)("adbKeyboardShown parses mInputShown from one dumpsys call", (output, expected) => {
-    const { calls, deps } = fakeAdb(output);
-    expect(adbKeyboardShown("emulator-5554", deps)).toBe(expected);
-    expect(calls).toEqual([["-s", "emulator-5554", "shell", "dumpsys", "input_method"]]);
-  });
+  ] as const)(
+    "adbKeyboardShown parses focused-app visibility from one dumpsys call",
+    (output, expected) => {
+      const { calls, deps } = fakeAdb(output);
+      expect(adbKeyboardShown("emulator-5554", PKG, deps)).toBe(expected);
+      expect(calls).toEqual([["-s", "emulator-5554", "shell", "dumpsys", "input_method"]]);
+    },
+  );
 
-  test("adbKeyboardShown rejects dumpsys output without mInputShown", () => {
-    const { deps } = fakeAdb("Input Method List:\n  mShowExplicitlyRequested=false\n");
-    expect(() => adbKeyboardShown("emulator-5554", deps)).toThrow("mInputShown");
+  test("adbKeyboardShown rejects ambiguous or missing dumpsys keyboard state", () => {
+    const missingShown = fakeAdb("Input Method List:\n  mShowExplicitlyRequested=false\n");
+    expect(() => adbKeyboardShown("emulator-5554", PKG, missingShown.deps)).toThrow("mInputShown");
+
+    const missingTarget = fakeAdb(`mInputMethodTarget=1 ${PKG}/.Main\n  mInputShown=true\n`);
+    expect(() => adbKeyboardShown("emulator-5554", PKG, missingTarget.deps)).not.toThrow();
+    const ambiguous = fakeAdb("mInputShown=true\n");
+    expect(() => adbKeyboardShown("emulator-5554", PKG, ambiguous.deps)).toThrow("input target");
   });
 
   test("adbAppState rejects a package name that could inject shell", () => {

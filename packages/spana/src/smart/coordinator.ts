@@ -578,22 +578,31 @@ export function createCoordinator<T extends string = string, R extends string = 
       negate,
     });
 
-  const probeKeyboardShown = (): Effect.Effect<boolean | undefined> =>
+  interface KeyboardProbe {
+    readonly supported: boolean;
+    readonly shown?: boolean;
+    readonly error?: DriverError;
+  }
+
+  const probeKeyboardShown = (): Effect.Effect<KeyboardProbe> =>
     Effect.gen(function* () {
-      if (!driver.isKeyboardShown) return undefined;
+      if (!driver.isKeyboardShown) return { supported: false };
       const result = yield* Effect.result(driver.isKeyboardShown);
-      return Result.isSuccess(result) ? result.success : undefined;
+      if (Result.isSuccess(result)) {
+        return { supported: true, shown: result.success };
+      }
+      return { supported: true, error: result.failure };
     });
 
   const verifyKeyboardGone = (
     action: "hideKeyboard()" | "back()",
   ): Effect.Effect<void, DriverError> =>
     Effect.gen(function* () {
-      const shown = yield* probeKeyboardShown();
-      if (shown === false) return undefined;
+      const probe = yield* probeKeyboardShown();
+      if (!probe.supported || probe.shown === false) return undefined;
       return yield* new DriverError({
         message:
-          shown === true
+          probe.shown === true
             ? `${action} reported success but the keyboard is still visible`
             : `${action} succeeded but keyboard dismissal could not be verified`,
       });
@@ -601,24 +610,31 @@ export function createCoordinator<T extends string = string, R extends string = 
 
   const dismissKeyboardWithDriver = (): Effect.Effect<void, DriverError> =>
     Effect.gen(function* () {
-      const initiallyShown = yield* probeKeyboardShown();
-      if (initiallyShown === false) return;
+      const initial = yield* probeKeyboardShown();
+      if (initial.shown === false) return undefined;
       yield* driver.hideKeyboard;
       yield* afterMutation();
-      if (initiallyShown === true) {
+      if (initial.supported) {
         yield* verifyKeyboardGone("hideKeyboard()");
       }
+      return undefined;
     });
 
   const dismissKeyboardWithBack = (): Effect.Effect<void, DriverError> =>
     Effect.gen(function* () {
-      const initiallyShown = yield* probeKeyboardShown();
-      if (initiallyShown === false) return;
+      const initial = yield* probeKeyboardShown();
+      if (initial.shown === false) return undefined;
+      if (initial.supported && initial.shown === undefined) {
+        return yield* new DriverError({
+          message: `keyboard visibility could not be verified, so Back was not pressed: ${initial.error?.message ?? "unknown probe error"}`,
+        });
+      }
       yield* driver.back;
       yield* afterMutation();
-      if (initiallyShown === true) {
+      if (initial.supported) {
         yield* verifyKeyboardGone("back()");
       }
+      return undefined;
     });
 
   const scaleGesture = (
