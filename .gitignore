@@ -95,6 +95,7 @@ packages/spana/reports/
 verification/lean/.lake/
 
 # Benchmark scratch outputs
+benchmarks/enterprise-repro/.out/
 benchmarks/cross-platform-suite/.spana-out/
 benchmarks/cross-platform-suite/.pw-out/
 benchmarks/cross-platform-suite/.e2e-out/

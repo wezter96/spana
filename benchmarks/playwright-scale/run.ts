@@ -12,6 +12,7 @@ import { cpus, loadavg, tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { isRecord } from "../../packages/spana/src/core/type-guards.js";
 import { startScaleMatrixServer } from "../scale-matrix/app-server.js";
+import { bloodBrowserVersion } from "./blood-version.js";
 
 const here = import.meta.dir;
 const matrixDir = resolve(here, "../scale-matrix");
@@ -295,7 +296,7 @@ const summary = {
     playwright: "1.66.1",
     spana: spanaVersion,
     chromium: "161.0.8219.4 (headless shell r1260, both runners)",
-    bloodBrowser: "0.1.1",
+    bloodBrowser: bloodBrowserVersion(),
   },
   workload: { flows: 800, steps: PLAYWRIGHT_STEPS },
   variants: selected.map((v) => {
