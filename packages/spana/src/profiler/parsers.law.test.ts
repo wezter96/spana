@@ -142,7 +142,6 @@ describe("Android frame and memory parser boundaries", () => {
       expect(parseAndroidGfxInfoFramestats(output)).toBeUndefined();
     }
   });
-
   test("gfx summary accepts flexible whitespace and decimal percentiles exactly", () => {
     expect(
       parseAndroidGfxInfoFramestats(`Total frames rendered:  3
@@ -166,7 +165,6 @@ Janky frames:  1
       parseAndroidGfxInfoFramestats("Total frames rendered: 1\n50th percentile: 10..25ms")?.p50Ms,
     ).toBe(0);
   });
-
   test("meminfo prefers RSS, then PSS, then legacy TOTAL and keeps zero measurements", () => {
     expect(parseAndroidMemInfo("TOTAL RSS: 0\nTOTAL PSS: 2048")).toEqual({ rssMb: 0 });
     expect(parseAndroidMemInfo("TOTAL PSS: 0\nTOTAL: 2048")).toEqual({ rssMb: 0 });
@@ -175,7 +173,6 @@ Janky frames:  1
     expect(parseAndroidMemInfo("NOTTOTAL 2048")).toBeUndefined();
   });
 });
-
 describe("xctrace XML parser adversarial cases", () => {
   test("missing or malformed weights fall back to one millisecond and unknown leaves", () => {
     for (const weight of ["", "not-a-number", "Infinity", "-1000000"]) {
@@ -191,7 +188,6 @@ describe("xctrace XML parser adversarial cases", () => {
       topFunctions: [{ functionName: "(unknown)", selfTimeMs: 0, hitCount: 1 }],
     });
   });
-
   test("time-sample rows are CPU samples and forward refs stay inert", () => {
     const xml = `<x><schema name="time-sample"/><row><weight ref="later"/><backtrace ref="missing"/></row><weight id="later">2000000</weight></x>`;
     expect(parseXctraceExportXml(xml).cpu).toEqual({
@@ -199,14 +195,13 @@ describe("xctrace XML parser adversarial cases", () => {
       topFunctions: [{ functionName: "(unknown)", selfTimeMs: 1, hitCount: 1 }],
     });
   });
-
   test("frame schemas drive span and hitch counts while hitch-only rows fallback to durations", () => {
-    const frames = [0, 1, 2]
-      .map(
-        (i) =>
-          `<row><start-time>${i * 10_000_000}</start-time><duration>${i === 1 ? 20_000_000 : 5_000_000}</duration></row>`,
-      )
-      .join("");
+    const frames = [
+      "<row><start-time>0</start-time><duration>5000000</duration></row>",
+      "<row><start-time>10000000</start-time><duration>20000000</duration></row>",
+      "<row><start-time>20000000</start-time><duration>5000000</duration></row>",
+      "<row><start-time>1000000000</start-time><duration>0</duration></row>",
+    ].join("");
     const xml = `<x><schema name="coreanimation-lifetime-interval"/>${frames}<hitch-time-ratio>2.5</hitch-time-ratio></x>`;
     expect(parseXctraceExportXml(xml).frames).toMatchObject({
       total: 3,
@@ -224,7 +219,6 @@ describe("xctrace XML parser adversarial cases", () => {
       p50Ms: 20,
     });
   });
-
   test("malformed ratios are ignored and unmatched row/schema text only warns", () => {
     const hitches = `<x><schema name="hitches-summary"/><row><duration>20000000</duration></row><hitch-time-ratio>bad</hitch-time-ratio></x>`;
     expect(parseXctraceExportXml(hitches).frames?.hitchTimeRatio).toBeUndefined();
@@ -233,7 +227,6 @@ describe("xctrace XML parser adversarial cases", () => {
     expect(parseXctraceExportXml("<row><weight>1</weight></row>").warnings).toHaveLength(1);
     expect(parseXctraceExportXml("<x><schema name='time-profile'></x>").warnings).toHaveLength(1);
   });
-
   test("xctrace argv validation covers every unsafe value and ceil time limits", () => {
     expect(
       buildXctraceRecordArgs({
@@ -270,7 +263,6 @@ describe("xctrace XML parser adversarial cases", () => {
     }
   });
 });
-
 describe("parser survivor boundaries", () => {
   test("framestats accepts IntendedVsync in column zero", () => {
     const output = [
@@ -281,7 +273,6 @@ describe("parser survivor boundaries", () => {
     ].join("\n");
     expect(parseAndroidGfxInfoFramestats(output)?.total).toBe(1);
   });
-
   test("table schema attributes select rows and whitespace-only weight text is trimmed", () => {
     const xml = `<x><table schema="time-profile"><row><weight> 1000000\n</weight><backtrace><frame name="leaf"/></backtrace></row></table></x>`;
     expect(parseXctraceExportXml(xml).cpu).toEqual({
@@ -341,7 +332,6 @@ describe("Android profiler error-path contracts", () => {
     expect(report.memory).toBeUndefined();
     expect(report.warnings).toEqual(["gfxinfo reported no frames (is the app in the foreground?)"]);
   });
-
   test("summary-only frames carry the no-fps warning", async () => {
     const profiler = createAndroidProfiler({
       serial: "s",
@@ -356,7 +346,6 @@ describe("Android profiler error-path contracts", () => {
       "gfxinfo framestats were unavailable; fps comes from the summary and is 0",
     ]);
   });
-
   test("a zero-frame summary does not earn the summary-fps warning", async () => {
     const profiler = createAndroidProfiler({
       serial: "s",
