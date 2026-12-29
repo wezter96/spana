@@ -78,6 +78,11 @@ describe("config schema parity with TypeScript types", () => {
       fillVerifyMs: 12,
       timingsFile: "./timings.json",
       toPassTimeout: 5000,
+      virtualClock: {
+        time: "2026-01-01T00:00:00Z",
+        autoAdvanceDebouncesMs: 2000,
+        autoAdvanceOnWaitForIdle: false,
+      },
     } satisfies Required<NonNullable<ProvConfig["defaults"]>>;
 
     const parsed = validateConfig({
@@ -89,6 +94,7 @@ describe("config schema parity with TypeScript types", () => {
     });
 
     expect(parsed.defaults?.disableAnimations).toBe(true);
+    expect(parsed.defaults?.virtualClock).toEqual(fullDefaults.virtualClock);
     expect(parsed.apps?.android?.agentJarPath).toBe("/tmp/spana-android-agent.jar");
     expect(parsed.apps?.android?.reuseRunningApp).toBe(true);
     expect(parsed.apps?.android?.warmAgent).toBe(true);

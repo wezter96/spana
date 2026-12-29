@@ -1,31 +1,45 @@
 import { Option, Predicate, Schema } from "effect";
 import { spawn, type ChildProcess, type SpawnOptions } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { mkdir, readFile, unlink, writeFile } from "node:fs/promises";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { dirname } from "node:path";
 import type { Platform } from "../schemas/selector.js";
 import { ifDefined, ifTruthy, optionalItems } from "./compact.js";
 import type { TestResult } from "./engine.js";
-import { planProcessPool } from "./process-plan.js";
+import { planProcessPool, type ProcessPartitionPlan } from "./process-plan.js";
 import { trackLiveProcess, untrackLiveProcess } from "./live-processes.js";
 import { missingResults, warnMissing } from "./result-invariant.js";
 import { createWorkScheduler, ScheduleLocks, type UnitClaim } from "./scheduling.js";
 import { asOptString, isRecord } from "./type-guards.js";
 
 export interface SharedFlowQueueServer {
-  /** Local loopback HTTP URL (e.g. `http://127.0.0.1:54321`) passed to child processes via `SPANA_QUEUE_URL`. */
+  /** Loopback URL with the run's secret in its path, passed to child processes via `SPANA_QUEUE_URL`. */
   url: string;
   /** Number of unclaimed flows left in the queue. */
   remaining(): number;
   /** Flow names claimed by the worker process that sent `x-spana-claimant: <id>`. */
   claims(claimant: string | number): string[];
-  /** Give back every unit a worker process still holds (it exited or crashed). */
+  /** Give back every unit a worker process still holds: it crashed, so each counts as a failure. */
   releaseClaimant(claimant: string | number): void;
+  /** Whether the run's failures reached `bail`: no process gets another flow. */
+  bailed(): boolean;
+  /** What the worker process that sent `x-spana-claimant: <id>` did with its time so far. */
+  stats(claimant: string | number): QueueClaimantStats;
   /** Shut down the loopback queue server cleanly. */
   close(): Promise<void>;
 }
 
+interface QueueClaimantStats {
+  /** Time its workers waited for the queue to answer, e.g. on a lock another process held. */
+  waitMs: number;
+  /** Time its workers held a unit, i.e. ran flows. Workers add up. */
+  busyMs: number;
+}
+
 export interface SharedFlowQueueOptions {
+  /** Stop handing out flows once this many failed across all processes (`--bail`). */
+  bail?: number | undefined;
   /** Scheduling claim of a unit (exclusive / locks / slots). Without it nothing is constrained. */
   claimOf?: (flowNames: string[]) => UnitClaim;
   /** The run's shared locks, when other pools run at the same time. */
@@ -40,6 +54,8 @@ interface ClaimResponseBody {
   flowName: string | null;
   flowNames: string[] | null;
   wait?: true;
+  /** The run reached its `--bail` limit; the rest of the queue is not run. */
+  bailed?: true;
   leaseId?: string;
 }
 
@@ -168,16 +184,35 @@ export async function startSharedFlowQueueServer(
   });
   const longPollMs = options.longPollMs ?? 2000;
   const claimsByClaimant = new Map<string, string[]>();
-  const leases = new Map<string, { release: () => void; claimant?: string }>();
+  const leases = new Map<string, { release: () => void; claimant?: string; since: number }>();
   const snapshots = createSharedSnapshotStore();
+  const statsByClaimant = new Map<string, QueueClaimantStats>();
   let nextLease = 1;
   let closed = false;
+  let failures = 0;
+  let wakeWaiting = () => {};
+  const bailReached = new Promise<void>((resolve) => {
+    wakeWaiting = resolve;
+  });
+  const bailed = () => options.bail !== undefined && failures >= options.bail;
+  const noteFailure = () => {
+    failures++;
+    if (bailed()) wakeWaiting();
+  };
+
+  const addStats = (claimant: string | undefined, key: keyof QueueClaimantStats, ms: number) => {
+    if (!claimant) return;
+    const stats = statsByClaimant.get(claimant) ?? { waitMs: 0, busyMs: 0 };
+    stats[key] += ms;
+    statsByClaimant.set(claimant, stats);
+  };
 
   const releaseLease = (id: string | undefined) => {
     if (!id) return;
     const lease = leases.get(id);
     if (!lease) return;
     leases.delete(id);
+    addStats(lease.claimant, "busyMs", performance.now() - lease.since);
     lease.release();
   };
 
@@ -185,7 +220,7 @@ export async function startSharedFlowQueueServer(
     deadline: number,
     preferredAffinity?: string,
   ): Promise<ReturnType<typeof scheduler.tryNext>> => {
-    if (closed) return null;
+    if (closed || bailed()) return null;
     const preference =
       preferredAffinity && options.affinityByFlow
         ? {
@@ -205,6 +240,7 @@ export async function startSharedFlowQueueServer(
     let timer: ReturnType<typeof setTimeout> | undefined;
     await Promise.race([
       locks.changed(),
+      bailReached,
       new Promise((wake) => {
         timer = setTimeout(wake, remaining);
       }),
@@ -218,16 +254,19 @@ export async function startSharedFlowQueueServer(
     preferredAffinity: string | undefined,
     res: ServerResponse,
   ): Promise<void> => {
+    const askedAt = performance.now();
     const r = await claimWithin(Date.now() + longPollMs, preferredAffinity);
+    addStats(claimant, "waitMs", performance.now() - askedAt);
     let body: ClaimResponseBody;
     if (r === "wait") {
       body = { flowName: null, flowNames: null, wait: true };
     } else if (r === null) {
-      body = { flowName: null, flowNames: null };
+      body = { flowName: null, flowNames: null, ...(bailed() ? { bailed: true } : {}) };
     } else {
       const leaseId = String(nextLease++);
       leases.set(leaseId, {
         release: () => r.release(),
+        since: performance.now(),
         ...ifTruthy(claimant, (v) => ({ claimant: v })),
       });
       if (claimant) {
@@ -242,20 +281,28 @@ export async function startSharedFlowQueueServer(
   };
 
   const { createServer } = await import("node:http");
+  // A page in a browser on this machine can reach the port, but not guess this path.
+  const secretPath = `/${randomUUID()}`;
   const server = createServer((req, res) => {
-    if (req.url === "/release" && req.method === "POST") {
+    const route = req.url?.startsWith(`${secretPath}/`) ? req.url.slice(secretPath.length) : "";
+    if (route === "/release" && req.method === "POST") {
       releaseLease(readRequestHeader(req, "x-spana-done"));
       res.writeHead(204);
       res.end();
       return;
     }
-    const snapshotRoute =
-      req.method === "POST" ? SNAPSHOT_ROUTE.exec(req.url ?? "")?.[1] : undefined;
+    if (route === "/bail" && req.method === "POST") {
+      noteFailure();
+      res.writeHead(204);
+      res.end();
+      return;
+    }
+    const snapshotRoute = req.method === "POST" ? SNAPSHOT_ROUTE.exec(route)?.[1] : undefined;
     if (snapshotRoute) {
       void snapshots.handle(snapshotRoute, req, res);
       return;
     }
-    if (req.url === "/claim" && (req.method === "POST" || req.method === "GET")) {
+    if (route === "/claim" && (req.method === "POST" || req.method === "GET")) {
       releaseLease(readRequestHeader(req, "x-spana-done"));
       const claimant = readRequestHeader(req, "x-spana-claimant");
       const preferredAffinity = readRequestHeader(req, "x-spana-affinity");
@@ -275,7 +322,7 @@ export async function startSharedFlowQueueServer(
   if (!addr || typeof addr === "string") {
     throw new Error("Shared flow queue server failed to bind a TCP port");
   }
-  const url = `http://127.0.0.1:${addr.port}`;
+  const url = `http://127.0.0.1:${addr.port}${secretPath}`;
 
   return {
     url,
@@ -283,9 +330,13 @@ export async function startSharedFlowQueueServer(
     claims: (claimant) => [...optionalItems(claimsByClaimant.get(String(claimant)))],
     releaseClaimant: (claimant) => {
       for (const [id, lease] of leases) {
-        if (lease.claimant === String(claimant)) releaseLease(id);
+        if (lease.claimant !== String(claimant)) continue;
+        noteFailure();
+        releaseLease(id);
       }
     },
+    bailed,
+    stats: (claimant) => ({ waitMs: 0, busyMs: 0, ...statsByClaimant.get(String(claimant)) }),
     close: () =>
       new Promise<void>((resolve) => {
         closed = true;
@@ -324,6 +375,8 @@ export interface RemoteWorkUnitClaimer {
   (finished?: string[], affinity?: string): Promise<string[] | null>;
   /** Give back a claimed unit without claiming another (the worker stops). */
   release(unit: string[]): Promise<void>;
+  /** Count a flow that failed for good toward the run's `--bail` limit. */
+  reportFailure(): void;
 }
 
 interface DecodedClaimUnit {
@@ -371,11 +424,23 @@ export function createRemoteWorkUnitClaimer(queueUrl: string): RemoteWorkUnitCla
     return payload.unit;
   };
 
-  const claim = (finished?: string[], affinity?: string): Promise<string[] | null> =>
-    pollClaim(doneHeader(finished), affinity);
+  // Failures on their way to the queue: the next claim or release waits for them, so the queue
+  // knows of a failure before it answers the worker that had it, and before the process ends.
+  let reported: Promise<unknown> = Promise.resolve();
+  const reportFailure = () => {
+    const sent = fetch(`${base}/bail`, { method: "POST" }).catch(() => {});
+    reported = Promise.all([reported, sent]);
+  };
+
+  const claim = async (finished?: string[], affinity?: string): Promise<string[] | null> => {
+    await reported;
+    return pollClaim(doneHeader(finished), affinity);
+  };
 
   return Object.assign(claim, {
+    reportFailure,
     release: async (unit: string[]) => {
+      await reported;
       const headers = doneHeader(unit);
       if (!headers["x-spana-done"]) return;
       leaseOf.delete(unit);
@@ -471,6 +536,10 @@ export interface ProcessShardOutcome {
   durationMs: number;
   results: TestResult[];
   error?: string;
+  /** Time its workers waited for the shared queue, added up. */
+  queueWaitMs: number;
+  /** Share (0 to 1) of its workers' time spent running flows; the rest is start-up and waiting. */
+  utilization: number;
 }
 
 export interface MultiProcessPoolOptions {
@@ -478,10 +547,12 @@ export interface MultiProcessPoolOptions {
   maxWorkersPerProcess?: number | undefined;
   /** Explicit OS process count (`--processes M`). */
   processes?: number;
+  /** `workerOffset`: the run-wide index of this process's first worker; no two processes overlap. */
   buildShardCommand: (
     shardIndex: number,
     shardTotal: number,
     workerCount: number,
+    workerOffset: number,
   ) => ProcessShardCommand;
   spawnFn?: (command: string, args: readonly string[], options: SpawnOptions) => ChildProcess;
   readReportFn?: (reportJsonPath: string) => TestResult[] | Promise<TestResult[]>;
@@ -503,6 +574,8 @@ export interface MultiProcessPoolResult {
   flaky: number;
   processCount: number;
   processResults: ProcessShardOutcome[];
+  /** The run stopped early at its `--bail` limit; the flows left are in `results` as skipped. */
+  bailedOut: boolean;
 }
 
 /**
@@ -609,8 +682,7 @@ async function cleanupShardReport(reportJsonPath: string): Promise<void> {
 
 async function executeShardOutcome(
   options: MultiProcessPoolOptions,
-  planProcessCount: number,
-  workerCount: number,
+  plan: ProcessPartitionPlan,
   shardIdx: number,
   spawnFn: (command: string, args: readonly string[], options: SpawnOptions) => ChildProcess,
   readReport: (reportJsonPath: string) => TestResult[] | Promise<TestResult[]>,
@@ -618,7 +690,9 @@ async function executeShardOutcome(
 ): Promise<ProcessShardOutcome> {
   const shardNumber = shardIdx + 1;
   const shardStart = Date.now();
-  const spec = options.buildShardCommand(shardNumber, planProcessCount, workerCount);
+  const workerCount = plan.workersPerProcess[shardIdx] ?? 1;
+  const workerOffset = plan.workersPerProcess.slice(0, shardIdx).reduce((a, b) => a + b, 0);
+  const spec = options.buildShardCommand(shardNumber, plan.processCount, workerCount, workerOffset);
 
   const { exitCode, spawnError: initialSpawnError } = await spawnShardProcess(
     spawnFn,
@@ -648,11 +722,15 @@ async function executeShardOutcome(
     });
   }
 
+  const durationMs = Date.now() - shardStart;
+  const { waitMs = 0, busyMs = 0 } = options.queue?.stats(shardNumber) ?? {};
   return {
     shardIndex: shardNumber,
     workerCount,
     exitCode,
-    durationMs: Date.now() - shardStart,
+    durationMs,
+    queueWaitMs: Math.round(waitMs),
+    utilization: Math.min(1, busyMs / Math.max(1, durationMs * workerCount)),
     results: shardResults,
     ...ifTruthy(spawnError, (val) => ({ error: val })),
   };
@@ -676,20 +754,13 @@ export async function runMultiProcessPool(
   const startedAt = Date.now();
 
   const processResults = await Promise.all(
-    plan.workersPerProcess.map((workerCount, shardIdx) =>
-      executeShardOutcome(
-        options,
-        plan.processCount,
-        workerCount,
-        shardIdx,
-        spawnFn,
-        readReport,
-        shouldCleanup,
-      ),
+    plan.workersPerProcess.map((_workerCount, shardIdx) =>
+      executeShardOutcome(options, plan, shardIdx, spawnFn, readReport, shouldCleanup),
     ),
   );
 
   const results = processResults.flatMap((p) => p.results);
+  const bailedOut = options.queue?.bailed() ?? false;
 
   // Invariant: every queued flow has a result. A flow a process claimed and never reported
   // (it crashed, was killed, or its report was lost) fails with that process's exit reason.
@@ -703,9 +774,21 @@ export async function runMultiProcessPool(
     }
     // Match by name: a child may report a flow on another platform than the parent assumes.
     const reported = new Set(results.map((r) => r.name));
+    const unreported = options.expectedFlowNames.filter((name) => !reported.has(name));
+    const notRun = (name: string) => bailedOut && !claimantOf.has(name);
+    for (const name of unreported.filter(notRun)) {
+      results.push({
+        name,
+        platform,
+        status: "skipped",
+        skipReason: "Skipped due to bail limit",
+        durationMs: 0,
+        attempts: 0,
+      });
+    }
     const missing = missingResults(
-      options.expectedFlowNames
-        .filter((name) => !reported.has(name))
+      unreported
+        .filter((name) => !notRun(name))
         .map((name) => ({ flow: { name, config: {} }, platform })),
       [],
       (flow) => {
@@ -739,5 +822,16 @@ export async function runMultiProcessPool(
     flaky,
     processCount: plan.processCount,
     processResults,
+    bailedOut,
   };
+}
+
+/** One line on how well the worker processes were used, e.g. to judge a higher `--workers`. */
+export function formatPoolUtilization(
+  pool: Pick<MultiProcessPoolResult, "processResults">,
+): string {
+  const percent = (share: number) => `${Math.round(share * 100)}%`;
+  const perProcess = pool.processResults.map((p) => `p${p.shardIndex} ${percent(p.utilization)}`);
+  const waitMs = pool.processResults.reduce((sum, p) => sum + p.queueWaitMs, 0);
+  return `Workers running flows: ${perProcess.join(", ")} of the time; ${(waitMs / 1000).toFixed(1)}s spent waiting for the queue.`;
 }

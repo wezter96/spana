@@ -1,4 +1,5 @@
 import { planProcessPool } from "../core/process-plan.js";
+import { rmSync } from "node:fs";
 import type { cp as CpFn, readdir as ReaddirFn } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -7,7 +8,11 @@ import { createPromiseExpect } from "../api/expect.js";
 import { ifDefined, ifTruthy, ifTruthyItems, whenItems, whenObj } from "../core/compact.js";
 import type { TestResult } from "../core/engine.js";
 import { buildOrderedWorkUnits } from "../core/parallel.js";
-import { runMultiProcessPool, startSharedFlowQueueServer } from "../core/worker-pool.js";
+import {
+  formatPoolUtilization,
+  runMultiProcessPool,
+  startSharedFlowQueueServer,
+} from "../core/worker-pool.js";
 import { formatError } from "../errors.js";
 import type { Reporter } from "../report/types.js";
 import {
@@ -63,6 +68,8 @@ interface WorkerCliArgsInput {
   profile?: boolean | undefined;
   headed?: boolean | undefined;
   bail?: number | undefined;
+  maxContextsPerBrowser?: number | undefined;
+  virtualClock?: boolean | undefined;
   strictCache?: boolean | undefined;
   noCache?: boolean | undefined;
   cacheDir?: string | undefined;
@@ -87,6 +94,8 @@ function buildWorkerFlagArgs(input: WorkerCliArgsInput): string[] {
     ...whenItems(input.profile, ["--profile"]),
     ...whenItems(input.headed, ["--headed"]),
     ...whenItems(input.bail !== undefined, ["--bail", String(input.bail)]),
+    ...ifTruthyItems(input.maxContextsPerBrowser, (n) => ["--max-contexts-per-browser", String(n)]),
+    ...whenItems(input.virtualClock, ["--virtual-clock"]),
     ...whenItems(input.strictCache, ["--strict-cache"]),
     ...whenItems(input.noCache, ["--no-cache"]),
     // Absolute, because workers may start in another directory.
@@ -112,6 +121,17 @@ export function buildWorkerCliArgs(input: WorkerCliArgsInput): string[] {
     ...buildWorkerFilterArgs(input),
     ...buildWorkerFlagArgs(input),
   ];
+}
+
+/**
+ * The warm browsers of a worker process outlive the run, so the next run must find them by name.
+ * Without a config that asks for that, the process owns its browsers and they end with it.
+ */
+export function workerWarmScope(config: ProvConfig, shardIndex: number): Record<string, string> {
+  const web = config.execution?.web;
+  const askedWarm = web?.warmBrowser ?? config.execution?.warmDaemons?.enabled;
+  const scope = web?.warmBrowserScope ?? (askedWarm ? "mp" : undefined);
+  return scope ? { SPANA_WARM_SCOPE: `${scope}-p${shardIndex}` } : {};
 }
 
 async function buildParentHookRuntime(
@@ -282,24 +302,16 @@ async function mergeShardArtifactsAndRewriteResults(
   outputDir: string,
   results: TestResult[],
 ): Promise<TestResult[]> {
-  const { cp, mkdir: mkdirFs, readdir: readdirFs, rm: rmFs } = await import("node:fs/promises");
+  const { cp, mkdir: mkdirFs, readdir: readdirFs } = await import("node:fs/promises");
   const pathRewrites: Array<[string, string]> = [];
   await mkdirFs(outputDir, { recursive: true });
-  try {
-    const shardEntries = await readShardArtifactEntries(shardOutDirs, readdirFs);
-    const tasksByDest = groupArtifactCopyTasks(shardEntries, outputDir);
-    await Promise.all(
-      Array.from(tasksByDest.values(), (group) =>
-        copyArtifactGroupSequentially(group, cp, pathRewrites),
-      ),
-    );
-  } finally {
-    await Promise.all(
-      shardOutDirs.map((shardDir) =>
-        rmFs(shardDir, { recursive: true, force: true }).catch(() => {}),
-      ),
-    );
-  }
+  const shardEntries = await readShardArtifactEntries(shardOutDirs, readdirFs);
+  const tasksByDest = groupArtifactCopyTasks(shardEntries, outputDir);
+  await Promise.all(
+    Array.from(tasksByDest.values(), (group) =>
+      copyArtifactGroupSequentially(group, cp, pathRewrites),
+    ),
+  );
   const rewritten: TestResult[] = [];
   for (const r of results) {
     const nextAttachments = r.attachments
@@ -390,9 +402,11 @@ function notifyMultiProcessReporters(
     skipped: number;
     flaky: number;
     totalDurationMs: number;
+    bailedOut: boolean;
   },
   redactedResults: TestResult[],
   platforms: Platform[],
+  bailLimit: number | undefined,
 ): void {
   const singlePlatform = platforms.length === 1 ? platforms[0] : undefined;
   const platformDurations = singlePlatform
@@ -407,6 +421,8 @@ function notifyMultiProcessReporters(
       flaky: poolResult.flaky,
       durationMs: poolResult.totalDurationMs,
       ...ifDefined(platformDurations, (value) => ({ platformDurations: value })),
+      bailedOut: poolResult.bailedOut,
+      ...ifDefined(bailLimit, (value) => ({ bailLimit: value })),
       results: redactedResults,
       platforms,
     });
@@ -511,13 +527,17 @@ async function executeMultiProcessRun(
     {
       claimOf: queueClaimOf(flatFlows, config.scheduling),
       ...whenObj(affinityByFlow.size > 0, { affinityByFlow }),
+      bail: opts.bail,
     },
   );
 
   const runTag = `${Date.now()}-${Math.floor(Math.random() * 10_000)}`;
-  const baseWarmScope = config.execution?.web?.warmBrowserScope ?? `mp-${runTag}`;
   const shardOutDirs: string[] = [];
-  let workerIndexOffsetCursor = 0;
+  const dropShardDirs = () => {
+    for (const dir of shardOutDirs) rmSync(dir, { recursive: true, force: true });
+  };
+  // A cancelled run exits without reaching the `finally` below.
+  process.once("exit", dropShardDirs);
 
   const hookManager = createParentHookContextManager(
     platforms[0] ?? "web",
@@ -541,11 +561,9 @@ async function executeMultiProcessRun(
       totalWorkers: requestedWorkers,
       maxWorkersPerProcess,
       processes: effectivePlan.processCount,
-      buildShardCommand: (shardIndex, _shardTotal, workerCount) => {
+      buildShardCommand: (shardIndex, _shardTotal, workerCount, workerOffset) => {
         const shardOutDir = join(tmpdir(), `spana-mp-${runTag}-p${shardIndex}`);
         const reportPath = join(shardOutDir, "results.json");
-        const myOffset = workerIndexOffsetCursor;
-        workerIndexOffsetCursor += workerCount;
         shardOutDirs.push(shardOutDir);
         const args = buildWorkerCliArgs({
           cliEntrypoint,
@@ -566,6 +584,8 @@ async function executeMultiProcessRun(
           profile: opts.profile,
           headed: opts.headed,
           bail: opts.bail,
+          maxContextsPerBrowser: opts.maxContextsPerBrowser,
+          virtualClock: opts.virtualClock,
           strictCache: opts.strictCache,
           noCache: opts.noCache,
           cacheDir: opts.cacheDir,
@@ -579,10 +599,10 @@ async function executeMultiProcessRun(
             SPANA_QUEUE_URL: queueServer.url,
             SPANA_OUTPUT_DIR: shardOutDir,
             SPANA_WORKER_REPORT_PATH: reportPath,
-            SPANA_WORKER_INDEX_OFFSET: String(myOffset),
+            SPANA_WORKER_INDEX_OFFSET: String(workerOffset),
             SPANA_WORKER_COUNT: String(requestedWorkers),
-            ...whenObj(workerCount === 1, { SPANA_WORKER_INDEX: String(myOffset) }),
-            SPANA_WARM_SCOPE: `${baseWarmScope}-p${shardIndex}`,
+            ...whenObj(workerCount === 1, { SPANA_WORKER_INDEX: String(workerOffset) }),
+            ...workerWarmScope(config, shardIndex),
           },
           reportJsonPath: reportPath,
         };
@@ -595,7 +615,8 @@ async function executeMultiProcessRun(
       poolResult.results,
     );
     const redactedResults = mergedResults.map(createResultRedactor(redactor));
-    notifyMultiProcessReporters(reporters, poolResult, redactedResults, platforms);
+    console.log(formatPoolUtilization(poolResult));
+    notifyMultiProcessReporters(reporters, poolResult, redactedResults, platforms, opts.bail);
 
     if (config.artifacts?.stepFrames?.enabled) {
       const { writeSuiteFilmstrip } = await import("../core/step-filmstrip.js");
@@ -638,6 +659,8 @@ async function executeMultiProcessRun(
       ),
     };
   } finally {
+    process.removeListener("exit", dropShardDirs);
+    dropShardDirs();
     await hookManager.cleanup();
     await queueServer.close();
   }

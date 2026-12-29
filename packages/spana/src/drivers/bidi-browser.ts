@@ -18,6 +18,7 @@ import { trackLiveProcess, untrackLiveProcess } from "../core/live-processes.js"
 import { isRecord } from "../core/type-guards.js";
 import { uncheckedCast } from "../core/unchecked-generic.js";
 import { DriverError, formatError } from "../errors.js";
+import { PAGE_NATIVE, UNINSTALL_CLOCK_SNIPPET } from "./virtual-clock.js";
 import {
   CDP_DUMP_HIERARCHY_SCRIPT,
   buildFulfillRequestHeaders,
@@ -1066,6 +1067,7 @@ const makeBidiBrowserDriver = Effect.fn("Spana.makeBidiBrowserDriver")(function*
       : `if (typeof window.__spanaReset === "function") { await window.__spanaReset(); ranHook = true; }`;
     const res = await evaluateRaw<{ ranHook?: boolean; origin?: string | null } | null>(
       `(async () => {
+        ${UNINSTALL_CLOCK_SNIPPET}
         try { window.localStorage.clear(); } catch {}
         try { window.sessionStorage.clear(); } catch {}
         try {
@@ -1520,7 +1522,7 @@ const makeBidiBrowserDriver = Effect.fn("Spana.makeBidiBrowserDriver")(function*
           `new Promise((resolve) => {
             if (document.readyState === "complete") { resolve(true); return; }
             window.addEventListener("load", () => resolve(true), { once: true });
-            setTimeout(() => resolve(true), ${options.navigationTimeout ?? 30_000});
+            ${PAGE_NATIVE}.setTimeout(() => resolve(true), ${options.navigationTimeout ?? 30_000});
           })`,
         );
       }),

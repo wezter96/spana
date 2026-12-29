@@ -582,7 +582,7 @@ async function launchDirectCdpBrowserUnlocked(
 
   // A signal sent to Spana alone (a cancelled CI job) must not leave the browser running.
   if (!options.warmBrowser) {
-    trackLiveProcess(child);
+    trackLiveProcess(child, userDataDir);
     child.once("exit", () => untrackLiveProcess(child));
   }
   const watchers = attachChildProcessWatchers(child);

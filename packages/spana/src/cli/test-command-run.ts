@@ -329,7 +329,10 @@ async function orchestrateSingleProcessFlows(params: {
         reporter.onFlowStart?.(name, platform, workerName);
       }
     },
-    onResult,
+    onResult(result) {
+      remoteQueue?.onResult(result);
+      onResult(result);
+    },
   });
 }
 

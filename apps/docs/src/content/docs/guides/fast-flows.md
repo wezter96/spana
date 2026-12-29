@@ -400,7 +400,9 @@ Measured on the same suites, so you do not have to:
 - **Virtual time** (Chrome's `Emulation.setVirtualTimePolicy`, timers ×20): −2% on the 138-flow
   suite, inside run-to-run noise, and it broke 1–3 flows per run (view transitions, polling,
   rAF-vs-timer logic). The waits were Node `sleep()` calls in the test, which page virtual time
-  cannot touch. Use `app.clock` when a flow needs to move the page's clock.
+  cannot touch. For waits inside the page (a debounce, a toast), use
+  [`defaults.virtualClock`](/getting-started/configuration/#virtual-clock) or `app.clock`: they jump
+  from timer to timer and leave Spana's own waits on real time.
 - **A microVM per flow** (Firecracker snapshot restored per flow, with its own database, API and
   browser): the restore takes ~5 ms, but a flow inside the VM runs 1.5–3× slower and starts cold.
   It was 1.7–4.6× slower than the normal setup at the same worker count. It buys isolation, not

@@ -10,6 +10,7 @@ import type {
   VirtualAuthenticatorOptions,
 } from "./raw-driver.js";
 import { WarmAssetList, type WarmResourceType } from "./cdp-static-cache.js";
+import { PAGE_NATIVE } from "./virtual-clock.js";
 
 /**
  * After back()/forward(): resolve once the DOM has had no change for 20 ms (at most 400 ms), so a page
@@ -19,10 +20,11 @@ import { WarmAssetList, type WarmResourceType } from "./cdp-static-cache.js";
  */
 export const HISTORY_SETTLE_SCRIPT = `new Promise((resolve) => {
   let done = false;
-  const finish = () => { if (!done) { done = true; clearTimeout(maxT); clearTimeout(idleT); obs.disconnect(); resolve(true); } };
-  const maxT = setTimeout(finish, 400);
-  let idleT = setTimeout(finish, 20);
-  const obs = new MutationObserver(() => { clearTimeout(idleT); idleT = setTimeout(finish, 20); });
+  const native = ${PAGE_NATIVE};
+  const finish = () => { if (!done) { done = true; native.clearTimeout(maxT); native.clearTimeout(idleT); obs.disconnect(); resolve(true); } };
+  const maxT = native.setTimeout(finish, 400);
+  let idleT = native.setTimeout(finish, 20);
+  const obs = new MutationObserver(() => { native.clearTimeout(idleT); idleT = native.setTimeout(finish, 20); });
   try { obs.observe(document.documentElement || document, { childList: true, subtree: true, attributes: true }); } catch { finish(); }
 })`;
 

@@ -21,7 +21,15 @@ function createFakeSpawn(
     },
   });
 }
-import { partitionFlowsAcrossProcesses, runMultiProcessPool } from "./worker-pool.js";
+import { buildWorkerCliArgs, workerWarmScope } from "../cli/test-command-multiprocess.js";
+import { validateOptions } from "../cli/test-command-types.js";
+import {
+  createRemoteWorkUnitClaimer,
+  formatPoolUtilization,
+  partitionFlowsAcrossProcesses,
+  runMultiProcessPool,
+  startSharedFlowQueueServer,
+} from "./worker-pool.js";
 import type { TestResult } from "./engine.js";
 
 describe("worker-pool (hybrid multi-process × in-process)", () => {
@@ -191,5 +199,230 @@ describe("worker-pool (hybrid multi-process × in-process)", () => {
       readReportFn: () => [],
     });
     expect(cwds).toEqual(["/tmp/project-under-test", "/tmp/project-under-test"]);
+  });
+});
+
+/** A child process that ends (exit code `code`) once `work` is done. */
+function fakeProcess(work: Promise<unknown>, code = 0): ChildProcess {
+  const child = new ChildProcess();
+  void work.finally(() => child.emit("close", code));
+  return child;
+}
+
+async function claimRaw(url: string, claimant: string, done?: string): Promise<unknown> {
+  const res = await fetch(`${url}/claim`, {
+    method: "POST",
+    headers: { "x-spana-claimant": claimant, ...(done ? { "x-spana-done": done } : {}) },
+  });
+  return res.json();
+}
+
+const passed = (name: string): TestResult => ({
+  name,
+  platform: "web",
+  status: "passed",
+  durationMs: 1,
+});
+
+describe("--bail across worker processes", () => {
+  it("stops every process once the failures of all of them reach the limit", async () => {
+    const queue = await startSharedFlowQueueServer(["a", "b", "c", "d", "e"], { bail: 2 });
+    try {
+      const one = createRemoteWorkUnitClaimer(queue.url);
+      const two = createRemoteWorkUnitClaimer(queue.url);
+      const idle = createRemoteWorkUnitClaimer(queue.url);
+      const a = await one();
+      const b = await two();
+      one.reportFailure();
+      expect(await one(a ?? undefined)).toEqual(["c"]);
+      expect(queue.bailed()).toBe(false);
+
+      two.reportFailure();
+      expect(await two(b ?? undefined)).toBeNull();
+      expect(queue.bailed()).toBe(true);
+      expect(await idle()).toBeNull();
+      expect(await claimRaw(queue.url, "9")).toEqual({
+        flowName: null,
+        flowNames: null,
+        bailed: true,
+      });
+      expect(queue.remaining()).toBe(2);
+    } finally {
+      await queue.close();
+    }
+  });
+
+  it("ignores a caller that does not know the run's URL, such as a page in the browser", async () => {
+    const queue = await startSharedFlowQueueServer(["a"], { bail: 1 });
+    try {
+      const { origin } = new URL(queue.url);
+      for (const path of ["/bail", "/claim", "/x/bail"]) {
+        expect((await fetch(`${origin}${path}`, { method: "POST" })).status).toBe(404);
+      }
+      expect(queue.bailed()).toBe(false);
+      expect(queue.remaining()).toBe(1);
+    } finally {
+      await queue.close();
+    }
+  });
+
+  it("answers a worker that is waiting for a lock at once", async () => {
+    const queue = await startSharedFlowQueueServer(["holder", "waiter"], {
+      bail: 1,
+      longPollMs: 20_000,
+      claimOf: () => ({ exclusive: true }),
+    });
+    try {
+      const holder = createRemoteWorkUnitClaimer(queue.url);
+      await holder();
+      const waiting = createRemoteWorkUnitClaimer(queue.url)();
+      expect(await Promise.race([waiting, Bun.sleep(50).then(() => "waiting")])).toBe("waiting");
+      // Not after the 20 s long poll: that would run into the test's own time limit.
+      holder.reportFailure();
+      expect(await waiting).toBeNull();
+    } finally {
+      await queue.close();
+    }
+  });
+
+  it("reports the flows left as skipped, and a crashed process counts as a failure", async () => {
+    const names = ["lost", "ok", "left-1", "left-2"];
+    const queue = await startSharedFlowQueueServer(names, { bail: 1 });
+    const reports: Record<string, TestResult[]> = { "2": [passed("ok")] };
+    const bothClaimed = Promise.withResolvers<void>();
+    const crash = Promise.withResolvers<void>();
+    let next = 0;
+    try {
+      const pool = await runMultiProcessPool({
+        totalWorkers: 2,
+        processes: 2,
+        queue,
+        expectedFlowNames: names,
+        buildShardCommand: (i) => ({
+          command: "bun",
+          args: [String(i)],
+          reportJsonPath: String(i),
+        }),
+        cleanupReportFiles: false,
+        readReportFn: (path) => reports[path] ?? [],
+        spawnFn: createFakeSpawn(() => {
+          const id = String(++next);
+          if (id === "1") {
+            const work = claimRaw(queue.url, id).then(() => bothClaimed.promise);
+            const child = fakeProcess(work, 1);
+            child.on("close", () => setImmediate(crash.resolve));
+            return child;
+          }
+          return fakeProcess(
+            (async () => {
+              await Bun.sleep(20);
+              expect(await claimRaw(queue.url, id)).toMatchObject({ flowName: "ok" });
+              bothClaimed.resolve();
+              await crash.promise;
+              expect(await claimRaw(queue.url, id, "2")).toMatchObject({ bailed: true });
+            })(),
+          );
+        }),
+      });
+      expect(pool.bailedOut).toBe(true);
+      const byName = new Map(pool.results.map((r) => [r.name, r]));
+      expect(byName.get("lost")?.status).toBe("failed");
+      expect(byName.get("ok")?.status).toBe("passed");
+      for (const name of ["left-1", "left-2"]) {
+        expect(byName.get(name)).toMatchObject({
+          status: "skipped",
+          skipReason: "Skipped due to bail limit",
+        });
+      }
+      expect(pool).toMatchObject({ passed: 1, failed: 1, skipped: 2 });
+    } finally {
+      await queue.close();
+    }
+  });
+});
+
+describe("many workers", () => {
+  it.each([
+    [16, 2],
+    [32, 4],
+  ])(
+    "%i workers in %i processes claim every flow exactly once and never share an index",
+    async (totalWorkers, processes) => {
+      const names = Array.from({ length: 600 }, (_v, i) => `flow-${i}`);
+      const queue = await startSharedFlowQueueServer(names);
+      const claimed: string[] = [];
+      const indexes: number[] = [];
+      const work = async (claimant: string) => {
+        let done: string | undefined;
+        for (;;) {
+          const reply = await claimRaw(queue.url, claimant, done);
+          if (!isRecord(reply) || typeof reply["flowName"] !== "string") return;
+          claimed.push(reply["flowName"]);
+          done = String(reply["leaseId"]);
+          await Bun.sleep(1);
+        }
+      };
+      try {
+        const pool = await runMultiProcessPool({
+          totalWorkers,
+          queue,
+          cleanupReportFiles: false,
+          readReportFn: () => [],
+          buildShardCommand: (i, _total, workers, offset) => {
+            for (let w = 0; w < workers; w++) indexes.push(offset + w);
+            return { command: String(i), args: [String(workers)], reportJsonPath: String(i) };
+          },
+          spawnFn: createFakeSpawn((claimant, [workers]) =>
+            fakeProcess(Promise.all(Array.from({ length: Number(workers) }, () => work(claimant)))),
+          ),
+        });
+        expect(pool.processCount).toBe(processes);
+        expect(claimed.toSorted()).toEqual(names.toSorted());
+        expect(indexes).toEqual(Array.from({ length: totalWorkers }, (_v, i) => i));
+        for (const p of pool.processResults) {
+          expect(p.utilization).toBeGreaterThan(0);
+          expect(p.utilization).toBeLessThanOrEqual(1);
+        }
+        expect(formatPoolUtilization(pool)).toMatch(/^Workers running flows: p1 \d+%, p2 \d+%/);
+      } finally {
+        await queue.close();
+      }
+    },
+  );
+});
+
+describe("worker process command line", () => {
+  const input = {
+    cliEntrypoint: "cli.js",
+    flowPaths: [],
+    platforms: ["web" as const],
+    workerCount: 8,
+  };
+
+  it("forwards --max-contexts-per-browser and --virtual-clock only when set", () => {
+    const args = buildWorkerCliArgs({ ...input, maxContextsPerBrowser: 4, virtualClock: true });
+    expect(args.join(" ")).toContain("--max-contexts-per-browser 4 --virtual-clock");
+    const plain = buildWorkerCliArgs(input).join(" ");
+    expect(plain).not.toContain("--max-contexts-per-browser");
+    expect(plain).not.toContain("--virtual-clock");
+  });
+
+  it("rejects a --max-contexts-per-browser that is not a positive integer", () => {
+    for (const maxContextsPerBrowser of [0, -1, 1.5, Number.NaN]) {
+      expect(validateOptions({ platforms: [], maxContextsPerBrowser })).toContain(
+        "--max-contexts-per-browser",
+      );
+    }
+    expect(validateOptions({ platforms: [], maxContextsPerBrowser: 8 })).toBeNull();
+  });
+
+  it("names warm browsers only when the config keeps them for the next run", () => {
+    expect(workerWarmScope({}, 1)).toEqual({});
+    expect(workerWarmScope({ execution: { web: { warmBrowser: true } } }, 2)).toEqual({
+      SPANA_WARM_SCOPE: "mp-p2",
+    });
+    expect(workerWarmScope({ execution: { web: { warmBrowserScope: "shop" } } }, 1)).toEqual({
+      SPANA_WARM_SCOPE: "shop-p1",
+    });
   });
 });

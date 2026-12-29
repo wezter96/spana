@@ -1,4 +1,5 @@
 import type { FlowDefinition } from "../api/flow.js";
+import type { TestResult } from "../core/engine.js";
 import { createRemoteWorkUnitClaimer } from "../core/worker-pool.js";
 
 function takeFlowsByNames(
@@ -45,6 +46,10 @@ export function createQueuedFlowClaimer(queueUrl: string, flows: FlowDefinition[
     release: async (unit: FlowDefinition[]) => {
       const names = namesOf.get(unit);
       if (names) await remote.release(names);
+    },
+    /** Tell the parent about a failed flow: `--bail` counts the failures of every process. */
+    onResult: (result: TestResult) => {
+      if (result.status === "failed") remote.reportFailure();
     },
   };
 }

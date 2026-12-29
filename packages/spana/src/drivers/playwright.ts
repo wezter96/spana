@@ -2,6 +2,7 @@ import { createBrowserLogs } from "./browser-logs.js";
 import { ifDefined, ifTruthy, ifTruthyItems, whenObj } from "../core/compact.js";
 import { spawn } from "node:child_process";
 import { INSTANT_ANIMATIONS_INIT_SCRIPT } from "./instant-animations.js";
+import { UNINSTALL_CLOCK_SNIPPET } from "./virtual-clock.js";
 import { WEB_PERF_INIT_SCRIPT } from "../diagnostics/web-perf.js";
 import { resourceBlockPatterns } from "./resource-block.js";
 import { createHash } from "node:crypto";
@@ -497,6 +498,7 @@ function buildHydratedResetScript(customReset?: string): string {
     ? `const hookResult = await (${customReset}); ranHook = Boolean(hookResult);`
     : `if (typeof window.__spanaReset === "function") { const hookResult = await window.__spanaReset(); ranHook = Boolean(hookResult); }`;
   return `(async () => {
+    ${UNINSTALL_CLOCK_SNIPPET}
     const isHttp = location.protocol === "http:" || location.protocol === "https:";
     if (isHttp) {
       ${WIPE_ORIGIN_STATE_BODY}
@@ -539,6 +541,10 @@ function resolvePlaywrightContextIsolation(
     ? "fresh"
     : (config.contextIsolation ?? "hot-cache");
   return { enabled, mode };
+}
+
+function isDisposable(value: unknown): value is { dispose(): Promise<void> } {
+  return isRecord(value) && typeof value["dispose"] === "function";
 }
 
 function parseHydratedResetResult(value: unknown): { ranHook: boolean; origin: string | null } {
@@ -2276,6 +2282,17 @@ export const makePlaywrightDriver: (
     };
 
     let hasFlowInitScripts = false;
+    let clockInitScript: { dispose(): Promise<void> } | undefined;
+    const setClockInitScript = async (script: string | null) => {
+      const previous = clockInitScript;
+      clockInitScript = undefined;
+      await previous?.dispose().catch(ignoreBestEffortFailure);
+      if (!script) return;
+      const added: unknown = await context.addInitScript(script);
+      if (isDisposable(added)) clockInitScript = added;
+      // An older Playwright cannot take an init script back: it stays for the life of its context.
+      else hasFlowInitScripts = true;
+    };
     const rotateFreshContext = async () => {
       hasFlowInitScripts = false;
       clearAllDirtyFlags();
@@ -2301,6 +2318,7 @@ export const makePlaywrightDriver: (
     const beginFlow = async (flowName: string) => {
       currentFlowName = flowName;
       hydratedReadyOrigin = null;
+      await setClockInitScript(null);
       resetWebDiagnostics();
       navigationUrls.length = 0;
       lastNavigationStatus = null;
@@ -3105,6 +3123,13 @@ export const makePlaywrightDriver: (
             await context.addInitScript(source);
           },
           catch: (e) => new DriverError({ message: `addInitScript() failed: ${formatError(e)}` }),
+        }),
+
+      setClockInitScript: (script) =>
+        Effect.tryPromise({
+          try: () => setClockInitScript(script),
+          catch: (e) =>
+            new DriverError({ message: `setClockInitScript() failed: ${formatError(e)}` }),
         }),
 
       exposeFunction: (name, fn) =>

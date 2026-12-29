@@ -161,6 +161,7 @@ export function buildEngineConfig(
       tapMode: config.defaults?.tapMode,
       platform,
       webEngine: obscura ? "obscura" : undefined,
+      virtualClock: config.defaults?.virtualClock,
     },
     autoLaunch: resolveAutoLaunch(platform, config),
     ...ifTruthy(platform === "android" && config.apps?.android?.reuseRunningApp, () => ({

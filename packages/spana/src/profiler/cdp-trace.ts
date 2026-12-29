@@ -1,5 +1,6 @@
 import { asOptNumber, isRecord } from "../core/type-guards.js";
 import type { CdpSessionHandle } from "../drivers/raw-driver.js";
+import { PAGE_NATIVE } from "../drivers/virtual-clock.js";
 import { summarizeFrames } from "./perfetto.js";
 import type { Profiler, ProfileReport } from "./types.js";
 
@@ -16,7 +17,7 @@ export interface CdpProfilerOptions {
 const START_SCRIPT = `(() => {
   const g = globalThis;
   if (g.__spanaProfiler) g.__spanaProfiler.stop();
-  const rawRaf = (g.__spanaIdleMonitor && g.__spanaIdleMonitor.rawRaf) || g.requestAnimationFrame;
+  const rawRaf = (g.__spanaIdleMonitor && g.__spanaIdleMonitor.rawRaf) || ${PAGE_NATIVE}.requestAnimationFrame;
   const s = { deltas: [], longTasks: [], running: true, first: 0, last: 0, observer: null };
   const tick = (t) => {
     if (!s.running) return;

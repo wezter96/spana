@@ -35,6 +35,7 @@ import {
 import { handledByLaterAwait, ignoreBestEffortFailure } from "../core/rejections.js";
 import { addStepTiming } from "../core/step-timing.js";
 import { isDevServerReloadChannel } from "./network-idle-tracker.js";
+import { PAGE_NATIVE } from "../drivers/virtual-clock.js";
 import { asOptString, isRecord } from "../core/type-guards.js";
 
 /**
@@ -2451,7 +2452,7 @@ export class CdpDomChannel implements DomChannel {
       if (sync === true || moved) {
         await this.evaluateOnSessionWithTimeout(
           child.sessionId,
-          "new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))",
+          `new Promise((r) => ${PAGE_NATIVE}.requestAnimationFrame(() => ${PAGE_NATIVE}.requestAnimationFrame(r)))`,
           1000,
         ).catch(() => {});
         offset = await resolve();
@@ -3075,17 +3076,18 @@ export class CdpDomChannel implements DomChannel {
     const wait = Math.max(0, Math.round(maxMs));
     const script = `new Promise((resolve) => {
       const quietMs = 500;
+      const now = () => ${PAGE_NATIVE}.performance.now();
       const st = window.__spanaLastMutation || (window.__spanaLastMutation = (() => {
-        const o = { t: performance.now() };
-        new MutationObserver(() => { o.t = performance.now(); })
+        const o = { t: now() };
+        new MutationObserver(() => { o.t = now(); })
           .observe(document, { subtree: true, childList: true, attributes: true, characterData: true });
         return o;
       })());
-      const until = performance.now() + ${wait};
+      const until = now() + ${wait};
       const check = () => {
-        const ok = document.readyState === "complete" && performance.now() - st.t >= quietMs;
-        if (ok || performance.now() >= until) return resolve(ok);
-        setTimeout(check, 50);
+        const ok = document.readyState === "complete" && now() - st.t >= quietMs;
+        if (ok || now() >= until) return resolve(ok);
+        ${PAGE_NATIVE}.setTimeout(check, 50);
       };
       check();
     })`;

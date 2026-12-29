@@ -363,10 +363,10 @@ Use `execution.web` to configure the local browser runtime for web flows.
 | `instantAnimations`     | Collapse CSS transitions and animations for faster, deterministic runs                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
 | `blockResources`        | Abort `image`, `font`, `media`, or `stylesheet` requests                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
 | `warmBrowser`           | Reuse a persistent warm Chromium process across runs (Chromium only; falls back to `warmDaemons.enabled`)                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
-| `warmBrowserScope`      | Key that isolates warm browsers between concurrent repos or runs                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| `warmBrowserScope`      | Key that isolates warm browsers between concurrent repos or runs. With `--processes`, a worker process keeps its browser after the run only when this or `warmBrowser: true` is set                                                                                                                                                                                                                                                                                                                                                                                                  |
 | `freshContextPerFlow`   | Isolate browser state between flows; defaults to `"hot-cache"` on Direct CDP (resets cookies, storage, OPFS, IDB, CacheStorage, service workers, permissions, geolocation, WebAuthn credentials, and flow-scoped init scripts/clock/bindings across visited & iframe/fetch origins while keeping HTTP/V8 caches warm)                                                                                                                                                                                                                                                                |
 | `contextIsolation`      | Direct CDP isolation strategy when `freshContextPerFlow` is enabled: `"hot-cache"` (default, ~4 ms reset) or `"fresh"` (brand-new `Target.createBrowserContext` per flow for strict cold caches)                                                                                                                                                                                                                                                                                                                                                                                     |
-| `maxContextsPerBrowser` | Max worker contexts sharing one browser process under `--parallel`. Default: `16` for `cdp`, or `2` for `cdp` with `contextIsolation: "fresh"` (since 0.46: one browser makes new contexts one at a time, so more browsers are faster there); `8` for `blood-browser`; `2` for `playwright`; `1` for `obscura`                                                                                                                                                                                                                                                                       |
+| `maxContextsPerBrowser` | Max worker contexts sharing one browser process under `--parallel`. Default: `16` for `cdp`, or `2` for `cdp` with `contextIsolation: "fresh"` (since 0.46: one browser makes new contexts one at a time, so more browsers are faster there); `8` for `blood-browser`; `2` for `playwright`; `1` for `obscura`. `--max-contexts-per-browser <n>` overrides it for one run                                                                                                                                                                                                            |
 | `gpu`                   | `"auto"` (default): software WebGL headless, `"hardware"` headed. Since 0.46 headless `"auto"` runs only WebGL on SwiftShader and draws the rest on the CPU, like Playwright's default, so a new page costs what `"disabled"` costs. `"swiftshader"`: WebGL, WebGPU and 2D canvas on deterministic ANGLE SwiftShader; each new page costs about 40 ms more GPU-process time (this was `"auto"` before 0.46, and still is with `webgpu: true`). `"disabled"`: `--disable-gpu`, no WebGL. `"hardware"`: the host GPU (full Chrome), with software WebGL as fallback when there is none |
 | `virtualAuthenticator`  | Attach a WebAuthn virtual authenticator (passkeys) to each new context; `true` or an options object                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
 | `storageState`          | Preload Playwright cookies and storage state from a JSON file                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
@@ -428,6 +428,8 @@ For `spana test`, CLI flags win over config values.
 | `--watch` / `--changed` / `--last-failed`      | CLI-only iteration controls                          |
 | `--update-baselines`                           | CLI-only screenshot and ARIA baseline control        |
 | `--js-coverage`                                | `artifacts.jsCoverage`                               |
+| `--max-contexts-per-browser`                   | `execution.web.maxContextsPerBrowser`                |
+| `--virtual-clock`                              | `defaults.virtualClock`                              |
 | `--shard` / `--bail`                           | CLI-only execution controls                          |
 | `--debug-on-failure` / `--verbose` / `--quiet` | CLI-only output and debugging controls               |
 
@@ -452,6 +454,11 @@ defaults?: {
   snapshotMaxDepth?: number;
   tapMode?: "native" | "dom";
   failFastWhenIdle?: boolean;
+  virtualClock?: boolean | {
+    time?: string | number;
+    autoAdvanceDebouncesMs?: number;
+    autoAdvanceOnWaitForIdle?: boolean;
+  };
 }
 ```
 
@@ -470,6 +477,7 @@ defaults?: {
 | `snapshotMaxDepth`    | `100`                                        | Max depth of iOS UI hierarchy snapshots                                                                                                                                                                                                                                             |
 | `tapMode`             | `"native"`                                   | When a DOM channel finds the element: `"native"` real touch, or `"dom"` fast synthetic click                                                                                                                                                                                        |
 | `failFastWhenIdle`    | `false`                                      | On web, fail element waits early when the page is idle and fully loaded, instead of waiting the full `waitTimeout`                                                                                                                                                                  |
+| `virtualClock`        | off                                          | On web, start flows on `app.clock` and let `app.waitForIdle()` jump over pending timers (see [Virtual clock](#virtual-clock))                                                                                                                                                       |
 
 :::caution[Upgrading to 0.29: web runs are parallel by default]
 Before 0.29 a run without `--workers` or `defaults.workers` ran one flow at a time. Since 0.29 a
@@ -485,6 +493,31 @@ shadows inside a `<canvas>` get slightly different pixels. HTML and CSS are iden
 differs by at most one color level. If you compare screenshots of a 2D canvas, update those
 baselines or set `gpu: "swiftshader"` to keep the old pixels.
 :::
+
+### Virtual clock
+
+`virtualClock: true` (or `--virtual-clock`) starts every web flow with a running
+[`app.clock`](/writing-tests/flows/#page-clock), installed before the page's own scripts run.
+`app.waitForIdle()` then jumps over the page's pending `setTimeout`s, such as a search debounce or
+a toast, instead of waiting for them.
+
+```ts
+defaults: {
+  virtualClock: {
+    time: "2026-01-15T09:00:00Z", // page time at the start of each flow (default: now)
+    autoAdvanceDebouncesMs: 5000, // furthest one waitForIdle() moves the clock (default 5000)
+    autoAdvanceOnWaitForIdle: true, // false: move the clock only with app.clock
+  },
+}
+```
+
+- Only `app.waitForIdle()` moves the clock. Other steps wait in real time, and Spana's own timeouts
+  never run on the page's clock.
+- Without `spana-bridge`, `app.waitForIdle()` moves the clock but does not wait for requests. Check what
+  the page loads with `expect`.
+- It does not speed up network requests, CSS transitions or `sleep()` in the flow.
+- It needs Direct CDP or Playwright. Firefox (BiDi) and Safari print a warning and run
+  without it. `app.clock` still works there in the page that is open.
 
 ## `artifacts`
 

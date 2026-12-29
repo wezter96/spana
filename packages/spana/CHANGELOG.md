@@ -1,5 +1,18 @@
 # Changelog
 
+## Unreleased
+
+- **`app.clock`:** new `pendingTimers()`, `fastForwardIdle()` and `flushTimers()`. They jump over the page's debounces, toasts and polling delays, and let the page render after each jump.
+- **`defaults.virtualClock` / `--virtual-clock`** (off by default): every web flow starts on `app.clock`, and `app.waitForIdle()` jumps over pending `setTimeout`s up to 5 s ahead. Direct CDP and Playwright.
+- **`--max-contexts-per-browser <n>`** overrides `execution.web.maxContextsPerBrowser` for one run, in worker processes too.
+- **`--bail` with `--processes`:** failures now count over all worker processes. Before, each process counted its own, so `--bail 1` with 8 processes could go on after 7 failures. A worker process that crashes counts as a failure too. With `projects`, each project has its own count.
+- **`--processes`:** the summary shows how busy each worker process was and how long it waited for the flow queue.
+- Fixed: a clock stopped in one flow could stay in the next flow with `contextIsolation: "hydrated"`, and `app.clock.install()` there did nothing.
+- Fixed: a stopped `app.clock` also stopped Spana's own waits in the page, and `fastForward()` could end them early.
+- Fixed: `--processes` left a browser per worker process running after the run, and after Ctrl-C or a cancelled CI job. Worker processes now close their browsers. Set `execution.web.warmBrowser: true` or `warmBrowserScope` to keep them.
+- **Security:** the URL of the queue that worker processes share now holds a secret of the run, so a page in the browser cannot call it. State that `app.clock` reads back from a page can no longer run as code in the next page.
+- Changed: an error thrown in a page timer under `app.clock` is now an uncaught page error (`app.getJSErrors()`), as with real timers. Before, it was dropped.
+
 ## 0.46.0
 
 **Faster startup and web runs across Chromium and Blood Browser, upgraded Blood Browser `0.1.12` + `effect@4.2.2`, zero-copy structural XML indexing, batched SIMD/Metal GPU visual diffing, and hardened snapshot sanitization.**

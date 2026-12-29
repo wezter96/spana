@@ -27,17 +27,20 @@ spana test [path] [options]
 
 ### Parallelism and execution control
 
-| Flag                        | Description                                                     |
-| --------------------------- | --------------------------------------------------------------- |
-| `--parallel`                | Auto-discover devices and run flows in parallel                 |
-| `--workers <n>`             | Max workers per platform in parallel mode                       |
-| `--retries <n>`             | Retry failed flows `n` times                                    |
-| `--bail <n>`                | Stop scheduling new flows after `n` final failures              |
-| `--shard <current>/<total>` | Run one deterministic CI shard                                  |
-| `--shard-weights <w1,w2>`   | Relative machine capacities in shard order                      |
-| `--shard-plan`              | Print the partition ID and flow counts without starting the app |
-| `--shard-plan-id <id>`      | Stop before execution if the partition differs                  |
-| `--debug-on-failure`        | Open an interactive REPL on the first failure                   |
+| Flag                             | Description                                                                                                                                                |
+| -------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `--parallel`                     | Auto-discover devices and run flows in parallel                                                                                                            |
+| `--workers <n>`                  | Max workers per platform in parallel mode                                                                                                                  |
+| `--processes <m>`                | Split the workers over `m` OS processes that share one longest-first flow queue                                                                            |
+| `--max-contexts-per-browser <n>` | Web: at most `n` workers in one browser process. Overrides `execution.web.maxContextsPerBrowser`                                                           |
+| `--virtual-clock`                | Web: turn on [`defaults.virtualClock`](/getting-started/configuration/#virtual-clock), so `app.waitForIdle()` jumps over debounce and toast timers         |
+| `--retries <n>`                  | Retry failed flows `n` times                                                                                                                               |
+| `--bail <n>`                     | Stop scheduling new flows after `n` final failures, counted over all worker processes. Flows that already started finish; the rest are reported as skipped |
+| `--shard <current>/<total>`      | Run one deterministic CI shard                                                                                                                             |
+| `--shard-weights <w1,w2>`        | Relative machine capacities in shard order                                                                                                                 |
+| `--shard-plan`                   | Print the partition ID and flow counts without starting the app                                                                                            |
+| `--shard-plan-id <id>`           | Stop before execution if the partition differs                                                                                                             |
+| `--debug-on-failure`             | Open an interactive REPL on the first failure                                                                                                              |
 
 ### Iteration helpers
 

@@ -90,6 +90,10 @@ function printTestHelp(): void {
   console.log("  --config <path>            Path to spana.config.ts");
   console.log("  --workers <n>              Parallel workers per platform");
   console.log("  --processes <m>            OS worker processes with dynamic queue");
+  console.log("  --max-contexts-per-browser <n>  Web worker contexts in one browser process");
+  console.log(
+    "  --virtual-clock            Run pages on app.clock; waitForIdle() skips their timers",
+  );
   console.log("  --device <id>              Target a specific device or simulator by ID");
   console.log("  --devices <id1>,<id2>      Select specific devices for parallel execution");
   console.log("  --parallel                 Auto-discover devices and run in parallel");
@@ -152,6 +156,8 @@ if (command === "test") {
   let parallel = false;
   let workers: number | undefined;
   let processes: number | undefined;
+  let maxContextsPerBrowser: number | undefined;
+  let virtualClock = false;
   let browser: "chromium" | "firefox" | "webkit" | "safari" | undefined;
   let devices: string[] | undefined;
   let verbose = false;
@@ -274,6 +280,11 @@ if (command === "test") {
     } else if (arg === "--processes" && next) {
       processes = parseInt(next, 10);
       i++;
+    } else if (arg === "--max-contexts-per-browser" && next) {
+      maxContextsPerBrowser = Number(next);
+      i++;
+    } else if (arg === "--virtual-clock") {
+      virtualClock = true;
     } else if (arg === "--browser" && next) {
       browser = parseBrowserKind(next);
       i++;
@@ -357,6 +368,8 @@ if (command === "test") {
     parallel,
     workers,
     processes,
+    maxContextsPerBrowser,
+    virtualClock,
     browser,
     devices,
     verbose,
@@ -1188,6 +1201,10 @@ if (command === "test") {
   console.log("  --workers <n>              Max parallel workers per platform");
   console.log(
     "  --processes <m>            OS worker processes sharing a dynamic longest-first queue",
+  );
+  console.log("  --max-contexts-per-browser <n>  Web worker contexts in one browser process");
+  console.log(
+    "  --virtual-clock            Run pages on app.clock; waitForIdle() skips their timers",
   );
   console.log("  --browser <name>           Web browser target: chromium|firefox|webkit");
   console.log("  --js-coverage              Save JavaScript coverage for Chromium web flows");

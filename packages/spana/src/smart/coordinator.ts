@@ -33,6 +33,7 @@ import {
 import { runEffectPromise } from "../effect/runtime.js";
 import { splitGraphemes } from "../core/graphemes.js";
 import { addStepTiming } from "../core/step-timing.js";
+import type { VirtualClockConfig } from "../schemas/config.js";
 import { centerOf, findElements, formatSelector } from "./element-matcher.js";
 import {
   waitForActionElement,
@@ -293,6 +294,8 @@ export interface CoordinatorConfig {
   platform?: Platform;
   /** Effective web engine when known (e.g. `"obscura"`), used for non-rendering fidelity warnings. */
   webEngine?: "playwright" | "cdp" | "lightpanda" | "obscura" | "bidi" | undefined;
+  /** `defaults.virtualClock`: start flows with a running page clock. */
+  virtualClock?: VirtualClockConfig | undefined;
 }
 
 export function createCoordinator<T extends string = string, R extends string = string>(

@@ -13,6 +13,7 @@ import { Predicate } from "effect";
 import { isRecord } from "../core/type-guards.js";
 import { assertDataSnapshot, type DataSnapshotOptions } from "./snapshots.js";
 import type { RawDriverService } from "../drivers/raw-driver.js";
+import { PAGE_NATIVE } from "../drivers/virtual-clock.js";
 import { isRelativeSelector, type ExtendedSelector } from "../schemas/selector.js";
 import {
   createCoordinator,
@@ -1043,9 +1044,10 @@ export function createPromiseExpect<T extends string = string, R extends string 
       const measured = await runEffectPromise(
         driver.evaluate<number>(
           `(() => new Promise((resolve) => {
-            if (typeof requestAnimationFrame !== "function") { resolve(0); return; }
+            const native = ${PAGE_NATIVE};
+            if (typeof native.requestAnimationFrame !== "function") { resolve(0); return; }
             let frames = 0;
-            const start = performance.now();
+            const start = native.performance.now();
             function tick(now) {
               frames++;
               const elapsed = now - start;
@@ -1053,9 +1055,9 @@ export function createPromiseExpect<T extends string = string, R extends string 
                 resolve(Math.round((frames * 1000) / Math.max(1, elapsed)));
                 return;
               }
-              requestAnimationFrame(tick);
+              native.requestAnimationFrame(tick);
             }
-            requestAnimationFrame(tick);
+            native.requestAnimationFrame(tick);
           }))()`,
         ),
       );
