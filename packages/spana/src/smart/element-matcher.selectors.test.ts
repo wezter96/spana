@@ -1,5 +1,6 @@
 // Edge cases the Stryker run (bun run mutation) showed no test covered.
 import { describe, expect, test } from "bun:test";
+import { uncheckedCast } from "../core/unchecked-generic.js";
 import type { Element } from "../schemas/element.js";
 import type { Selector } from "../schemas/selector.js";
 import {
@@ -239,6 +240,19 @@ describe("selector modifiers", () => {
     expect(matchesSelector(e, { testID: "a", hasNotText: "send" })).toBe(true);
     expect(matchesSelector(el({ id: "a" }), { testID: "a", hasText: "x" })).toBe(false);
   });
+  test("malformed exclusion filters fail closed", () => {
+    const e = el({
+      id: "a",
+      text: "alpha beta",
+      children: [el({ id: "deep", text: "alpha beta" })],
+    });
+    expect(matchesSelector(e, uncheckedCast<Selector>({ testID: "a", hasNotText: null }))).toBe(
+      false,
+    );
+    expect(matchesSelector(e, uncheckedCast<Selector>({ testID: "a", hasNot: null }))).toBe(false);
+    expect(matchesSelector(e, uncheckedCast<Selector>({ testID: "a", hasNot: [] }))).toBe(false);
+  });
+
   test("multiple modifiers all have to pass", () => {
     const e = el({ id: "a", text: "alpha beta" });
     expect(matchesSelector(e, { testID: "a", hasText: "alpha", hasNotText: "beta" })).toBe(false);

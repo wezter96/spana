@@ -56,7 +56,14 @@ type NonPointObjectSelector = Exclude<ObjectSelector, { point: { x: number; y: n
 type RuntimeObjectSelector = Exclude<Selector, string>;
 
 function isObjectSelector(selector: Selector): selector is RuntimeObjectSelector {
-  return typeof selector === "object" && selector !== null;
+  return typeof selector === "object" && selector !== null && !Array.isArray(selector);
+}
+
+function isRuntimeSelectorInput(selector: unknown): selector is Selector {
+  return (
+    typeof selector === "string" ||
+    (typeof selector === "object" && selector !== null && !Array.isArray(selector))
+  );
 }
 
 function pushChildrenReversed(stack: Element[], children: readonly Element[] | undefined): void {
@@ -251,15 +258,22 @@ function compileModifierChecks(
   }
   if (selector.hasNotText !== undefined) {
     const compiled = compileTextSpec(selector.hasNotText, false);
-    checks.push((el) => !matchCompiledTextSpec(el.text ?? el.accessibilityLabel ?? "", compiled));
+    checks.push(
+      (el) =>
+        !compiled.never && !matchCompiledTextSpec(el.text ?? el.accessibilityLabel ?? "", compiled),
+    );
   }
   if (selector.has !== undefined) {
     const desc = compileSelectorMatcher(selector.has, visiting, depth + 1);
     checks.push((el) => hasMatchingDescendant(el, desc));
   }
   if (selector.hasNot !== undefined) {
-    const desc = compileSelectorMatcher(selector.hasNot, visiting, depth + 1);
-    checks.push((el) => !hasMatchingDescendant(el, desc));
+    if (!isRuntimeSelectorInput(selector.hasNot)) {
+      checks.push(() => false);
+    } else {
+      const desc = compileSelectorMatcher(selector.hasNot, visiting, depth + 1);
+      checks.push((el) => !hasMatchingDescendant(el, desc));
+    }
   }
   return checks;
 }
