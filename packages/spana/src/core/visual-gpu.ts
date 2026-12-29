@@ -299,7 +299,8 @@ function diffBatchCpu(
 
 /**
  * Synchronous batched zero-PNG RGBA8888 perceptual diff across `frameCount` contiguous frames,
- * picking the fastest available backend (Metal GPU -> Rust MT SIMD -> Rust SIMD -> JS).
+ * picking the fastest available backend (Rust MT SIMD -> Rust SIMD -> JS; Metal GPU opt-in via
+ * `preferGpu: true` or `SPANA_GPU_DIFF=1`).
  */
 export function diffRgbaBatch(
   a: Uint8Array,
@@ -313,7 +314,7 @@ export function diffRgbaBatch(
   if (frameCount <= 0 || width <= 0 || height <= 0) {
     return { backend: "js", diffCounts: [] };
   }
-  const wantGpu = options.preferGpu ?? (process.env["SPANA_GPU_DIFF"] === "1" || frameCount >= 8);
+  const wantGpu = options.preferGpu ?? process.env["SPANA_GPU_DIFF"] === "1";
   if (wantGpu) {
     const gpuCounts = tryMetalBatchDiffSync(a, b, width, height, frameCount, threshold);
     if (gpuCounts) return { backend: "metal-gpu", diffCounts: gpuCounts };
@@ -322,9 +323,9 @@ export function diffRgbaBatch(
 }
 
 /**
- * Async batched RGBA8888 perceptual diff that leverages a warm persistent Metal GPU daemon and,
- * for large batches (`frameCount >= 16`), splits work concurrently across BOTH GPU and multi-threaded
- * CPU SIMD (`hybrid-cpu-gpu`) so the entire machine executes in parallel.
+ * Async batched RGBA8888 perceptual diff. Defaults to multi-threaded Rust CPU SIMD; pass
+ * `preferGpu: true` (or set `SPANA_GPU_DIFF=1`) to opt into the experimental Metal GPU daemon
+ * and hybrid CPU/GPU split (`frameCount >= 16`).
  */
 export async function diffRgbaBatchAsync(
   a: Uint8Array,
@@ -338,7 +339,7 @@ export async function diffRgbaBatchAsync(
   if (frameCount <= 0 || width <= 0 || height <= 0) {
     return { backend: "js", diffCounts: [] };
   }
-  const wantGpu = options.preferGpu ?? (process.env["SPANA_GPU_DIFF"] === "1" || frameCount >= 8);
+  const wantGpu = options.preferGpu ?? process.env["SPANA_GPU_DIFF"] === "1";
   if (wantGpu && findMetalDiffBinary()) {
     const ratio = Math.min(0.95, Math.max(0.1, options.gpuSplitRatio ?? 0.75));
     const gpuFrames = frameCount >= 16 ? Math.floor(frameCount * ratio) : frameCount;

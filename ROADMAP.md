@@ -21,9 +21,9 @@ In rough order. An item is done when a test or a recorded run proves it.
 
 ### Speed
 
-- [ ] **Send frames to the Metal diff without temporary files.** `diffRgbaBatch()` picks Metal for 8 or more
-      frames when the helper is compiled. For 100 frame pairs that takes seconds, and Rust takes 12 to 35 ms
-      ([measurements](./benchmarks/visual-gpu/README.md)). Until this is fixed, make Rust the default.
+- [ ] **Send frames to the Metal diff without temporary files.** Rust MT-SIMD is now the default
+      (12.2–34.7 ms for 100× 1080p pairs vs seconds over temp-file IPC; [measurements](./benchmarks/visual-gpu/README.md)).
+      Replace the temp-file bridge with zero-copy shared memory / FFI before re-enabling Metal by default.
 - [ ] **Make `fresh` isolation faster with 4 or more workers.** It is only 1.11 times faster than Playwright
       Test at 4 workers on Linux. `hot-cache` is 2.20 times faster.
 

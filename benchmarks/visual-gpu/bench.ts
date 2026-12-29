@@ -95,13 +95,15 @@ if (process.platform === "darwin" && process.arch === "arm64") {
       id: "metal-sync",
       backend: "metal-gpu",
       frames: FRAMES,
-      diff: (a, b) => diffRgbaBatch(a, b, WIDTH, HEIGHT, FRAMES, { threshold: THRESHOLD }),
+      diff: (a, b) =>
+        diffRgbaBatch(a, b, WIDTH, HEIGHT, FRAMES, { threshold: THRESHOLD, preferGpu: true }),
     },
     {
       id: "hybrid-async",
       backend: "hybrid-cpu-gpu",
       frames: FRAMES,
-      diff: (a, b) => diffRgbaBatchAsync(a, b, WIDTH, HEIGHT, FRAMES, { threshold: THRESHOLD }),
+      diff: (a, b) =>
+        diffRgbaBatchAsync(a, b, WIDTH, HEIGHT, FRAMES, { threshold: THRESHOLD, preferGpu: true }),
     },
   );
 } else {

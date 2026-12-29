@@ -38,4 +38,24 @@ describe("diffRgbaBatch", () => {
     const empty = new Uint8Array(0);
     expect(diffRgbaBatch(empty, empty, 16, 16, 0).diffCounts).toEqual([]);
   });
+
+  test("defaults to CPU SIMD rather than Metal temp-file IPC for batches of 8+ frames", async () => {
+    const prevEnv = process.env["SPANA_GPU_DIFF"];
+    delete process.env["SPANA_GPU_DIFF"];
+    try {
+      const w = 16;
+      const h = 16;
+      const frames = 16;
+      const a = new Uint8Array(w * h * 4 * frames).fill(80);
+      const b = new Uint8Array(a);
+      const syncRes = diffRgbaBatch(a, b, w, h, frames, { threshold: 0.2 });
+      const asyncRes = await diffRgbaBatchAsync(a, b, w, h, frames, { threshold: 0.2 });
+      expect(["rust-mt-simd", "rust-simd", "js"]).toContain(syncRes.backend);
+      expect(["rust-mt-simd", "rust-simd", "js"]).toContain(asyncRes.backend);
+      expect(syncRes.diffCounts).toEqual(Array(frames).fill(0));
+      expect(asyncRes.diffCounts).toEqual(Array(frames).fill(0));
+    } finally {
+      if (prevEnv !== undefined) process.env["SPANA_GPU_DIFF"] = prevEnv;
+    }
+  });
 });

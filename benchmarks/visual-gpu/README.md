@@ -4,8 +4,9 @@ How long does Spana need to compare 100 pairs of 1080p RGBA frames? This benchma
 API (`diffRgbaBatch()` and `diffRgbaBatchAsync()` from `spana-test`) and, apart from it, the Metal
 kernel alone.
 
-**Result: use the Rust CPU path (`preferGpu: false`).** The Metal kernel is fast, but the public API
-hands frames to it through temporary files. That copy costs far more than the kernel saves.
+**Result: Rust CPU SIMD is the default (`diffRgbaBatch()`).** The Metal kernel is fast alone,
+but the experimental Metal helper hands frames over through temporary files (`preferGpu: true` or
+`SPANA_GPU_DIFF=1`), which costs far more than the kernel saves.
 
 ## Public API, 100 frame pairs
 
@@ -23,11 +24,12 @@ Apple M4 Pro (12 cores, 48 GB), macOS 27.3, Bun 1.5.0, Spana 0.46.0, commit `cef
 | `metal-sync`        | 50%            | 4497.71 ms | 44.977 ms |
 | `hybrid-async`      | 50%            | 3035.09 ms | 30.351 ms |
 
-- `rust-mt-simd`: `diffRgbaBatch(frames, { preferGpu: false })`, all CPU cores.
+- `rust-mt-simd`: `diffRgbaBatch(frames)` (default), all CPU cores.
 - `rust-single-frame`: one frame pair, one thread.
-- `metal-sync`: `diffRgbaBatch(frames)`. It starts the helper and compiles the shader on each call.
-- `hybrid-async`: `diffRgbaBatchAsync(frames)`. A warm Metal helper takes 75% of the frames and Rust
-  takes the rest.
+- `metal-sync`: `diffRgbaBatch(frames, { preferGpu: true })`. It starts the helper and compiles the
+  shader on each call.
+- `hybrid-async`: `diffRgbaBatchAsync(frames, { preferGpu: true })`. A warm Metal helper takes 75%
+  of the frames and Rust takes the rest.
 
 The two Metal paths write about 1.66 GB of temporary files per call, so they measure the disk more
 than the GPU. Their rounds differ a lot: `metal-sync` at 1% ran from 779 ms to 6,803 ms. Read them as

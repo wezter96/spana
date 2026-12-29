@@ -102,7 +102,7 @@ npx spana test
 ## v0.46.0 highlights
 
 - **Blood Browser 0.1.12.** Spana on Bun ran [60 fresh-context tests](./benchmarks/bloodwright/#follow-up-pass-on-blood-browser-0112-2026-12-29) in **327 ms** with four workers. Bloodwright on Node took 440 ms. That gives Spana **34.6% higher throughput** on this workload.
-- **Batch visual diffs.** On an Apple M4 Pro, Metal 4 compared **64 pairs of 1080p frames in 4.95 ms** with half the pixels changed. The [batch API](./packages/spana/src/core/visual-gpu.ts) also supports multithreaded Rust SIMD and can split work across the GPU and CPU.
+- **Batch visual diffs.** On an Apple M4 Pro, multithreaded Rust SIMD compares **100 pairs of 1080p frames in 12.17 ms** at 1% changed (**34.70 ms** at 50% changed) end-to-end through the [batch API](./packages/spana/src/core/visual-gpu.ts) ([reproducible benchmark](./benchmarks/visual-gpu/README.md)). An experimental Metal compute helper (`preferGpu: true`) runs 64 frames in **4.33 ms** on GPU alone, but currently copies frames via temporary files, so Rust SIMD is the default.
 - **Faster startup.** The `flow-core` entry for ordinary flows shrank from 1,562 KB to **71.8 KB**. Browser startup now overlaps with loading the runner.
 - **Native XML indexing.** A zero-copy, 64-bit SWAR indexer scans an Android hierarchy of 2,000 nodes in **0.86 ms**.
 
