@@ -3,6 +3,7 @@ import { whenObj, ifDefined, ifTruthy } from "./compact.js";
 import { execFileSync } from "node:child_process";
 import { readFileSync, existsSync, statSync } from "node:fs";
 import { basename, dirname, relative, resolve } from "node:path";
+import { StringDecoder } from "node:string_decoder";
 import type { FlowDefinition } from "../api/flow.js";
 import type { Platform } from "../schemas/selector.js";
 
@@ -210,7 +211,11 @@ export function collectGitChanges(
   const rawDiff = execGit(["diff", "--unified=3", diffRange], cwd);
   const diffBytes = Buffer.byteLength(rawDiff, "utf-8");
   const truncated = diffBytes > maxDiffBytes;
-  const diff = truncated ? rawDiff.slice(0, maxDiffBytes) : rawDiff;
+  const diff = truncated
+    ? new StringDecoder("utf-8").write(
+        Buffer.from(rawDiff, "utf-8").subarray(0, Math.max(0, maxDiffBytes)),
+      )
+    : rawDiff;
 
   return {
     baseRef,
@@ -618,15 +623,23 @@ export interface LogprobDecisionJudgeOptions {
 export function probabilityFromTopLogprobs(
   topLogprobs: Array<{ token: string; logprob: number }>,
 ): number | null {
+  const isYes = new Set(["yes", "y", "true", "1"]);
+  const isNo = new Set(["no", "n", "false", "0"]);
+  const weighted = topLogprobs.flatMap((entry) => {
+    if (!Number.isFinite(entry.logprob)) return [];
+    const norm = entry.token.trim().toLowerCase();
+    return isYes.has(norm) || isNo.has(norm) ? [{ norm, logprob: entry.logprob }] : [];
+  });
+  const maxLogprob = weighted.reduce((max, entry) => Math.max(max, entry.logprob), -Infinity);
+  if (!Number.isFinite(maxLogprob)) return null;
+
   let yesProb = 0;
   let noProb = 0;
-
-  for (const entry of topLogprobs) {
-    const norm = entry.token.trim().toLowerCase();
-    const p = Math.exp(entry.logprob);
-    if (new Set(["yes", "y", "true", "1"]).has(norm)) {
+  for (const entry of weighted) {
+    const p = Math.exp(entry.logprob - maxLogprob);
+    if (isYes.has(entry.norm)) {
       yesProb += p;
-    } else if (new Set(["no", "n", "false", "0"]).has(norm)) {
+    } else {
       noProb += p;
     }
   }
