@@ -235,33 +235,56 @@ export function hiddenApiPolicyCommand(action: "put" | "delete"): string {
  * `grep` exit 1 on no match and adb would turn that into a thrown error.
  */
 
-/** Parse Android's `dumpsys input_method` keyboard visibility flag. */
-function parseAndroidInputMethodShown(output: string, packageName?: string): boolean {
-  const match = /^\s*mInputShown=(true|false)\s*$/m.exec(output);
+function parseAndroidInputShown(output: string): boolean {
+  const match = /(?:^|\s)mInputShown=(true|false)(?=\s|$)/m.exec(output);
   if (!match?.[1]) {
     throw new Error("adb: dumpsys input_method did not contain mInputShown");
   }
-  if (match[1] === "false" || packageName === undefined) {
-    return match[1] === "true";
-  }
-
-  validateAndroidPackage(packageName);
-  const target = /^\s*m(?:Cur)?Input(?:Method)?Target=.*$/m.exec(output)?.[0];
-  if (!target) {
-    throw new Error("adb: dumpsys input_method did not contain the keyboard input target");
-  }
-  const escapedPackage = packageName.replaceAll(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  return new RegExp(`(^|[\\s{=])${escapedPackage}(?:[/\\s}]|$)`).test(target);
+  return match[1] === "true";
 }
 
-/** Query the Android input-method service once for software-keyboard visibility. */
+function packageOwnerPattern(packageName: string): RegExp {
+  const escapedPackage = validateAndroidPackage(packageName).replaceAll(
+    /[.*+?^${}()|[\]\\]/g,
+    "\\$&",
+  );
+  return new RegExp(`(^|[\\s{=])${escapedPackage}(?:[/\\s}]|$)`);
+}
+
+function legacyInputTargetOwnership(output: string, packageName: string): boolean | undefined {
+  const target = /^\s*m(?:Cur)?Input(?:Method)?Target=.*$/m.exec(output)?.[0];
+  return target === undefined ? undefined : packageOwnerPattern(packageName).test(target);
+}
+
+function focusedWindowOwnership(output: string, packageName: string): boolean {
+  const owner = packageOwnerPattern(packageName);
+  const focusedLines = output.matchAll(/^\s*m(?:CurrentFocus|FocusedApp)=.*$/gm);
+  let sawFocusLine = false;
+  for (const match of focusedLines) {
+    sawFocusLine = true;
+    if (owner.test(match[0])) return true;
+  }
+  if (!sawFocusLine) {
+    throw new Error("adb: dumpsys window did not contain the focused window");
+  }
+  return false;
+}
+
+/** Query Android keyboard visibility, falling back to window focus for target ownership. */
 export function adbKeyboardShown(
   serial: string,
   packageName?: string,
   deps?: AdbCommandDeps,
 ): boolean {
-  return parseAndroidInputMethodShown(
-    runAdb(serial, ["shell", "dumpsys", "input_method"], deps),
+  const inputMethod = runAdb(serial, ["shell", "dumpsys", "input_method"], deps);
+  const shown = parseAndroidInputShown(inputMethod);
+  if (!shown || packageName === undefined) return shown;
+
+  const exactOwnership = legacyInputTargetOwnership(inputMethod, packageName);
+  if (exactOwnership !== undefined) return exactOwnership;
+
+  return focusedWindowOwnership(
+    runAdb(serial, ["shell", "dumpsys window | grep -E 'mCurrentFocus|mFocusedApp'; true"], deps),
     packageName,
   );
 }
