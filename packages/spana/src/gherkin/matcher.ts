@@ -35,8 +35,6 @@ export function createStepMatcher(steps: readonly StepHandler[]) {
         }
       }
 
-      if (matches.length === 0) return undefined;
-
       if (matches.length > 1) {
         const patterns = matches.map((m) => `  "${m.handler.pattern}"`).join("\n");
         throw new Error(`Ambiguous step definition for "${text}". Matches:\n${patterns}`);
