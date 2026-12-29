@@ -413,4 +413,32 @@ describe("parseBinaryPlist edge cases", () => {
       );
     }
   });
+
+  test("truncated scalar payloads and length headers cannot consume the offset table", () => {
+    for (const obj of [
+      [0x10],
+      [0x12],
+      [0x14, 0, 0, 0, 0],
+      [0x22],
+      [0x23],
+      [0x33],
+      [0x83],
+      [0x4f, 0x10],
+    ]) {
+      expect(() => parseBinaryPlist(single(obj))).toThrow(
+        "bplist: object payload at offset 8 exceeds the object table",
+      );
+    }
+  });
+
+  test("array and dictionary reference tables cannot consume the offset table", () => {
+    for (const obj of [
+      [0xaf, 0x10, 100],
+      [0xdf, 0x10, 100],
+    ]) {
+      expect(() => parseBinaryPlist(single(obj))).toThrow(
+        "bplist: object payload at offset 8 exceeds the object table",
+      );
+    }
+  });
 });
