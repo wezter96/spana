@@ -78,6 +78,10 @@ const ROLES_PAGE = `<!doctype html><body>
   <button>Enabled</button>
 </body>`;
 
+const NETWORK_PAGE = `<!doctype html><body>Network parity</body>`;
+
+const SETTLE_PAGE = `<!doctype html><body><img id="slow" src="/slow-image" alt="slow"></body>`;
+
 const EVAL_PAGE = `<!doctype html><body>
   <ul><li class="row" id="r1">First</li><li class="row" id="r2">Second</li><li class="row" id="r3" hidden>Third</li></ul>
   <input id="k">
@@ -103,6 +107,23 @@ let cdpDriver: RawDriverService;
 let pwDriver: RawDriverService;
 let tmpDir: string;
 let samplePath: string;
+let apiDataRequests = 0;
+let assetRequests = 0;
+let slowImageRequested: Promise<void>;
+let markSlowImageRequested!: () => void;
+let releaseSlowImage!: () => void;
+let slowImageRelease: Promise<void>;
+
+function resetSlowImageGate(): void {
+  slowImageRequested = new Promise<void>((resolve) => {
+    markSlowImageRequested = resolve;
+  });
+  slowImageRelease = new Promise<void>((resolve) => {
+    releaseSlowImage = resolve;
+  });
+}
+
+resetSlowImageGate();
 
 beforeAll(async () => {
   tmpDir = mkdtempSync(join(tmpdir(), "spana-026-"));
@@ -110,8 +131,34 @@ beforeAll(async () => {
   writeFileSync(samplePath, "hello", "utf8");
   server = http.createServer((req, res) => {
     const path = new URL(req.url ?? "/", "http://x").pathname;
+    if (path === "/api/data") {
+      apiDataRequests++;
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ source: "real" }));
+      return;
+    }
+    if (path === "/asset.js") {
+      assetRequests++;
+      res.writeHead(200, { "content-type": "text/javascript" });
+      res.end("window.__assetLoaded = true");
+      return;
+    }
+    if (path === "/slow-image") {
+      markSlowImageRequested();
+      void slowImageRelease.then(() => {
+        res.writeHead(200, { "content-type": "image/gif" });
+        res.end(Buffer.from("R0lGODlhAQABAAAAACw=", "base64"));
+      });
+      return;
+    }
     const page =
-      { "/upload": UPLOAD_PAGE, "/popover": POPOVER_PAGE, "/roles": ROLES_PAGE }[path] ?? EVAL_PAGE;
+      {
+        "/upload": UPLOAD_PAGE,
+        "/popover": POPOVER_PAGE,
+        "/roles": ROLES_PAGE,
+        "/network": NETWORK_PAGE,
+        "/settle": SETTLE_PAGE,
+      }[path] ?? EVAL_PAGE;
     res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
     res.end(page);
   });
@@ -127,7 +174,9 @@ beforeAll(async () => {
       useBrowserContexts: true,
     }),
   );
-  pwDriver = await runEffectPromise(makePlaywrightDriver({ headless: true, baseUrl: base }));
+  pwDriver = await runEffectPromise(
+    makePlaywrightDriver({ headless: true, baseUrl: base, waitUntil: "domcontentloaded" }),
+  );
 }, 30_000);
 
 afterAll(async () => {
@@ -299,6 +348,125 @@ describe.each(engines)("$eval / $$eval and waitForURL predicates — %s", (_name
       app.waitForURL((url) => url.pathname === "/elsewhere", { timeout: 200 }),
     );
     expect(message).toContain("matching the predicate");
+  });
+});
+
+describe.each(engines)("storage, network, and navigation parity — %s", (_name, driver) => {
+  test("injects and clears local, session, and cookie storage", async () => {
+    const app = appFor(driver());
+    await app.openLink(`${base}/network`);
+
+    await app.setStorage({
+      localStorage: { "parity-token": "local" },
+      sessionStorage: { "parity-step": "session" },
+      cookies: [{ name: "parity-auth", value: "cookie" }],
+    });
+    expect(
+      await app.evaluate<(string | null)[]>(`[
+        window.localStorage.getItem('parity-token'),
+        window.sessionStorage.getItem('parity-step'),
+        document.cookie
+      ]`),
+    ).toEqual(["local", "session", expect.stringContaining("parity-auth=cookie")]);
+
+    await app.clearStorage({ localStorage: true, sessionStorage: true, cookies: true });
+    expect(
+      await app.evaluate<(string | null)[]>(`[
+        window.localStorage.getItem('parity-token'),
+        window.sessionStorage.getItem('parity-step')
+      ]`),
+    ).toEqual([null, null]);
+    expect(await app.evaluate<string>(`document.cookie`)).not.toContain("parity-auth=");
+  });
+
+  test("clears cookies written with a custom path", async () => {
+    const app = appFor(driver());
+    await app.openLink(`${base}/nested/path`);
+    await app.setStorage({
+      cookies: [{ name: "path-scoped", value: "cookie", path: "/nested" }],
+    });
+    expect(await app.evaluate<string>(`document.cookie`)).toContain("path-scoped=cookie");
+
+    await app.clearStorage({ cookies: true });
+    expect(await app.evaluate<string>(`document.cookie`)).not.toContain("path-scoped=");
+  });
+
+  test("clears only cookies visible to the current site", async () => {
+    const raw = driver();
+    if (!raw.setCookies || !raw.getCookies) throw new Error("Expected driver cookie methods");
+    const app = appFor(raw);
+    await runEffectPromise(
+      raw.setCookies([
+        { name: "unrelated-site", value: "cookie", domain: "example.com", path: "/" },
+      ]),
+    );
+    await app.openLink(`${base}/network`);
+    await app.setStorage({ cookies: [{ name: "current-site", value: "cookie" }] });
+
+    await app.clearStorage({ cookies: true });
+
+    const cookies = await runEffectPromise(raw.getCookies());
+    expect(cookies.some((cookie) => cookie.name === "unrelated-site")).toBe(true);
+    expect(cookies.some((cookie) => cookie.name === "current-site")).toBe(false);
+  });
+
+  test("clears storage without a document cookie origin", async () => {
+    const app = appFor(driver());
+    await app.openLink("about:blank");
+
+    await app.clearStorage({ localStorage: true, sessionStorage: true, cookies: true });
+  });
+
+  test("mocks fetch responses and blocks subresources before they reach the server", async () => {
+    const app = appFor(driver());
+    apiDataRequests = 0;
+    assetRequests = 0;
+    await app.openLink(`${base}/network`);
+    try {
+      await app.mockNetwork("**/api/data", { status: 201, json: { source: "mock" } });
+      expect(
+        await app.evaluate<{ source: string }>(`fetch('/api/data').then((r) => r.json())`),
+      ).toEqual({
+        source: "mock",
+      });
+      expect(apiDataRequests).toBe(0);
+
+      await app.blockNetwork(/asset\.js/);
+      expect(
+        await app.evaluate<string>(`new Promise((resolve) => {
+          const script = document.createElement('script');
+          script.src = '/asset.js';
+          script.onload = () => resolve('loaded');
+          script.onerror = () => resolve('blocked');
+          document.head.append(script);
+        })`),
+      ).toBe("blocked");
+      expect(assetRequests).toBe(0);
+    } finally {
+      await app.clearNetworkMocks().catch(() => {});
+    }
+  });
+
+  test("waitForLoadState waits for a held subresource after domcontentloaded navigation", async () => {
+    const app = appFor(driver());
+    resetSlowImageGate();
+    const openPromise = app.openLink(`${base}/settle`);
+    await slowImageRequested;
+    await openPromise;
+
+    let loadSettled = false;
+    const loadPromise = app.waitForLoadState("load").then(() => {
+      loadSettled = true;
+    });
+    try {
+      await Promise.resolve();
+      expect(loadSettled).toBe(false);
+      releaseSlowImage();
+      await loadPromise;
+      expect(await app.evaluate<boolean>(`document.getElementById('slow').complete`)).toBe(true);
+    } finally {
+      releaseSlowImage();
+    }
   });
 });
 

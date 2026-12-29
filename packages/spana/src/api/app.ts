@@ -2692,7 +2692,28 @@ export function createPromiseApp<T extends string = string, R extends string = s
           await driver.domChannel.clearStorage(opts);
           return;
         }
-        const serialized = JSON.stringify(opts ?? {});
+        const clearOpts = opts ?? {};
+        let cookiesClearedByDriver = false;
+        if (clearOpts.cookies !== false && driver.getCookies && driver.setCookies) {
+          const pageUrl = await runEffectPromise(
+            driver.evaluate<string>("window.location.href"),
+          ).catch(() => "");
+          const urls =
+            pageUrl.startsWith("http://") || pageUrl.startsWith("https://") ? [pageUrl] : [];
+          const cookies = urls.length > 0 ? await runEffectPromise(driver.getCookies(urls)) : [];
+          if (cookies.length > 0) {
+            await runEffectPromise(
+              driver.setCookies(
+                cookies.map((cookie) => Object.assign({}, cookie, { value: "", expires: 1 })),
+              ),
+            );
+          }
+          cookiesClearedByDriver = true;
+        }
+        const serialized = JSON.stringify({
+          ...clearOpts,
+          cookies: cookiesClearedByDriver ? false : clearOpts.cookies,
+        });
         await runEffectPromise(
           driver.evaluate(
             `((clearOpts) => {
@@ -2701,6 +2722,27 @@ export function createPromiseApp<T extends string = string, R extends string = s
               }
               if (clearOpts.sessionStorage !== false) {
                 try { window.sessionStorage.clear(); } catch {}
+              }
+              if (clearOpts.cookies !== false) {
+                try {
+                  const pathname = window.location.pathname || '/';
+                  const paths = new Set(['/', pathname]);
+                  for (let i = 1; i < pathname.length; i++) {
+                    if (pathname[i] === '/') {
+                      paths.add(pathname.slice(0, i));
+                      paths.add(pathname.slice(0, i + 1));
+                    }
+                  }
+                  for (const pair of document.cookie.split(';')) {
+                    const eqIdx = pair.indexOf('=');
+                    const name = (eqIdx >= 0 ? pair.slice(0, eqIdx) : pair).trim();
+                    if (name) {
+                      for (const path of paths) {
+                        document.cookie = name + '=; expires=Thu, 01 Jan 1970 00:00:00 GMT; path=' + path;
+                      }
+                    }
+                  }
+                } catch {}
               }
             })(${serialized})`,
           ),
