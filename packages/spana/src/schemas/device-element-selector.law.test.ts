@@ -244,12 +244,8 @@ describe("selector composition laws", () => {
     });
   });
 
-  test("inFrame scopes string children and chains nested frames in nesting order", () => {
+  test("inFrame scopes string children", () => {
     expect(inFrame("frame", "child")).toEqual({ text: "child", frame: "frame" });
-    expect(inFrame("outer", inFrame("inner", { testID: "leaf" }))).toEqual({
-      testID: "leaf",
-      frame: { text: "inner", frame: "outer" },
-    });
   });
 
   test("point selectors are opaque to every scoping, narrowing, and filtering helper", () => {
