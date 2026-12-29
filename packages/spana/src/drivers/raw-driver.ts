@@ -64,13 +64,16 @@ export interface BrowserMockResponse {
   contentType?: string;
 }
 
+/** Parsed JSON request body, or `null` when the body is absent or not valid JSON. */
+type BrowserPostDataJson<T> = T | null;
+
 export interface BrowserRequestInfo {
   url: string;
   method: string;
   headers: Record<string, string>;
   resourceType?: string;
   postData(): string | null;
-  postDataJSON<T = unknown>(): T | null;
+  postDataJSON<T = unknown>(): BrowserPostDataJson<T>;
 }
 
 export interface CaptureMetrics {

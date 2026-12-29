@@ -908,10 +908,7 @@ export function createSharedWebWavePool(maxWorkers: number): SharedWebWavePool {
   };
 }
 
-function assignBucketCounts<T extends { remaining: number }>(
-  buckets: T[],
-  workerCount: number,
-): void {
+function assignBucketCounts(buckets: Array<{ remaining: number }>, workerCount: number): void {
   for (let i = 0; i < workerCount; i++) {
     const target = buckets[i % buckets.length];
     if (target) target.remaining += 1;
