@@ -127,11 +127,11 @@ function redactKeyValueSecrets(input: string): string {
     const rawValue =
       separator === undefined ? undefined : matchAt(KEY_VALUE_CHARS, input, valueStart);
     const value = rawValue?.replace(/\.+$/, "");
-    if (value && value.length >= 8 && isCredentialKeyLabel(key)) {
+    if (rawValue && value && value.length >= 8 && isCredentialKeyLabel(key)) {
       const normalized = normalizeKeyLabel(key);
       const dotted = value.includes(".");
       const shouldRedact =
-        JWT_SHAPE.test(value) || (value.length >= 16 && (!dotted || normalized !== "key"));
+        JWT_SHAPE.test(value) || (rawValue.length >= 16 && (!dotted || normalized !== "key"));
       if (shouldRedact) {
         const valueEnd = valueStart + value.length;
         output += `${input.slice(cursor, valueStart)}${REDACTED}`;
