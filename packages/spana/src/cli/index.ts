@@ -577,6 +577,9 @@ if (command === "test") {
     console.log(`spana install failed: ${error instanceof Error ? error.message : String(error)}`);
     process.exit(1);
   }
+} else if (command === "migrate") {
+  const { runMigrateCommand } = await import("./migrate-command.js");
+  process.exitCode = runMigrateCommand(args.slice(1));
 } else if (command === "cache") {
   const sub = args[1] ?? "inspect";
   let cacheDir = ".spana/cache";
@@ -1150,6 +1153,7 @@ if (command === "test") {
   console.log("  spana test --ui                Run flows and inspect video and traces in Studio");
   console.log("  spana studio                   Launch Spana Studio UI");
   console.log("  spana init                     Initialize a new spana project");
+  console.log("  spana migrate [targetDir]      Convert Playwright tests and config (see --help)");
   console.log("  spana init-flow <name>         Generate a starter .flow.ts file");
   console.log("  spana devices                  List connected devices across platforms");
   console.log("  spana daemon [status|stop]     Inspect or stop warm WDA/UiAutomator2 daemons");

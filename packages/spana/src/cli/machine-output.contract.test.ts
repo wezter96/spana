@@ -69,22 +69,26 @@ describe("--json machine output contracts", () => {
     );
     writeFileSync(join(invalidFlowsDir, "invalid.flow.ts"), "export default { bad: true };\n");
     writeFileSync(join(workDir, "spana.config.ts"), "export default {};\n");
+    // Force a missing binary even on development hosts with every browser installed.
     writeFileSync(
       join(workDir, "badenv.config.ts"),
-      'export default { platforms: ["web"], execution: { web: { engine: "obscura" } } };\n',
+      'export default { apps: { electron: { executablePath: "./missing-electron" } } };\n',
     );
     validConfig = join(workDir, "spana.config.ts");
     badEnvConfig = join(workDir, "badenv.config.ts");
 
     const cases: Array<readonly [string, readonly string[]]> = [
+      ["migrate-success", ["migrate", "--dry-run", "--json"]],
+      ["migrate-failure", ["migrate", "--from", "unknown", "--json"]],
       ["devices", ["devices", "--json"]],
       ["validate-success", ["validate", flowsDir, "--json"]],
       ["validate-failure", ["validate", invalidFlowsDir, "--json"]],
       ["validate-config-success", ["validate-config", "--config", validConfig, "--json"]],
       ["validate-config-failure", ["validate-config", "--config", "missing.config.ts", "--json"]],
-      ["selectors-failure", ["selectors", "--platform", "android", "--json"]],
-      ["hierarchy-failure", ["hierarchy", "--platform", "android", "--json"]],
-      ["doctor-failure", ["doctor", "--config", badEnvConfig, "--platform", "web", "--json"]],
+      // WASM has no interactive session. A connected emulator must not turn these into successes.
+      ["selectors-failure", ["selectors", "--platform", "wasm", "--json"]],
+      ["hierarchy-failure", ["hierarchy", "--platform", "wasm", "--json"]],
+      ["doctor-failure", ["doctor", "--config", badEnvConfig, "--platform", "electron", "--json"]],
     ];
     for (const [name, args] of cases) {
       results.set(name, runCli(args, workDir));
@@ -93,6 +97,21 @@ describe("--json machine output contracts", () => {
 
   afterAll(() => {
     if (workDir) rmSync(workDir, { recursive: true, force: true });
+  });
+
+  test("migrate emits a versioned report and structured argument errors", () => {
+    const success = results.get("migrate-success");
+    const failure = results.get("migrate-failure");
+    if (!success || !failure) throw new Error("missing migration results");
+    expect(success.status).toBe(0);
+    const report = parseMachineStdout(success);
+    expectEnvelope(report, "migrate");
+    expect(report).toMatchObject({
+      success: true,
+      data: { dryRun: true, files: [], flowsConverted: 0 },
+    });
+    expect(failure.status).toBe(1);
+    expectStructuredFailure(parseMachineStdout(failure), "migrate");
   });
 
   test("devices emits a versioned success envelope as JSON-only stdout", () => {
