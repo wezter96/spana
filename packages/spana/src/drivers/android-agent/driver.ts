@@ -4,6 +4,7 @@ import { Bounds, type Element } from "../../schemas/element.js";
 import type { Selector, SelectorModifiers, SystemUIElementType } from "../../schemas/selector.js";
 import {
   adbAppState,
+  adbKeyboardShown,
   adbClearApp,
   adbForceStop,
   adbLaunchApp,
@@ -462,6 +463,9 @@ function buildAndroidAgentService(state: AndroidAgentState): RawDriverService {
     pressKey: (key) =>
       agentEffect("Press key failed", () => client.pressKeyCode(resolveAndroidKeyCode(key))),
     hideKeyboard: agentEffect("Hide keyboard failed", () => client.pressKeyCode(111)),
+    isKeyboardShown: agentEffect("Read keyboard visibility failed", async () =>
+      adbKeyboardShown(serial, packageName),
+    ),
 
     takeVisualScreenshot: agentEffect("PNG screenshot failed", () =>
       client.getScreenshot({ format: "png" }),

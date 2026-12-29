@@ -191,6 +191,19 @@ export function createAppiumAndroidDriver(
       },
       catch: (e) => new DriverError({ message: `Hide keyboard failed: ${formatError(e)}` }),
     }),
+    isKeyboardShown: Effect.tryPromise({
+      try: async () => {
+        const value = await client.request<unknown>(
+          "GET",
+          client.sessionPath("/appium/device/is_keyboard_shown"),
+        );
+        if (typeof value !== "boolean") {
+          throw new Error(`Expected boolean from is_keyboard_shown, got ${String(value)}`);
+        }
+        return value;
+      },
+      catch: (e) => new DriverError({ message: `isKeyboardShown failed: ${formatError(e)}` }),
+    }),
 
     // Queries
     takeScreenshot: Effect.tryPromise({

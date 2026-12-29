@@ -10,6 +10,7 @@ import {
   type FilterContext,
   type GitChanges,
 } from "./filters.js";
+import { uncheckedCast } from "./unchecked-generic.js";
 
 function makeChanges(overrides: Partial<GitChanges> = {}): GitChanges {
   const files = overrides.files ?? ["src/billing/checkout.ts"];
@@ -150,6 +151,97 @@ describe("CI Filters API (--changed-since)", () => {
       makeContext(makeChanges()),
     );
     expect(errRes.kept).toHaveLength(3);
+  });
+
+  test("decisionFilter uses the exact diff-size boundary and fails open only above it", async () => {
+    let judgeCalls = 0;
+    const filter = decisionFilter({
+      maxDiffBytes: 10,
+      judge: async () => {
+        judgeCalls++;
+        return { probability: 0.01 };
+      },
+    });
+
+    const atCap = await applyTestFilters(
+      CANDIDATES,
+      CANDIDATES,
+      [filter],
+      makeContext(makeChanges({ diffBytes: 10 })),
+    );
+    expect(atCap.excluded.length).toBeGreaterThan(0);
+    expect(judgeCalls).toBe(3);
+
+    const aboveCap = await applyTestFilters(
+      CANDIDATES,
+      CANDIDATES,
+      [filter],
+      makeContext(makeChanges({ diffBytes: 11 })),
+    );
+    expect(aboveCap.kept).toHaveLength(3);
+    expect(judgeCalls).toBe(3);
+  });
+
+  test("decisionFilter treats out-of-range probabilities as fail-open", async () => {
+    for (const probability of [Number.NaN, -0.1, 1.1, undefined]) {
+      const filter = decisionFilter({
+        judge: async () => ({ probability: uncheckedCast<number>(probability) }),
+      });
+      const res = await applyTestFilters(
+        CANDIDATES,
+        CANDIDATES,
+        [filter],
+        makeContext(makeChanges()),
+      );
+      expect(res.kept).toHaveLength(3);
+    }
+  });
+
+  test("decisionFilter fails open when the configured config file changes", async () => {
+    let judgeCalls = 0;
+    const filter = decisionFilter({
+      judge: async () => {
+        judgeCalls++;
+        return { probability: 0.01 };
+      },
+    });
+    const context = {
+      ...makeContext(makeChanges({ files: ["config/custom-spana.config.ts"] })),
+      configPath: "config/custom-spana.config.ts",
+    };
+
+    const res = await applyTestFilters(CANDIDATES, CANDIDATES, [filter], context);
+
+    expect(res.kept).toHaveLength(3);
+    expect(judgeCalls).toBe(0);
+  });
+
+  test("applyTestFilters keeps every flow and reports when a pluggable filter throws", async () => {
+    const res = await applyTestFilters(
+      CANDIDATES,
+      CANDIDATES,
+      [
+        {
+          name: "throwing-custom-filter",
+          filter: () => {
+            throw new Error("plugin exploded");
+          },
+        },
+      ],
+      makeContext(makeChanges()),
+    );
+
+    expect(res.kept).toHaveLength(3);
+    expect(res.excluded).toEqual([]);
+    expect(res.reports).toEqual([
+      expect.objectContaining({
+        filterName: "throwing-custom-filter",
+        kept: 3,
+        excluded: 0,
+        failedOpen: true,
+      }),
+    ]);
+    expect(res.reports[0]?.note).toContain("plugin exploded");
   });
 
   test("pathRuleFilter deterministically filters tagged flows and fails open on unmatched flows", async () => {

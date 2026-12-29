@@ -10,7 +10,12 @@ import type { FlowConfig, FlowDefinition } from "../../api/flow.js";
 import { buildEngineConfig } from "../../runtime/local.js";
 import { validateConfig } from "../../schemas/config.js";
 import { executeFlow, type EngineConfig } from "../../core/engine.js";
-import { adbAppState, hiddenApiPolicyCommand, setAndroidAnimations } from "../../device/android.js";
+import {
+  adbAppState,
+  adbKeyboardShown,
+  hiddenApiPolicyCommand,
+  setAndroidAnimations,
+} from "../../device/android.js";
 import { registerWarmDaemon } from "../../runtime/daemon-manager.js";
 import { isRecord } from "../../core/type-guards.js";
 import { setupAndroidAgent } from "./installer.js";
@@ -169,7 +174,7 @@ describe("execution.android.autoLaunch", () => {
   });
 });
 
-function fakeAdb(output: string) {
+function fakeAdb(...outputs: string[]) {
   const calls: string[][] = [];
   return {
     calls,
@@ -177,7 +182,7 @@ function fakeAdb(output: string) {
       adbPath: () => "adb",
       command: (_file: string, args: string[]) => {
         calls.push(args);
-        return output;
+        return outputs[Math.min(calls.length - 1, outputs.length - 1)] ?? "";
       },
     },
   };
@@ -230,6 +235,143 @@ describe("batched adb calls", () => {
     const { calls, deps } = fakeAdb(output);
     expect(adbAppState("emulator-5554", PKG, deps)).toBe(expected);
     expect(calls).toHaveLength(1);
+  });
+
+  test.each([
+    [
+      `Input Method List:\n  mInputMethodTarget=12abc ${PKG}/.MainActivity\n  mInputShown=true\n`,
+      true,
+    ],
+    [
+      "Input Method List:\n  mInputTarget=InputTarget{12abc com.android.systemui/.StatusBar}\n  mInputShown=true\n",
+      false,
+    ],
+    ["Input Method List:\n  mInputShown=false\n", false],
+  ] as const)(
+    "adbKeyboardShown parses focused-app visibility from one dumpsys call",
+    (output, expected) => {
+      const { calls, deps } = fakeAdb(output);
+      expect(adbKeyboardShown("emulator-5554", PKG, deps)).toBe(expected);
+      expect(calls).toEqual([["-s", "emulator-5554", "shell", "dumpsys", "input_method"]]);
+    },
+  );
+
+  test("adbKeyboardShown reads Android 13 inline flags and window-focus ownership", () => {
+    const inputMethod =
+      "  mShowRequested=true mShowExplicitlyRequested=true mShowForced=false mInputShown=true\n";
+    const focused = fakeAdb(inputMethod, `  mCurrentFocus=Window{12abc u0 ${PKG}/.MainActivity}\n`);
+    expect(adbKeyboardShown("emulator-5554", PKG, focused.deps)).toBe(true);
+    expect(focused.calls).toEqual([
+      ["-s", "emulator-5554", "shell", "dumpsys", "input_method"],
+      [
+        "-s",
+        "emulator-5554",
+        "shell",
+        "dumpsys window | grep -E 'mCurrentFocus|mFocusedApp'; true",
+      ],
+    ]);
+
+    const otherApp = fakeAdb(
+      inputMethod,
+      "  mFocusedApp=AppWindowToken{1 token=Token{2 ActivityRecord{3 u0 com.android.systemui/.StatusBar}}}\n",
+    );
+    expect(adbKeyboardShown("emulator-5554", PKG, otherApp.deps)).toBe(false);
+
+    const currentFocusWins = fakeAdb(
+      inputMethod,
+      `  mCurrentFocus=Window{12abc u0 com.android.systemui/.StatusBar}\n  mFocusedApp=AppWindowToken{1 token=Token{2 ActivityRecord{3 u0 ${PKG}/.MainActivity}}}\n`,
+    );
+    expect(adbKeyboardShown("emulator-5554", PKG, currentFocusWins.deps)).toBe(false);
+
+    const editablePopup = fakeAdb(
+      inputMethod,
+      `  mCurrentFocus=Window{12abc u0 PopupWindow:deadbeef}\n  mFocusedApp=AppWindowToken{1 token=Token{2 ActivityRecord{3 u0 ${PKG}/.MainActivity}}}\n`,
+    );
+    expect(adbKeyboardShown("emulator-5554", PKG, editablePopup.deps)).toBe(true);
+
+    for (const overlay of [
+      "Window{12abc u0 NotificationShade}",
+      "Window{12abc u0 StatusBar}",
+      "Window{12abc u0 NavigationBar0}",
+      "Window{12abc u0 com.android.systemui}",
+      "null",
+    ]) {
+      const overlayFocus = fakeAdb(
+        inputMethod,
+        `  mCurrentFocus=${overlay}\n  mFocusedApp=AppWindowToken{1 token=Token{2 ActivityRecord{3 u0 ${PKG}/.MainActivity}}}\n`,
+      );
+      expect(adbKeyboardShown("emulator-5554", PKG, overlayFocus.deps)).toBe(false);
+    }
+
+    const titledAppDialog = fakeAdb(
+      inputMethod,
+      `  mCurrentFocus=Window{12abc u0 Search}\n  mFocusedApp=AppWindowToken{1 token=Token{2 ActivityRecord{3 u0 ${PKG}/.MainActivity}}}\n`,
+      `  Window #7 Window{12abc u0 Search}:\n    mOwnerUid=10142 package=${PKG} appop=NONE\n  Window #8 Window{34def u0 Other}:\n    mOwnerUid=10143 package=com.other.app appop=NONE\n`,
+    );
+    expect(adbKeyboardShown("emulator-5554", PKG, titledAppDialog.deps)).toBe(true);
+    expect(titledAppDialog.calls).toEqual([
+      ["-s", "emulator-5554", "shell", "dumpsys", "input_method"],
+      [
+        "-s",
+        "emulator-5554",
+        "shell",
+        "dumpsys window | grep -E 'mCurrentFocus|mFocusedApp'; true",
+      ],
+      ["-s", "emulator-5554", "shell", "dumpsys", "window", "windows"],
+    ]);
+
+    const titledOtherDialog = fakeAdb(
+      inputMethod,
+      `  mCurrentFocus=Window{12abc u0 Search}\n  mFocusedApp=AppWindowToken{1 token=Token{2 ActivityRecord{3 u0 ${PKG}/.MainActivity}}}\n`,
+      `  Window #7 Window{12abc u0 Search}:\n    mOwnerUid=10143 package=com.other.app appop=NONE\n`,
+    );
+    expect(adbKeyboardShown("emulator-5554", PKG, titledOtherDialog.deps)).toBe(false);
+
+    const titledImeTarget = fakeAdb(
+      inputMethod,
+      `  mCurrentFocus=Window{12abc u0 Search}\n`,
+      `  mImeInputTarget=Window{12abc u0 ${PKG}/.MainActivity}\n`,
+    );
+    expect(adbKeyboardShown("emulator-5554", PKG, titledImeTarget.deps)).toBe(true);
+
+    const titledUnresolvable = fakeAdb(
+      inputMethod,
+      `  mCurrentFocus=Window{12abc u0 Search}\n  mFocusedApp=AppWindowToken{1 token=Token{2 ActivityRecord{3 u0 ${PKG}/.MainActivity}}}\n`,
+      "  Window #8 Window{34def u0 Other}:\n    mOwnerUid=10143 package=com.other.app appop=NONE\n",
+    );
+    expect(() => adbKeyboardShown("emulator-5554", PKG, titledUnresolvable.deps)).toThrow(
+      "focused window",
+    );
+  });
+
+  test("adbKeyboardShown rejects ambiguous, missing, or failing dumpsys keyboard state", () => {
+    const missingShown = fakeAdb("Input Method List:\n  mShowExplicitlyRequested=false\n");
+    expect(() => adbKeyboardShown("emulator-5554", PKG, missingShown.deps)).toThrow("mInputShown");
+
+    const malformedShown = fakeAdb("  mInputShown=maybe\n");
+    expect(() => adbKeyboardShown("emulator-5554", PKG, malformedShown.deps)).toThrow(
+      "mInputShown",
+    );
+
+    const missingTarget = fakeAdb(`mInputMethodTarget=1 ${PKG}/.Main\n  mInputShown=true\n`);
+    expect(() => adbKeyboardShown("emulator-5554", PKG, missingTarget.deps)).not.toThrow();
+
+    const ambiguous = fakeAdb("mInputShown=true\n");
+    expect(() => adbKeyboardShown("emulator-5554", PKG, ambiguous.deps)).toThrow("focused window");
+
+    const emptyPkg = fakeAdb("mInputShown=true\n");
+    expect(() => adbKeyboardShown("emulator-5554", "", emptyPkg.deps)).toThrow(
+      "Invalid Android package name",
+    );
+
+    expect(() =>
+      adbKeyboardShown("emulator-5554", PKG, {
+        adbPath: () => "adb",
+        command: () => {
+          throw new Error("device offline");
+        },
+      }),
+    ).toThrow("device offline");
   });
 
   test("adbAppState rejects a package name that could inject shell", () => {

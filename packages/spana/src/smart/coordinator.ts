@@ -578,16 +578,79 @@ export function createCoordinator<T extends string = string, R extends string = 
       negate,
     });
 
+  interface KeyboardProbe {
+    readonly supported: boolean;
+    readonly shown?: boolean;
+    readonly error?: DriverError;
+  }
+
+  const probeKeyboardShown = (): Effect.Effect<KeyboardProbe> =>
+    Effect.gen(function* () {
+      if (!driver.isKeyboardShown) return { supported: false };
+      const result = yield* Effect.result(driver.isKeyboardShown);
+      if (Result.isSuccess(result)) {
+        return { supported: true, shown: result.success };
+      }
+      return { supported: true, error: result.failure };
+    });
+
+  const KEYBOARD_DISMISS_VERIFY_TIMEOUT_MS = 1_000;
+  const KEYBOARD_DISMISS_VERIFY_POLL_MS = 100;
+
+  const verifyKeyboardGone = (
+    action: "hideKeyboard()" | "back()",
+  ): Effect.Effect<void, DriverError> =>
+    Effect.gen(function* () {
+      const deadline = Date.now() + KEYBOARD_DISMISS_VERIFY_TIMEOUT_MS;
+      while (true) {
+        const probe = yield* probeKeyboardShown();
+        if (!probe.supported || probe.shown === false) return undefined;
+        if (probe.shown !== true) {
+          const detail = probe.error?.message ?? "unknown probe error";
+          return yield* new DriverError({
+            message: `${action} succeeded but keyboard dismissal could not be verified: ${detail}`,
+          });
+        }
+        const remainingMs = deadline - Date.now();
+        if (remainingMs <= 0) {
+          return yield* new DriverError({
+            message: `${action} reported success but the keyboard is still visible`,
+          });
+        }
+        yield* Effect.sleep(
+          Duration.millis(Math.min(KEYBOARD_DISMISS_VERIFY_POLL_MS, remainingMs)),
+        );
+      }
+    });
+
   const dismissKeyboardWithDriver = (): Effect.Effect<void, DriverError> =>
     Effect.gen(function* () {
+      const initial = yield* probeKeyboardShown();
+      if (initial.shown === false) return undefined;
       yield* driver.hideKeyboard;
       yield* afterMutation();
+      if (initial.supported) {
+        yield* verifyKeyboardGone("hideKeyboard()");
+      }
+      return undefined;
     });
 
   const dismissKeyboardWithBack = (): Effect.Effect<void, DriverError> =>
     Effect.gen(function* () {
+      const initial = yield* probeKeyboardShown();
+      if (initial.shown === false) return undefined;
+      if (initial.shown !== true) {
+        const detail = initial.supported
+          ? (initial.error?.message ?? "unknown probe error")
+          : "driver does not expose keyboard visibility";
+        return yield* new DriverError({
+          message: `keyboard visibility could not be verified, so Back was not pressed: ${detail}`,
+        });
+      }
       yield* driver.back;
       yield* afterMutation();
+      yield* verifyKeyboardGone("back()");
+      return undefined;
     });
 
   const scaleGesture = (
@@ -1918,11 +1981,7 @@ export function createCoordinator<T extends string = string, R extends string = 
         yield* afterMutation();
       }),
 
-    hideKeyboard: (): Effect.Effect<void, DriverError> =>
-      Effect.gen(function* () {
-        yield* driver.hideKeyboard;
-        cache.invalidate();
-      }),
+    hideKeyboard: (): Effect.Effect<void, DriverError> => dismissKeyboardWithDriver(),
 
     dismissKeyboard: (opts?: DismissKeyboardOptions): Effect.Effect<void, DriverError> =>
       Effect.gen(function* () {
@@ -1935,16 +1994,14 @@ export function createCoordinator<T extends string = string, R extends string = 
         }
 
         const platform = (yield* driver.getDeviceInfo).platform;
-        const hideKeyboardResult = yield* Effect.result(driver.hideKeyboard);
+        const hideKeyboardResult = yield* Effect.result(dismissKeyboardWithDriver());
         if (Result.isSuccess(hideKeyboardResult)) {
-          yield* afterMutation();
           return undefined;
         }
 
         if (platform === "android") {
-          const backResult = yield* Effect.result(driver.back);
+          const backResult = yield* Effect.result(dismissKeyboardWithBack());
           if (Result.isSuccess(backResult)) {
-            yield* afterMutation();
             return undefined;
           }
 

@@ -1,6 +1,9 @@
 import { Predicate } from "effect";
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from "bun:test";
 import { createServer, type IncomingMessage, type Server } from "node:http";
+import { runEffectPromise } from "../../effect/runtime.js";
+import { rejectionOf } from "../../testing/rejection-of.js";
+import { createAppiumAndroidDriver } from "./android.js";
 import { AppiumClient } from "./client.js";
 
 interface QueuedResponse {
@@ -152,6 +155,43 @@ describe("Appium client", () => {
     expect(JSON.parse(calls[2]?.body ?? "{}")).toEqual({
       offset: { x: 100, y: 200 },
     });
+  });
+
+  test("Android keyboard visibility uses the dedicated Appium endpoint", async () => {
+    queue.push(
+      { body: { value: { sessionId: "s-keyboard", capabilities: {} } } },
+      { body: { value: true } },
+    );
+    const client = new AppiumClient(baseUrl);
+    await client.createSession({ platformName: "Android" });
+    const driver = await runEffectPromise(createAppiumAndroidDriver(client));
+    if (!driver.isKeyboardShown) throw new Error("Expected keyboard visibility capability");
+
+    const shown = await runEffectPromise(driver.isKeyboardShown);
+
+    expect(shown).toBe(true);
+    expect(calls[1]?.method).toBe("GET");
+    expect(calls[1]?.path).toBe("/session/s-keyboard/appium/device/is_keyboard_shown");
+    expect(calls[1]?.body).toBe("");
+  });
+
+  test("Android keyboard visibility rejects non-boolean Appium responses", async () => {
+    queue.push(
+      { body: { value: { sessionId: "s-keyboard-bad", capabilities: {} } } },
+      { body: { value: "false" } },
+      { body: { value: null } },
+    );
+    const client = new AppiumClient(baseUrl);
+    await client.createSession({ platformName: "Android" });
+    const driver = await runEffectPromise(createAppiumAndroidDriver(client));
+    if (!driver.isKeyboardShown) throw new Error("Expected keyboard visibility capability");
+
+    expect(await rejectionOf(runEffectPromise(driver.isKeyboardShown))).toContain(
+      "Expected boolean from is_keyboard_shown",
+    );
+    expect(await rejectionOf(runEffectPromise(driver.isKeyboardShown))).toContain(
+      "Expected boolean from is_keyboard_shown",
+    );
   });
 
   test("surfaces W3C errors from non-200 responses", async () => {
