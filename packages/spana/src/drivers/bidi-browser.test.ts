@@ -431,10 +431,10 @@ describe("standalone direct WebDriver BiDi Firefox driver", () => {
     // Await a later command response: BiDi websocket ordering then guarantees the earlier events were processed.
     expect(await runEffectPromise(driver.evaluate<boolean>("true"))).toBe(true);
 
-    expect(await runEffectPromise(driver.getConsoleLogs())).toEqual([
+    expect(await runEffectPromise(driver.getConsoleLogs?.() ?? Effect.succeed([]))).toEqual([
       expect.objectContaining({ text: "password ***", argumentCount: 2 }),
     ]);
-    expect(await runEffectPromise(driver.getJSErrors())).toEqual([
+    expect(await runEffectPromise(driver.getJSErrors?.() ?? Effect.succeed([]))).toEqual([
       expect.objectContaining({ message: "token=***" }),
     ]);
 
