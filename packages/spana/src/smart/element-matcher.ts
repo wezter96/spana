@@ -588,14 +588,20 @@ export function centerOf(element: Element) {
 
 /** Format a selector (simple or extended) as a human-readable string for error messages */
 export function formatSelector(sel: ExtendedSelector): string {
-  if (!isRelativeSelector(sel)) return formatSimpleSelector(sel);
-  const parts = [formatSimpleSelector(sel.selector)];
-  if (sel.below) parts.push(`below ${formatSimpleSelector(sel.below)}`);
-  if (sel.above) parts.push(`above ${formatSimpleSelector(sel.above)}`);
-  if (sel.leftOf) parts.push(`leftOf ${formatSimpleSelector(sel.leftOf)}`);
-  if (sel.rightOf) parts.push(`rightOf ${formatSimpleSelector(sel.rightOf)}`);
-  if (sel.childOf) parts.push(`childOf ${formatSimpleSelector(sel.childOf)}`);
-  return parts.join(" ");
+  const visiting = new Set<object>();
+  if (!isRelativeSelector(sel)) return formatSimpleSelector(sel, visiting, 0);
+  visiting.add(sel);
+  try {
+    const parts = [formatSimpleSelector(sel.selector, visiting, 1)];
+    if (sel.below) parts.push(`below ${formatSimpleSelector(sel.below, visiting, 1)}`);
+    if (sel.above) parts.push(`above ${formatSimpleSelector(sel.above, visiting, 1)}`);
+    if (sel.leftOf) parts.push(`leftOf ${formatSimpleSelector(sel.leftOf, visiting, 1)}`);
+    if (sel.rightOf) parts.push(`rightOf ${formatSimpleSelector(sel.rightOf, visiting, 1)}`);
+    if (sel.childOf) parts.push(`childOf ${formatSimpleSelector(sel.childOf, visiting, 1)}`);
+    return parts.join(" ");
+  } finally {
+    visiting.delete(sel);
+  }
 }
 
 function formatTextPattern(spec: string | RegExp): string {
@@ -617,18 +623,22 @@ function formatIdentitySelectorBase(sel: NonPointObjectSelector): string | undef
   return undefined;
 }
 
-function formatSelectorBase(sel: NonPointObjectSelector): string | undefined {
+function formatSelectorBase(
+  sel: NonPointObjectSelector,
+  visiting: Set<object>,
+  depth: number,
+): string | undefined {
   const identity = formatIdentitySelectorBase(sel);
   if (identity !== undefined) return identity;
   if ("role" in sel) return formatRoleSelector(sel);
   if ("css" in sel) return `css: "${sel.css}"`;
   if ("anyOf" in sel) {
     const branches = Array.isArray(sel.anyOf) ? sel.anyOf : [];
-    return `or(${branches.map(formatSimpleSelector).join(", ")})`;
+    return `or(${branches.map((branch) => formatSimpleSelector(branch, visiting, depth)).join(", ")})`;
   }
   if ("allOf" in sel) {
     const branches = Array.isArray(sel.allOf) ? sel.allOf : [];
-    return `and(${branches.map(formatSimpleSelector).join(", ")})`;
+    return `and(${branches.map((branch) => formatSimpleSelector(branch, visiting, depth)).join(", ")})`;
   }
   return undefined;
 }
@@ -640,32 +650,51 @@ function formatIndexModifier(sel: SelectorModifiers): string | undefined {
   return undefined;
 }
 
-function formatSelectorModifiers(sel: SelectorModifiers): string[] {
+function formatSelectorModifiers(
+  sel: SelectorModifiers,
+  visiting: Set<object>,
+  depth: number,
+): string[] {
   const mods: string[] = [];
-  if (sel.frame) mods.push(`inFrame(${formatSimpleSelector(sel.frame)})`);
-  if (sel.within) mods.push(`within(${formatSimpleSelector(sel.within)})`);
+  if (sel.frame) mods.push(`inFrame(${formatSimpleSelector(sel.frame, visiting, depth)})`);
+  if (sel.within) mods.push(`within(${formatSimpleSelector(sel.within, visiting, depth)})`);
   if (sel.hasText !== undefined) mods.push(`hasText(${formatTextPattern(sel.hasText)})`);
   if (sel.hasNotText !== undefined) mods.push(`hasNotText(${formatTextPattern(sel.hasNotText)})`);
-  if (sel.has !== undefined) mods.push(`has(${formatSimpleSelector(sel.has)})`);
-  if (sel.hasNot !== undefined) mods.push(`hasNot(${formatSimpleSelector(sel.hasNot)})`);
+  if (sel.has !== undefined) mods.push(`has(${formatSimpleSelector(sel.has, visiting, depth)})`);
+  if (sel.hasNot !== undefined) {
+    mods.push(`hasNot(${formatSimpleSelector(sel.hasNot, visiting, depth)})`);
+  }
   const indexMod = formatIndexModifier(sel);
   if (indexMod !== undefined) mods.push(indexMod);
   return mods;
 }
 
-function formatSimpleSelector(sel: Selector): string {
+function formatSimpleSelector(sel: Selector, visiting: Set<object>, depth: number): string {
   if (typeof sel === "string") return `"${sel}"`;
   if (!isRuntimeSelectorInput(sel)) return JSON.stringify(sel) ?? "undefined";
+  if (visiting.has(sel)) return "[circular]";
+  if (depth >= 128) return "[max-depth]";
   if ("point" in sel) {
     const point: unknown = sel.point;
     const x = isRecord(point) ? point["x"] : undefined;
     const y = isRecord(point) ? point["y"] : undefined;
     return `point: (${String(x)}, ${String(y)})`;
   }
-  const base = formatSelectorBase(sel);
-  if (base === undefined) return JSON.stringify(sel);
-  const mods = formatSelectorModifiers(sel);
-  return mods.length > 0 ? `${base} [${mods.join(", ")}]` : base;
+  visiting.add(sel);
+  try {
+    const base = formatSelectorBase(sel, visiting, depth + 1);
+    if (base === undefined) {
+      try {
+        return JSON.stringify(sel);
+      } catch {
+        return "[circular]";
+      }
+    }
+    const mods = formatSelectorModifiers(sel, visiting, depth + 1);
+    return mods.length > 0 ? `${base} [${mods.join(", ")}]` : base;
+  } finally {
+    visiting.delete(sel);
+  }
 }
 
 /** Find an element using an extended selector (simple or relative) */

@@ -392,6 +392,46 @@ describe("malformed selector formatting", () => {
       "point: (undefined, undefined)",
     );
   });
+
+  test("formatSelector handles cyclic and deeply nested selectors without throwing", () => {
+    const cyclicHasNot: Record<string, unknown> = { testID: "x" };
+    cyclicHasNot["hasNot"] = cyclicHasNot;
+    expect(formatSelector(uncheckedCast<Selector>(cyclicHasNot))).toBe(
+      'testID: "x" [hasNot([circular])]',
+    );
+
+    const cyclicHas: Record<string, unknown> = { testID: "x" };
+    cyclicHas["has"] = cyclicHas;
+    expect(formatSelector(uncheckedCast<Selector>(cyclicHas))).toBe(
+      'testID: "x" [has([circular])]',
+    );
+
+    const cyclicAllOf: Record<string, unknown> = {};
+    cyclicAllOf["allOf"] = [cyclicAllOf];
+    expect(formatSelector(uncheckedCast<Selector>(cyclicAllOf))).toBe("and([circular])");
+
+    const cyclicAnyOf: Record<string, unknown> = {};
+    cyclicAnyOf["anyOf"] = [cyclicAnyOf];
+    expect(formatSelector(uncheckedCast<Selector>(cyclicAnyOf))).toBe("or([circular])");
+
+    const cyclicRelative: Record<string, unknown> = { selector: { testID: "x" } };
+    cyclicRelative["below"] = cyclicRelative;
+    expect(formatSelector(uncheckedCast<Selector>(cyclicRelative))).toBe(
+      'testID: "x" below [circular]',
+    );
+
+    const cyclicUnknown: Record<string, unknown> = {};
+    cyclicUnknown["self"] = cyclicUnknown;
+    expect(formatSelector(uncheckedCast<Selector>(cyclicUnknown))).toBe("[circular]");
+
+    // Shared non-cyclic references should still format normally on each branch.
+    const shared: Selector = { testID: "leaf" };
+    expect(formatSelector({ anyOf: [shared, shared] })).toBe('or(testID: "leaf", testID: "leaf")');
+
+    let deep: Selector = { testID: "leaf" };
+    for (let i = 0; i < 130; i += 1) deep = { allOf: [deep] };
+    expect(formatSelector(deep)).toContain("[max-depth]");
+  });
 });
 
 describe("findElement and findActionElement", () => {
