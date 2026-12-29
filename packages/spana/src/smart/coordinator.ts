@@ -32,6 +32,7 @@ import {
 } from "../errors.js";
 import { runEffectPromise } from "../effect/runtime.js";
 import { splitGraphemes } from "../core/graphemes.js";
+import { addStepTiming } from "../core/step-timing.js";
 import { centerOf, findElements, formatSelector } from "./element-matcher.js";
 import {
   waitForActionElement,
@@ -74,7 +75,6 @@ import {
   scrollUntilVisibleEffect,
   selectOptionEffect,
 } from "./coordinator-actions.js";
-import { assertScreenshotEffect, runAxeAuditEffect } from "./coordinator-visual.js";
 
 export type Direction = "up" | "down" | "left" | "right";
 
@@ -496,7 +496,9 @@ export function createCoordinator<T extends string = string, R extends string = 
   ): Promise<void> => {
     const domChannel = driver.domChannel;
     const platform = opts?.platform ?? config.platform;
+    const failFast = Boolean(opts?.failFastWhenIdle ?? defaults?.failFastWhenIdle);
     if (
+      !failFast &&
       isWebPlatform(platform) &&
       domChannel?.isConnected() &&
       domChannel.waitForMatch &&
@@ -656,13 +658,17 @@ export function createCoordinator<T extends string = string, R extends string = 
       includeSelectors?: string[];
       excludeSelectors?: string[];
     }): Effect.Effect<AccessibilityViolation[], DriverError> =>
-      runAxeAuditEffect({
-        driver,
-        options,
-        state: axeState,
-        loadAxeSource: loadCachedAxeSource,
-        maybeWarnObscura: () => maybeWarnObscuraAxeForEngine(config.webEngine),
-      });
+      Effect.promise(() => import("./coordinator-visual.js")).pipe(
+        Effect.flatMap(({ runAxeAuditEffect }) =>
+          runAxeAuditEffect({
+            driver,
+            options,
+            state: axeState,
+            loadAxeSource: loadCachedAxeSource,
+            maybeWarnObscura: () => maybeWarnObscuraAxeForEngine(config.webEngine),
+          }),
+        ),
+      );
 
     return {
       assertVisible: (
@@ -1125,21 +1131,25 @@ export function createCoordinator<T extends string = string, R extends string = 
           baselinesDir?: string | undefined;
         },
       ): Effect.Effect<void, ElementNotFoundError | WaitTimeoutError | DriverError> =>
-        assertScreenshotEffect({
-          driver,
-          parse,
-          defaults,
-          configPlatform: config.platform,
-          configOutputDir: config.outputDir,
-          cache,
-          resolveAllBounds,
-          selector,
-          name,
-          flowFilePath,
-          flowName,
-          platform,
-          options,
-        }),
+        Effect.promise(() => import("./coordinator-visual.js")).pipe(
+          Effect.flatMap(({ assertScreenshotEffect }) =>
+            assertScreenshotEffect({
+              driver,
+              parse,
+              defaults,
+              configPlatform: config.platform,
+              configOutputDir: config.outputDir,
+              cache,
+              resolveAllBounds,
+              selector,
+              name,
+              flowFilePath,
+              flowName,
+              platform,
+              options,
+            }),
+          ),
+        ),
 
       assertAccessibilityLabel: (
         selector: ExtendedSelector,
@@ -2055,8 +2065,10 @@ export function createCoordinator<T extends string = string, R extends string = 
     const settle = opts?.settleTimeout ?? defaults?.settleTimeout ?? 0;
     const skipHitTestGuard =
       opts?.force === true || (opts?.checkHitTest ?? defaults?.checkHitTest) === false;
+    const failFast = Boolean(opts?.failFastWhenIdle ?? defaults?.failFastWhenIdle);
     if (
       !config.waitForIdleTimeout &&
+      !failFast &&
       tapAt &&
       isWebPlatform(platform) &&
       domChannel?.isConnected() &&
@@ -2066,9 +2078,11 @@ export function createCoordinator<T extends string = string, R extends string = 
       !hasFrameSelector(selector) &&
       settle === 0 &&
       !skipHitTestGuard &&
-      effectiveTapMode !== "dom"
+      effectiveTapMode !== "dom" &&
+      (mode === "tap" || domChannel.waitForMatch !== undefined)
     ) {
       const timeout = opts?.timeout ?? defaults?.timeout ?? 5000;
+      const deadline = Date.now() + timeout;
       try {
         const matches = await domChannel.waitForSelector(selector, {
           timeoutMs: timeout,
@@ -2086,14 +2100,29 @@ export function createCoordinator<T extends string = string, R extends string = 
             x: target.rect.x + target.rect.width / 2,
             y: target.rect.y + target.rect.height / 2,
           };
+          addStepTiming("attempts", 1);
           await tapAt(pt.x, pt.y);
           const missed = (await domChannel.checkTapGuard?.().catch(() => false)) ?? false;
           if (!missed) {
             cache.invalidate();
+            if (mode === "check" || mode === "uncheck") {
+              const verifyTimeout = Math.max(500, deadline - Date.now());
+              const verified = await domChannel.waitForMatch?.(selector, {
+                kind: "checked",
+                ...whenObj(mode === "uncheck", { negate: true }),
+                timeoutMs: verifyTimeout,
+              });
+              if (!verified?.matched) {
+                throw new DriverError({
+                  message: `${mode}() clicked element but it did not become ${mode === "check" ? "checked" : "unchecked"} within ${verifyTimeout}ms — selector: ${formatSelector(selector)}`,
+                });
+              }
+            }
             return;
           }
         }
       } catch (err) {
+        if (err instanceof DriverError) throw err;
         if (isNonRetryableDomError(err)) {
           throw new DriverError({
             message: Predicate.isError(err) ? err.message : String(err),
@@ -2123,7 +2152,8 @@ export function createCoordinator<T extends string = string, R extends string = 
       return runEffectPromise(api.pressKey(key));
     },
     fill: async (selector: ExtendedSelector, text: string, opts?: WaitOptions): Promise<void> => {
-      if (!config.waitForIdleTimeout) {
+      const failFast = Boolean(opts?.failFastWhenIdle ?? defaults?.failFastWhenIdle);
+      if (!config.waitForIdleTimeout && !failFast) {
         const connected = getConnectedDomChannel(driver, selector);
         if (connected?.domChannel.fillDom) {
           const timeout = opts?.timeout ?? defaults?.timeout ?? 5000;
@@ -2152,7 +2182,9 @@ export function createCoordinator<T extends string = string, R extends string = 
     assertVisible: async (selector: ExtendedSelector, opts?: WaitOptions): Promise<void> => {
       const domChannel = driver.domChannel;
       const platform = opts?.platform ?? config.platform;
+      const failFast = Boolean(opts?.failFastWhenIdle ?? defaults?.failFastWhenIdle);
       if (
+        !failFast &&
         isWebPlatform(platform) &&
         domChannel?.isConnected() &&
         domChannel.waitForSelector &&
@@ -2181,7 +2213,9 @@ export function createCoordinator<T extends string = string, R extends string = 
     assertHidden: async (selector: ExtendedSelector, opts?: WaitOptions): Promise<void> => {
       const domChannel = driver.domChannel;
       const platform = opts?.platform ?? config.platform;
+      const failFast = Boolean(opts?.failFastWhenIdle ?? defaults?.failFastWhenIdle);
       if (
+        !failFast &&
         isWebPlatform(platform) &&
         domChannel?.isConnected() &&
         domChannel.waitForHidden &&

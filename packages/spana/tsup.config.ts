@@ -3,7 +3,10 @@ import { execSync } from "node:child_process";
 import { readFileSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
-import { SPANA_INJECTED_RUNTIME_SCRIPT } from "./src/channels/dom-channel.js";
+import {
+  SHARED_DOM_TRAVERSAL_HELPERS,
+  SPANA_INJECTED_RUNTIME_SCRIPT,
+} from "./src/channels/dom-channel.js";
 import { rewriteEffectBarrelImports } from "./src/cli/effect-subpath-rewrite.js";
 
 // Commit the package is built from, exposed as `buildInfo.gitSha` and in `spana --version`.
@@ -65,7 +68,8 @@ const effectSubpathPlugin = {
 };
 
 // Every page load parses the in-page runtime, so ship it fully minified. The target keeps it
-// readable by the old WebViews and Safari versions that get the same script.
+// readable by the old WebViews and Safari versions that get the same script. Also compact the
+// shared DOM traversal helpers used by non-injected fallback scripts while preserving helper names.
 const injectedRuntimePlugin = {
   name: "spana-injected-runtime",
   async setup(build: {
@@ -73,17 +77,32 @@ const injectedRuntimePlugin = {
     esbuild: {
       transform: (
         code: string,
-        options: { minify: boolean; target: string },
+        options: {
+          minify?: boolean;
+          minifyWhitespace?: boolean;
+          minifySyntax?: boolean;
+          minifyIdentifiers?: boolean;
+          target: string;
+        },
       ) => Promise<{ code: string }>;
     };
   }) {
-    const { code } = await build.esbuild.transform(SPANA_INJECTED_RUNTIME_SCRIPT, {
-      minify: true,
-      target: "es2019",
-    });
+    const [{ code: runtimeMin }, { code: helpersMin }] = await Promise.all([
+      build.esbuild.transform(SPANA_INJECTED_RUNTIME_SCRIPT, {
+        minify: true,
+        target: "es2019",
+      }),
+      build.esbuild.transform(SHARED_DOM_TRAVERSAL_HELPERS, {
+        minifyWhitespace: true,
+        minifySyntax: true,
+        minifyIdentifiers: false,
+        target: "es2019",
+      }),
+    ]);
     build.initialOptions.define = {
       ...build.initialOptions.define,
-      __SPANA_RUNTIME_MIN__: JSON.stringify(code.trim().replace(/;$/, "")),
+      __SPANA_RUNTIME_MIN__: JSON.stringify(runtimeMin.trim().replace(/;$/, "")),
+      __SPANA_DOM_HELPERS_MIN__: JSON.stringify(helpersMin.trim()),
     };
   },
 };
@@ -99,6 +118,7 @@ const shared = [
 export default defineConfig({
   entry: {
     index: "src/index.ts",
+    "flow-core": "src/flow-core.ts",
     "flow-api": "src/flow-api.ts",
     "config-api": "src/config-api.ts",
     "gherkin/steps": "src/gherkin/steps.ts",

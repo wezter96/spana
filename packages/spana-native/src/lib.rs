@@ -7,6 +7,7 @@ use quick_xml::Reader;
 use serde::Serialize;
 
 mod hud;
+mod xml_index;
 
 #[repr(C)]
 pub struct NativeCompareResult {
@@ -526,6 +527,16 @@ pub unsafe extern "C" fn spana_tokenize_xml(
         ""
     };
 
+    // Fast zero-copy structural indexer path (inspired by gpucc flat byte indexing);
+    // falls back seamlessly to quick-xml on exotic DTD/custom-entity inputs.
+    if let Some(mut json_bytes) = xml_index::tokenize_xml_fast(xml_str, wrapper) {
+        json_bytes.shrink_to_fit();
+        out.len = json_bytes.len();
+        out.ptr = json_bytes.as_mut_ptr();
+        std::mem::forget(json_bytes);
+        return 0;
+    }
+
     let mut reader = Reader::from_str(xml_str);
     reader.config_mut().trim_text(true);
     let mut stack: Vec<RawXmlNode> = Vec::with_capacity(32);
@@ -686,6 +697,105 @@ pub unsafe extern "C" fn spana_diff_rgba(
     diff_count
 }
 
+/// Multi-threaded batched zero-PNG RGBA8888 perceptual diff: compares `frame_count` contiguous
+/// `width * height * 4`-byte frames in one FFI call and writes differing pixel counts into
+/// `out_counts_ptr[0..frame_count]`.
+#[no_mangle]
+pub unsafe extern "C" fn spana_diff_rgba_batch(
+    a_ptr: *const u8,
+    b_ptr: *const u8,
+    width: u32,
+    height: u32,
+    frame_count: u32,
+    threshold: f64,
+    out_counts_ptr: *mut u64,
+) -> i32 {
+    if a_ptr.is_null()
+        || b_ptr.is_null()
+        || out_counts_ptr.is_null()
+        || width == 0
+        || height == 0
+        || frame_count == 0
+    {
+        return -1;
+    }
+    let frame_bytes = (width as usize) * (height as usize) * 4;
+    let total_bytes = match frame_bytes.checked_mul(frame_count as usize) {
+        Some(n) => n,
+        None => return -1,
+    };
+    let all_a = slice::from_raw_parts(a_ptr, total_bytes);
+    let all_b = slice::from_raw_parts(b_ptr, total_bytes);
+    let out_counts = slice::from_raw_parts_mut(out_counts_ptr, frame_count as usize);
+    let max_delta = (35215.0 * threshold * threshold) as f32;
+
+    let diff_one = |a: &[u8], b: &[u8]| -> u64 {
+        if a == b {
+            return 0;
+        }
+        let mut count = 0u64;
+        let chunks_a = a.chunks_exact(64);
+        let chunks_b = b.chunks_exact(64);
+        let rem_a = chunks_a.remainder();
+        let rem_b = chunks_b.remainder();
+        for (ba, bb) in chunks_a.zip(chunks_b) {
+            if ba == bb {
+                continue;
+            }
+            for (ca, cb) in ba.chunks_exact(4).zip(bb.chunks_exact(4)) {
+                let pa = [ca[0], ca[1], ca[2], ca[3]];
+                let pb = [cb[0], cb[1], cb[2], cb[3]];
+                if u32::from_ne_bytes(pa) != u32::from_ne_bytes(pb)
+                    && color_delta_yiq_f32(pa, pb) > max_delta
+                {
+                    count += 1;
+                }
+            }
+        }
+        for (ca, cb) in rem_a.chunks_exact(4).zip(rem_b.chunks_exact(4)) {
+            let pa = [ca[0], ca[1], ca[2], ca[3]];
+            let pb = [cb[0], cb[1], cb[2], cb[3]];
+            if u32::from_ne_bytes(pa) != u32::from_ne_bytes(pb)
+                && color_delta_yiq_f32(pa, pb) > max_delta
+            {
+                count += 1;
+            }
+        }
+        count
+    };
+
+    let n_frames = frame_count as usize;
+    let threads = std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(1)
+        .min(n_frames);
+
+    if threads <= 1 || n_frames < 2 {
+        for i in 0..n_frames {
+            let off = i * frame_bytes;
+            out_counts[i] = diff_one(&all_a[off..off + frame_bytes], &all_b[off..off + frame_bytes]);
+        }
+        return 0;
+    }
+
+    let chunk_frames = (n_frames + threads - 1) / threads;
+    std::thread::scope(|s| {
+        for (t_idx, out_chunk) in out_counts.chunks_mut(chunk_frames).enumerate() {
+            let start_frame = t_idx * chunk_frames;
+            s.spawn(move || {
+                for (j, slot) in out_chunk.iter_mut().enumerate() {
+                    let off = (start_frame + j) * frame_bytes;
+                    *slot = diff_one(
+                        &all_a[off..off + frame_bytes],
+                        &all_b[off..off + frame_bytes],
+                    );
+                }
+            });
+        }
+    });
+    0
+}
+
 /// Zero-PNG raw RGBA8888 FNV-1a 64-bit exact hash + 9x8 perceptual dHash.
 #[no_mangle]
 pub unsafe extern "C" fn spana_fingerprint_rgba(
@@ -825,5 +935,112 @@ mod tests {
         // Click ring pixel at (160 + 15, 90) must be cyan
         let ring_idx = (90 * 320 + 175) * 4;
         assert_eq!(&rgba[ring_idx..ring_idx + 4], &[56, 189, 248, 255]);
+    }
+
+    #[test]
+    fn xml_fast_indexer_matches_quick_xml_parity() {
+        let xml = r#"<?xml version="1.0" encoding="UTF-8"?>
+<hierarchy rotation="0">
+  <!-- comment node -->
+  <node index="0" text="Zoë &amp; &quot;friends&quot; &#39;ok&#39;" resource-id="com.app:id/root" bounds="[0,0][1080,1920]">
+    <node index="1" text="Line1&#10;Line2" clickable="true" />
+    <node index="2" text="Hex &#x27;quote&#x27;" enabled="false"></node>
+  </node>
+</hierarchy>"#;
+        let fast_json = xml_index::tokenize_xml_fast(xml, "hierarchy").expect("fast xml");
+        let fast_val: serde_json::Value = serde_json::from_slice(&fast_json).expect("valid json");
+
+        // Compare against quick-xml fallback directly
+        let mut reader = Reader::from_str(xml);
+        reader.config_mut().trim_text(true);
+        let mut stack: Vec<RawXmlNode> = Vec::new();
+        let mut roots: Vec<RawXmlNode> = Vec::new();
+        loop {
+            match reader.read_event() {
+                Ok(Event::Start(e)) => {
+                    let mut attrs = BTreeMap::new();
+                    for a in e.attributes().flatten() {
+                        attrs.insert(
+                            std::str::from_utf8(a.key.as_ref()).unwrap().to_string(),
+                            a.unescape_value().unwrap().into_owned(),
+                        );
+                    }
+                    stack.push(RawXmlNode {
+                        tag_name: String::from_utf8_lossy(e.name().as_ref()).into_owned(),
+                        attrs,
+                        children: Vec::new(),
+                    });
+                }
+                Ok(Event::Empty(e)) => {
+                    let mut attrs = BTreeMap::new();
+                    for a in e.attributes().flatten() {
+                        attrs.insert(
+                            std::str::from_utf8(a.key.as_ref()).unwrap().to_string(),
+                            a.unescape_value().unwrap().into_owned(),
+                        );
+                    }
+                    let node = RawXmlNode {
+                        tag_name: String::from_utf8_lossy(e.name().as_ref()).into_owned(),
+                        attrs,
+                        children: Vec::new(),
+                    };
+                    if let Some(p) = stack.last_mut() {
+                        p.children.push(node);
+                    } else {
+                        roots.push(node);
+                    }
+                }
+                Ok(Event::End(_)) => {
+                    if let Some(node) = stack.pop() {
+                        if let Some(p) = stack.last_mut() {
+                            p.children.push(node);
+                        } else {
+                            roots.push(node);
+                        }
+                    }
+                }
+                Ok(Event::Eof) => break,
+                _ => {}
+            }
+        }
+        let expected_roots = roots.into_iter().next().unwrap().children;
+        let expected_val = serde_json::to_value(&expected_roots).unwrap();
+        assert_eq!(fast_val, expected_val);
+    }
+
+    #[test]
+    fn diff_rgba_batch_matches_single_frame() {
+        let w = 64u32;
+        let h = 64u32;
+        let frame_bytes = (w * h * 4) as usize;
+        let frames = 8u32;
+        let a = vec![100u8; frame_bytes * (frames as usize)];
+        let mut b = a.clone();
+        for f in 0..(frames as usize) {
+            let base = f * frame_bytes;
+            for p in 0..(f * 10) {
+                b[base + p * 4] = 250;
+                b[base + p * 4 + 1] = 10;
+            }
+        }
+        let mut counts = vec![0u64; frames as usize];
+        let rc = unsafe {
+            spana_diff_rgba_batch(a.as_ptr(), b.as_ptr(), w, h, frames, 0.2, counts.as_mut_ptr())
+        };
+        assert_eq!(rc, 0);
+        for f in 0..(frames as usize) {
+            let base = f * frame_bytes;
+            let single = unsafe {
+                spana_diff_rgba(
+                    a[base..].as_ptr(),
+                    b[base..].as_ptr(),
+                    w,
+                    h,
+                    0.2,
+                    std::ptr::null_mut(),
+                )
+            };
+            assert_eq!(counts[f], single);
+        }
     }
 }

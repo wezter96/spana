@@ -1879,10 +1879,13 @@ export class CdpDomChannel implements DomChannel {
 
   async checkTapGuard(): Promise<boolean> {
     const armedSeq = this.tapGuardArmedNavSeq;
+    const armedToken = this.tapGuardArmedToken;
     this.tapGuardArmedNavSeq = -1;
     // The pointer events already started a main-frame navigation: the click landed and the
     // departing execution context is being torn down, so skip the Runtime.evaluate round trip.
     if (armedSeq >= 0 && this.mainFrameNavSeq !== armedSeq) return false;
+    // The tap guard already cleaned itself up and reported landing over Runtime.bindingCalled.
+    if (armedSeq >= 0 && armedToken > 0 && this.tapLandedToken === armedToken) return false;
     const evalPromise = this.evaluateOnSessionWithTimeout<boolean>(
       this.activeSessionId,
       "(window.__spanaRt&&window.__spanaRt.checkTapGuard?window.__spanaRt.checkTapGuard():(()=>{const m=!!window.__spanaTapMissed;if(window.__spanaTapGuardCleanup)window.__spanaTapGuardCleanup();delete window.__spanaTapMissed;return m;})())",
@@ -1893,7 +1896,7 @@ export class CdpDomChannel implements DomChannel {
     // when the input is acknowledged: one round trip sooner than the eval's answer. The eval still
     // runs, and disarms the guard before any later command on this session does. A miss, a report
     // for another tap, or no report waits for the eval.
-    const landed = this.waitTapLanded(this.tapGuardArmedToken);
+    const landed = this.waitTapLanded(armedToken);
     const navStarted = this.waitMainFrameNavigation(armedSeq);
     try {
       return await Promise.race([evalPromise, navStarted.promise, landed]);

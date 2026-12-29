@@ -1,6 +1,6 @@
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { Effect, Option, Predicate, Schema } from "effect";
+import { Effect, Predicate } from "effect";
 import { ifDefined, ifTruthy, optionalItems } from "./compact.js";
 import type { WebPerfSnapshot } from "../diagnostics/web-perf.js";
 import { runEffectPromise } from "../effect/runtime.js";
@@ -24,7 +24,6 @@ import {
 } from "../api/agent-fixture.js";
 import { step as recordNamedStep, withActiveStepRecorder } from "../api/suite.js";
 import { isInterruptibleFlow, registerNativeFlowRuntime } from "../api/native-runtime.js";
-import { buildRichFlowTrace, writeRichTraceBundle } from "./trace-viewer.js";
 import { isPlainLaunch, mergeLaunchOptions } from "../drivers/launch-options.js";
 import type { CoordinatorConfig } from "../smart/coordinator.js";
 import type { Attachment, StepResult, ScenarioStepResult, FlowError } from "../report/types.js";
@@ -37,27 +36,18 @@ import {
 } from "./artifacts.js";
 import { createStepRecorder } from "./step-recorder.js";
 import { classifyError } from "../report/classify-error.js";
-import { createFailureBundle, writeFailureBundle } from "../report/failure-bundle.js";
 import { SessionManager, createSessions } from "./session-manager.js";
 import { getFlowSkip } from "./runner.js";
 import { isRecord } from "./type-guards.js";
-import { executedSourceFiles, type CoverageEntry, type CoverageRange } from "./impact-map.js";
-import {
-  attachNetworkCassette,
-  type AttachedCassette,
-  type NetworkCassetteConfig,
-} from "./network-cassette.js";
-import { parseWebHierarchy } from "../drivers/playwright-parser.js";
+import type { CoverageEntry, CoverageRange, executedSourceFiles } from "./impact-map.js";
+import type { AttachedCassette, NetworkCassetteConfig } from "./network-cassette.js";
+import type { Element } from "../schemas/element.js";
 import { FlowTimer, type FlowTimings } from "./flow-timing.js";
 import type { StepFrameEntry } from "./step-filmstrip.js";
-import {
-  buildPlaybackTraceFromSteps,
-  startAndroidVideoRecorder,
-  startCdpScreencastRecorder,
-  startIosSimulatorVideoRecorder,
-  type CdpScreencastLike,
-  type PlaybackStepMarker,
-  type VideoRecorderHandle,
+import type {
+  CdpScreencastLike,
+  PlaybackStepMarker,
+  VideoRecorderHandle,
 } from "./video-recorder.js";
 
 // Scripts and source maps fetched for --record-impact, shared by the flows of this process.
@@ -74,53 +64,54 @@ function isCdpScreencastCapable(channel: unknown): channel is CdpScreencastLike 
   );
 }
 
-const CoverageRangeSchema = Schema.Struct({
-  startOffset: Schema.Finite,
-  endOffset: Schema.Finite,
-  count: Schema.Finite,
-});
-
-const RawCoverageFunctionSchema = Schema.Struct({
-  ranges: Schema.Array(Schema.Json),
-});
-
-const RawCoverageEntrySchema = Schema.Struct({
-  url: Schema.String,
-  functions: Schema.Array(Schema.Json),
-});
-
 interface ParsedCoverageFunction {
   ranges: CoverageRange[];
 }
 
-function toCoverageFunction(raw: Schema.Json): ParsedCoverageFunction | undefined {
-  const decoded = Schema.decodeUnknownOption(RawCoverageFunctionSchema)(raw);
-  if (Option.isNone(decoded)) return undefined;
+function toCoverageRange(raw: unknown): CoverageRange | undefined {
+  if (!isRecord(raw)) return undefined;
+  const startOffset = raw["startOffset"];
+  const endOffset = raw["endOffset"];
+  const count = raw["count"];
+  if (
+    typeof startOffset !== "number" ||
+    !Number.isFinite(startOffset) ||
+    typeof endOffset !== "number" ||
+    !Number.isFinite(endOffset) ||
+    typeof count !== "number" ||
+    !Number.isFinite(count)
+  ) {
+    return undefined;
+  }
+  return { startOffset, endOffset, count };
+}
+
+function toCoverageFunction(raw: unknown): ParsedCoverageFunction | undefined {
+  if (!isRecord(raw) || !Array.isArray(raw["ranges"])) return undefined;
   const ranges: CoverageRange[] = [];
-  for (const item of decoded.value.ranges) {
-    const range = Schema.decodeUnknownOption(CoverageRangeSchema)(item);
-    if (Option.isSome(range)) ranges.push(range.value);
+  for (const item of raw["ranges"]) {
+    const range = toCoverageRange(item);
+    if (range) ranges.push(range);
   }
   return { ranges };
 }
 
-function toCoverageEntry(raw: Schema.Json): CoverageEntry | undefined {
-  const decoded = Schema.decodeUnknownOption(RawCoverageEntrySchema)(raw);
-  if (Option.isNone(decoded)) return undefined;
+function toCoverageEntry(raw: unknown): CoverageEntry | undefined {
+  if (!isRecord(raw) || typeof raw["url"] !== "string" || !Array.isArray(raw["functions"])) {
+    return undefined;
+  }
   const functions: ParsedCoverageFunction[] = [];
-  for (const item of decoded.value.functions) {
+  for (const item of raw["functions"]) {
     const fn = toCoverageFunction(item);
     if (fn) functions.push(fn);
   }
-  return { url: decoded.value.url, functions };
+  return { url: raw["url"], functions };
 }
 
 function toCoverageEntries(entries: unknown[]): CoverageEntry[] {
   const out: CoverageEntry[] = [];
   for (const raw of entries) {
-    const jsonEntry = Schema.decodeUnknownOption(Schema.Json)(raw);
-    if (Option.isNone(jsonEntry)) continue;
-    const entry = toCoverageEntry(jsonEntry.value);
+    const entry = toCoverageEntry(raw);
     if (entry) out.push(entry);
   }
   return out;
@@ -334,10 +325,15 @@ function createFlowSessions(
   sessionManager: SessionManager,
   flowMeta: NonNullable<Parameters<typeof createSessions>[3]>,
 ) {
+  let parseFn: ((raw: string) => Element) | undefined;
   return createSessions(
     sessionManager,
     async (opts) => {
-      const { makePlaywrightDriver } = await import("../drivers/playwright.js");
+      const [{ makePlaywrightDriver }, { parseWebHierarchy }] = await Promise.all([
+        import("../drivers/playwright.js"),
+        import("../drivers/playwright-parser.js"),
+      ]);
+      parseFn = parseWebHierarchy;
       return runEffectPromise(
         makePlaywrightDriver({
           browser: opts.browser,
@@ -348,7 +344,12 @@ function createFlowSessions(
         }),
       );
     },
-    { parse: (raw: string) => parseWebHierarchy(raw) },
+    {
+      parse: (raw: string) => {
+        if (!parseFn) throw new Error("Secondary web session parser not initialized");
+        return parseFn(raw);
+      },
+    },
     { ...flowMeta, platform: "web" },
   );
 }
@@ -570,6 +571,7 @@ async function captureImpactSources(
   const appOrigin = /^https?:\/\//.test(rt.effectiveAppId)
     ? new URL(rt.effectiveAppId).origin
     : undefined;
+  const { executedSourceFiles } = await import("./impact-map.js");
   const files = await executedSourceFiles(toCoverageEntries(entries), impactScriptCache, {
     ...ifTruthy(appOrigin, (val) => ({ appOrigins: [val] })),
     ...ifDefined(rt.artifactConfig.impactIgnoreScripts, (defined) => ({ ignoreScripts: defined })),
@@ -650,7 +652,7 @@ async function stopVideoRecorderBestEffort(
   return result;
 }
 
-function appendRecordingAttachments(
+async function appendRecordingAttachments(
   rt: FlowRuntime,
   stopRes: RecordingStopResult | undefined,
   outputDir: string,
@@ -659,7 +661,7 @@ function appendRecordingAttachments(
   durationMs: number,
   viewport: ViewportDimensions | undefined,
   attachments: Attachment[],
-): void {
+): Promise<void> {
   if (stopRes?.videoPath) {
     attachments.push({
       name: "video",
@@ -677,6 +679,7 @@ function appendRecordingAttachments(
     return;
   }
 
+  const { buildPlaybackTraceFromSteps } = await import("./video-recorder.js");
   const fallbackTrace = buildPlaybackTraceFromSteps({
     flowName: rt.flow.name,
     platform: rt.platform,
@@ -728,7 +731,7 @@ async function finalizeFlowRecording(
   });
 
   if (!keep) return;
-  appendRecordingAttachments(
+  await appendRecordingAttachments(
     rt,
     stopRes,
     outputDir,
@@ -763,6 +766,7 @@ async function captureFlowDiagnostics(
         : Promise.resolve(undefined),
       runEffectPromise(Effect.orDie(rt.driver.dumpHierarchy)).catch(() => undefined),
     ]);
+    const { buildRichFlowTrace, writeRichTraceBundle } = await import("./trace-viewer.js");
     const richTrace = buildRichFlowTrace({
       flowName: rt.flow.name,
       platform: rt.platform,
@@ -899,6 +903,11 @@ async function startFlowCoverage(rt: FlowRuntime): Promise<void> {
 async function startFlowRecording(rt: FlowRuntime): Promise<void> {
   if (!rt.wantRecording) return;
   try {
+    const {
+      startAndroidVideoRecorder,
+      startCdpScreencastRecorder,
+      startIosSimulatorVideoRecorder,
+    } = await import("./video-recorder.js");
     if (isCdpScreencastCapable(rt.driver.domChannel)) {
       rt.videoRecorder = await startCdpScreencastRecorder(rt.driver.domChannel, {
         flowName: rt.flow.name,
@@ -1096,11 +1105,11 @@ function finalizeExpectedFailureResult(rt: FlowRuntime, error: Error): TestResul
   };
 }
 
-function writeFailureBundleBestEffort(
+async function writeFailureBundleBestEffort(
   rt: FlowRuntime,
   flowError: FlowError,
   attachments: Attachment[],
-): void {
+): Promise<void> {
   if (!rt.artifactConfig.captureOnFailure) return;
   try {
     const safeName =
@@ -1109,6 +1118,7 @@ function writeFailureBundleBestEffort(
         .replaceAll(/_+/g, "_")
         .slice(0, 80) || "artifact";
     const artDir = join(rt.artifactConfig.outputDir, `${safeName}-${rt.platform}`);
+    const { createFailureBundle, writeFailureBundle } = await import("../report/failure-bundle.js");
     const bundle = createFailureBundle(
       rt.flow.name,
       rt.platform,
@@ -1169,7 +1179,7 @@ async function finalizeFailedFlowResult(
     ...(stepFrames.length > 0 ? { stepFrames } : {}),
   };
 
-  writeFailureBundleBestEffort(rt, classifiedError, attachments);
+  await writeFailureBundleBestEffort(rt, classifiedError, attachments);
 
   if (rt.config.debugOnFailure) {
     const { runDebugReplOnce } = await import("./debug-repl.js");
@@ -1279,6 +1289,7 @@ async function executeFlowBody(rt: FlowRuntime): Promise<TestResult> {
   let softFailureError: Error | undefined;
   try {
     if (rt.config.networkCassette && rt.platform === "web") {
+      const { attachNetworkCassette } = await import("./network-cassette.js");
       cassette = await attachNetworkCassette(
         rt.app,
         rt.config.networkCassette,

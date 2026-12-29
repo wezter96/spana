@@ -215,6 +215,14 @@ export {
   type FtlcCdpBatchResult,
 } from "./core/ftlc-accel.js";
 export {
+  diffRgbaBatch,
+  diffRgbaBatchAsync,
+  shutdownGpuDiffDaemon,
+  type RgbaBatchBackend,
+  type RgbaBatchDiffOptions,
+  type RgbaBatchDiffResult,
+} from "./core/visual-gpu.js";
+export {
   createNativeBridgeDriver,
   createNativeBridgeDriverAdapter,
   generateNativeBridgeToken,

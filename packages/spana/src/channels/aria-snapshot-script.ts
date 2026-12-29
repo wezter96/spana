@@ -436,6 +436,11 @@ export const ARIA_SNAPSHOT_HELPERS = String.raw`
         if (!usePlaceholder || title) return title;
         return placeholder;
       }
+      if (tag === "OPTGROUP") {
+        o.visited.add(el);
+        var ogLabel = el.getAttribute("label") || "";
+        if (ogLabel.trim()) return ogLabel;
+      }
       if (!labelledBy && tag === "FIELDSET") {
         o.visited.add(el);
         var legend = firstChildTag(el, "LEGEND");

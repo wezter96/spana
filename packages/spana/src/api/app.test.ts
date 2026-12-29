@@ -4,6 +4,7 @@ import { describe, expect, test } from "bun:test";
 import { Effect } from "effect";
 import { asOptBoolean, asOptNumber, asOptString, isRecord } from "../core/type-guards.js";
 import { DriverError } from "../errors.js";
+import type { DomChannel } from "../channels/dom-channel.js";
 import type { RawDriverService } from "../drivers/raw-driver.js";
 import type { DeviceInfo } from "../schemas/device.js";
 import type { Element } from "../schemas/element.js";
@@ -753,25 +754,37 @@ describe("promise app", () => {
     const { driver } = createDriver(createElement({ text: "Submit" }));
     const calls: string[] = [];
     let checkedState = false;
-    const domChannel = {
+    const domChannel: DomChannel = {
+      kind: "cdp",
+      connect: async () => {},
       isConnected: () => true,
       query: async () => [],
       tapDom: async () => false,
-      evaluate: async () => undefined,
-      waitForIdle: async () => true,
+      evaluate: async <T = unknown>(): Promise<T> => uncheckedCast<T>(undefined),
+      waitForIdle: async () => {},
       setStorage: async () => {},
       clearStorage: async () => {},
       getConsoleLogs: async () => [],
       disconnect: async () => {},
       supportsInlineTapGuard: () => true,
       checkTapGuard: async () => false,
+      waitForMatch: async (_sel, opts) => ({
+        matched: opts.negate ? !checkedState : checkedState,
+        actual: String(checkedState),
+      }),
       waitForSelector: async () => [
         {
           tag: "input",
           role: "checkbox",
           visible: true,
           enabled: true,
+          clickable: true,
           checked: checkedState,
+          scrollX: 0,
+          scrollY: 0,
+          devicePixelRatio: 1,
+          viewportWidth: 1280,
+          viewportHeight: 720,
           rect: { x: 10, y: 20, width: 40, height: 20 },
           clickPoint: { x: 30, y: 30 },
         },

@@ -25,28 +25,40 @@ import { isRecord } from "../core/type-guards.js";
 import { spanaBrowsersDir } from "./installed-browsers.js";
 import type { DirectCdpBrowserHandle } from "./cdp-browser.js";
 
-const BLOOD_BROWSER_VERSION = "0.1.1";
+const BLOOD_BROWSER_VERSION = "0.1.12";
 
 interface BloodBrowserArchiveSpec {
   readonly file: string;
   readonly sha256: string;
+  readonly compressed: boolean;
 }
 
-// SHA-256 values from context-dot-dev/blood-browser release v0.1.1 SHA256SUMS.
+// SHA-256 values from context-dot-dev/blood-browser release v0.1.12 SHA256SUMS.
 const BLOOD_BROWSER_ARCHIVES = {
   "linux-x64": {
     file: "blood-browser-linux-x64.gz",
-    sha256: "0456b8a9be60a4f03fc6be2628e568885d238a7a9d7c631fa8f5a024e8e0bf03",
+    sha256: "8671c280575f8b568869f02c2dc51c84338bcbe4a8cd6ff359641ea9d3a6fd2c",
+    compressed: true,
   },
   "linux-arm64": {
     file: "blood-browser-linux-arm64.gz",
-    sha256: "68735ad734c40b1f287fbab69e0e225f20948fc62ed1cedff243294e7f8d53a8",
+    sha256: "8280d911ca4b123d770bdae730066028b949377da358ce9e8a40d217397af449",
+    compressed: true,
   },
   "darwin-arm64": {
     file: "blood-browser-macos-arm64.gz",
-    sha256: "2d508b1d5e221196461ce174948debb32d02461e9aff038a359c37355ff5b34b",
+    sha256: "e8fdd3185fa9eb95e19add2e6353cba49a078b5eebcf002f58f352f638d185bd",
+    compressed: true,
+  },
+  "win32-x64": {
+    file: "blood-browser-windows-x64.exe",
+    sha256: "b83a2c8b4466dac694748d11e6264b6a1f3d762da2c1067ee7c26942cd97e499",
+    compressed: false,
   },
 } as const satisfies Record<string, BloodBrowserArchiveSpec>;
+
+const BLOOD_BROWSER_BINARY_NAME =
+  process.platform === "win32" ? "blood-browser.exe" : "blood-browser";
 
 const BLOOD_BROWSER_ARCHIVE_MAP = new Map<string, BloodBrowserArchiveSpec>(
   Object.entries(BLOOD_BROWSER_ARCHIVES),
@@ -61,10 +73,10 @@ export function bloodBrowserInstallDir(): string {
 export function findBloodBrowserBinary(): string | undefined {
   const envOverride = process.env["SPANA_BLOOD_BROWSER_PATH"];
   if (envOverride && existsSync(envOverride)) return envOverride;
-  const installed = join(bloodBrowserInstallDir(), "blood-browser");
+  const installed = join(bloodBrowserInstallDir(), BLOOD_BROWSER_BINARY_NAME);
   if (existsSync(installed)) return installed;
   for (const dir of (process.env["PATH"] ?? "").split(delimiter)) {
-    const candidate = dir && join(dir, "blood-browser");
+    const candidate = dir && join(dir, BLOOD_BROWSER_BINARY_NAME);
     if (candidate && existsSync(candidate)) return candidate;
   }
   return undefined;
@@ -92,7 +104,7 @@ export async function installBloodBrowser(
     );
   }
   const target = bloodBrowserInstallDir();
-  const exe = join(target, "blood-browser");
+  const exe = join(target, BLOOD_BROWSER_BINARY_NAME);
   if (existsSync(exe)) {
     return { version: BLOOD_BROWSER_VERSION, executablePath: exe, alreadyInstalled: true };
   }
@@ -101,24 +113,23 @@ export async function installBloodBrowser(
   log(`Downloading blood-browser ${BLOOD_BROWSER_VERSION} (${archive.file})…`);
   const res = await fetchFn(url);
   if (!res.ok) throw new Error(`blood-browser download: HTTP ${res.status}`);
-  const compressed = Buffer.from(await res.arrayBuffer());
-  const sha256 = createHash("sha256").update(compressed).digest("hex");
+  const payload = Buffer.from(await res.arrayBuffer());
+  const sha256 = createHash("sha256").update(payload).digest("hex");
   if (sha256 !== archive.sha256) {
     throw new Error(
       `blood-browser download has SHA-256 ${sha256}, expected ${archive.sha256}: refusing to install it`,
     );
   }
-  const { gunzipSync } = await import("node:zlib");
-  const binary = gunzipSync(compressed);
+  const binary = archive.compressed ? (await import("node:zlib")).gunzipSync(payload) : payload;
   const root = spanaBrowsersDir();
   mkdirSync(root, { recursive: true });
   const work = mkdtempSync(join(root, ".install-"));
   try {
     const unpacked = join(work, "unpacked");
     mkdirSync(unpacked);
-    const stagedExe = join(unpacked, "blood-browser");
+    const stagedExe = join(unpacked, BLOOD_BROWSER_BINARY_NAME);
     writeFileSync(stagedExe, binary);
-    chmodSync(stagedExe, 0o755);
+    if (process.platform !== "win32") chmodSync(stagedExe, 0o755);
     rmSync(target, { recursive: true, force: true });
     renameSync(unpacked, target);
   } finally {

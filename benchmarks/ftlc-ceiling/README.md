@@ -85,6 +85,14 @@ before the run. A normal flow is a JavaScript function, so its steps cannot be h
 program ahead of time. FTLC therefore stays an optional tool for precompiled batches, not a part of
 `spana test`.
 
+## 6. FTLC `0.5.5` verification (2026-12-29)
+
+Verified `packages/spana-ftlc/src/main.cpp` and `mock_server.cpp` with **FTLC `0.5.5`** (`x64-linux`,
+SHA-256 verified): `--self-test` passes (`parityOk: true`, `jsonOk: true`, `diffCount: 20271`,
+`hasFtlSha256: true`, `hasAvx512: true`), `diff_1080p_identical_avx512` runs in `0.097 ms`,
+`diff_1080p_1pct_avx512` in `0.308 ms`, and `fingerprint_1080p_fast4_avx2_dhash` in `0.219 ms`
+(median of 200 iterations on Ryzen 7 255).
+
 ## Where FTLC Fits — and Where It Doesn't
 
 - **Best fit:** Optional standalone static accelerator (`packages/spana-ftlc/`, wrapped by `src/core/ftlc-accel.ts`) for sub-10 ms cold-process 800-flow SHA-256 cache checks, ultra-fast compiles (44 ms vs 2.6–3.2 s), `--facts` vectorization diagnostics, and native C++23 multi-threaded CDP batch execution.

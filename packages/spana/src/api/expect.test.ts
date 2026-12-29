@@ -5,12 +5,14 @@ import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PNG } from "pngjs";
+import type { DomChannel } from "../channels/dom-channel.js";
 import type { RawDriverService } from "../drivers/raw-driver.js";
 import type { DeviceInfo } from "../schemas/device.js";
 import type { Element } from "../schemas/element.js";
 import type { StepRecorder } from "../core/step-recorder.js";
 import { createPromiseExpect } from "./expect.js";
 import { rejectionOf } from "../testing/rejection-of.js";
+import { uncheckedCast } from "../core/unchecked-generic.js";
 
 function createElement(overrides: Partial<Element> = {}): Element {
   return {
@@ -449,20 +451,22 @@ test("web reactive expect fast path uses domChannel.waitForMatch once without do
   const { driver } = createDriver([createElement()]);
   let waitForMatchCalls = 0;
   let waitForHiddenCalls = 0;
-  const domChannel = {
+  const domChannel: DomChannel = {
+    kind: "cdp",
+    connect: async () => {},
     isConnected: () => true,
     query: async () => [],
     tapDom: async () => false,
-    evaluate: async () => undefined,
-    waitForIdle: async () => true,
+    evaluate: async <T = unknown>(): Promise<T> => uncheckedCast<T>(undefined),
+    waitForIdle: async () => {},
     setStorage: async () => {},
     clearStorage: async () => {},
     getConsoleLogs: async () => [],
     disconnect: async () => {},
-    waitForMatch: async (_sel: unknown, opts: { expected?: string; timeoutMs: number }) => {
+    waitForMatch: async (_sel, opts) => {
       waitForMatchCalls += 1;
       if (opts.expected === "Ready") return { matched: true, actual: "Ready" };
-      await new Promise((r) => setTimeout(r, opts.timeoutMs + 5));
+      await new Promise((r) => setTimeout(r, (opts.timeoutMs ?? 25) + 5));
       return { matched: false, actual: "Loading" };
     },
     waitForHidden: async () => {

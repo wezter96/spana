@@ -47,7 +47,6 @@ import type {
   VirtualCredentialInput,
 } from "../drivers/raw-driver.js";
 import type { AccessibilityViolation } from "../core/accessibility-audit.js";
-import { compareScreenshots, cropToElement } from "../core/screenshot-compare.js";
 import { uncheckedCast } from "../core/unchecked-generic.js";
 import { createAppProfiler } from "../profiler/app-profiler.js";
 import type { AppProfiler } from "../profiler/types.js";
@@ -886,6 +885,7 @@ async function captureCanvasFrame<T extends string, R extends string>(
   }
   const full = await runEffectPromise(driver.takeVisualScreenshot ?? driver.takeScreenshot);
   if (usableBounds && full.byteLength > 0) {
+    const { cropToElement } = await import("../core/screenshot-compare.js");
     return await cropToElement(full, usableBounds);
   }
   return full;
@@ -895,6 +895,7 @@ async function pollCanvasUntilStable(
   capture: () => Promise<Uint8Array>,
   cfg: CanvasStableConfig,
 ): Promise<void> {
+  const { compareScreenshots } = await import("../core/screenshot-compare.js");
   const deadline = Date.now() + cfg.timeout;
   const pollCanvas = async (prev: Uint8Array, stableSince: number): Promise<void> => {
     if (Date.now() >= deadline) {

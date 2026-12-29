@@ -39,7 +39,7 @@ describe('engine "blood-browser"', () => {
   });
 
   test("refuses a download whose SHA-256 does not match and leaves cache empty", async () => {
-    const supported = ["linux-x64", "linux-arm64", "darwin-arm64"];
+    const supported = ["linux-x64", "linux-arm64", "darwin-arm64", "win32-x64"];
     if (!supported.includes(`${process.platform}-${process.arch}`)) return;
     const fetchFn: typeof fetch = Object.assign(async () => new Response("corrupted archive"), {
       preconnect: fetch.preconnect,

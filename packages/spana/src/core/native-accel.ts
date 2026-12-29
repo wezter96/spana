@@ -56,6 +56,14 @@ interface LoadedNativeLib {
     threshold: number,
     diffOut?: Uint8Array,
   ) => number;
+  diffRgbaBatch?: (
+    a: Uint8Array,
+    b: Uint8Array,
+    width: number,
+    height: number,
+    frameCount: number,
+    threshold: number,
+  ) => number[] | null;
   fingerprintRgba?: (
     rgba: Uint8Array,
     width: number,
@@ -127,6 +135,16 @@ type DiffRgbaSymbol = (
   threshold: number,
   diffOutPtr: number,
 ) => bigint | number;
+
+type DiffRgbaBatchSymbol = (
+  aPtr: number,
+  bPtr: number,
+  width: number,
+  height: number,
+  frameCount: number,
+  threshold: number,
+  outCountsPtr: number,
+) => number;
 
 type FingerprintRgbaSymbol = (
   rgbaPtr: number,
@@ -496,6 +514,42 @@ function isDiffRgbaSymbol(value: unknown): value is DiffRgbaSymbol {
   return typeof value === "function";
 }
 
+function isDiffRgbaBatchSymbol(value: unknown): value is DiffRgbaBatchSymbol {
+  return typeof value === "function";
+}
+
+function openDiffRgbaBatchSymbol(ffi: BunFfiModule, libPath: string): DiffRgbaBatchSymbol | null {
+  try {
+    const { u32, f64, i32, ptr } = ffi.FFIType;
+    const lib = ffi.dlopen(libPath, {
+      spana_diff_rgba_batch: {
+        args: [ptr, ptr, u32, u32, u32, f64, ptr],
+        returns: i32,
+      },
+    });
+    const syms = isRecord(lib.symbols) ? lib.symbols : {};
+    const sym = syms["spana_diff_rgba_batch"];
+    return isDiffRgbaBatchSymbol(sym) ? sym : null;
+  } catch {
+    return null;
+  }
+}
+
+function createNativeDiffRgbaBatch(
+  ffi: BunFfiModule,
+  fn: DiffRgbaBatchSymbol,
+): NonNullable<LoadedNativeLib["diffRgbaBatch"]> {
+  return (a, b, width, height, frameCount, threshold) => {
+    const expectedLen = width * height * 4 * frameCount;
+    if (frameCount <= 0 || a.byteLength < expectedLen || b.byteLength < expectedLen) return null;
+    const out = new BigUint64Array(frameCount);
+    const outBytes = new Uint8Array(out.buffer, out.byteOffset, out.byteLength);
+    const rc = fn(ffi.ptr(a), ffi.ptr(b), width, height, frameCount, threshold, ffi.ptr(outBytes));
+    if (rc !== 0) return null;
+    return Array.from(out, (v) => Number(v));
+  };
+}
+
 function isFingerprintRgbaSymbol(value: unknown): value is FingerprintRgbaSymbol {
   return typeof value === "function";
 }
@@ -689,6 +743,7 @@ function loadNativeAccelerator(): LoadedNativeLib | null {
     if (ffi && symbols) {
       const rgba = openCompareRgbaSymbol(ffi, libPath);
       const filmstrip = openFilmstripSymbols(ffi, libPath);
+      const diffRgbaBatch = openDiffRgbaBatchSymbol(ffi, libPath);
       nativeState.lib = {
         libraryPath: libPath,
         comparePng: createNativeComparePng(ffi, symbols),
@@ -701,6 +756,9 @@ function loadNativeAccelerator(): LoadedNativeLib | null {
         })),
         ...ifTruthy(filmstrip.diffRgba, (fn) => ({
           diffRgba: createNativeDiffRgba(ffi, fn),
+        })),
+        ...ifTruthy(diffRgbaBatch, (fn) => ({
+          diffRgbaBatch: createNativeDiffRgbaBatch(ffi, fn),
         })),
         ...ifTruthy(filmstrip.fingerprintRgba, (fn) => ({
           fingerprintRgba: createNativeFingerprintRgba(ffi, fn),
@@ -850,6 +908,20 @@ export function diffRgbaNative(
   const fn = loadNativeAccelerator()?.diffRgba;
   if (!fn) return null;
   return fn(a, b, width, height, threshold, diffOut);
+}
+
+/** Multi-threaded batched zero-PNG RGBA8888 perceptual diff counts via native Rust. */
+export function diffRgbaBatchNative(
+  a: Uint8Array,
+  b: Uint8Array,
+  width: number,
+  height: number,
+  frameCount: number,
+  threshold: number,
+): number[] | null {
+  const fn = loadNativeAccelerator()?.diffRgbaBatch;
+  if (!fn) return null;
+  return fn(a, b, width, height, frameCount, threshold);
 }
 
 /** Zero-PNG raw RGBA8888 FNV-1a 64-bit exact hash + 9x8 perceptual dHash via native Rust. */

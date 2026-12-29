@@ -78,7 +78,7 @@ export function installFlowApiResolver(): void {
   // Watch mode and the programmatic API run many times in one process.
   if (installed) return;
   installed = true;
-  const entries = ["config-api.js", "flow-api.js"].map((file) => {
+  const entries = ["config-api.js", "flow-core.js", "flow-api.js"].map((file) => {
     const path = fileURLToPath(new URL(`./${file}`, import.meta.url));
     return { path, source: readSource(path) };
   });

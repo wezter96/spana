@@ -55,7 +55,7 @@ import {
   type WasmTrap,
 } from "./wasm-utils.js";
 import { handledByLaterAwait, ignoreBestEffortFailure } from "../core/rejections.js";
-import { CdpHarRecorder } from "../channels/cdp-har.js";
+import type { CdpHarRecorder } from "../channels/cdp-har.js";
 import {
   WARM_DOCUMENT_PATH,
   buildWarmDocument,
@@ -2167,10 +2167,13 @@ export const makeLightweightCdpDriver = Effect.fn("Spana.makeLightweightCdpDrive
   });
 
   // HAR (artifacts.har / app.getHAR) from Network events; requests of this driver's tabs and frames only.
-  const har = new CdpHarRecorder(
-    typeof options.recordHar === "object" ? options.recordHar : undefined,
-  );
+  let har: CdpHarRecorder | undefined;
   if (options.recordHar) {
+    const { CdpHarRecorder } = yield* Effect.promise(() => import("../channels/cdp-har.js"));
+    const harRecorder = new CdpHarRecorder(
+      typeof options.recordHar === "object" ? options.recordHar : undefined,
+    );
+    har = harRecorder;
     const harPage = (sid: string | undefined): string | undefined => {
       if (!activeSlot || !sid) return activeSlot?.tabs[0]?.tabId ?? "page_1";
       if (sid === activeSlot.sessionId) return activeSlot.tabs[0]?.tabId ?? "page_1";
@@ -2192,17 +2195,17 @@ export const makeLightweightCdpDriver = Effect.fn("Spana.makeLightweightCdpDrive
       });
     on("Network.requestWillBeSent", (k, p, sid) => {
       const page = harPage(sid);
-      if (page) har.onRequestWillBeSent(k, page, p);
+      if (page) harRecorder.onRequestWillBeSent(k, page, p);
     });
-    on("Network.requestWillBeSentExtraInfo", (k, p) => har.onRequestExtraInfo(k, p));
-    on("Network.responseReceived", (k, p) => har.onResponseReceived(k, p));
-    on("Network.responseReceivedExtraInfo", (k, p) => har.onResponseExtraInfo(k, p));
+    on("Network.requestWillBeSentExtraInfo", (k, p) => harRecorder.onRequestExtraInfo(k, p));
+    on("Network.responseReceived", (k, p) => harRecorder.onResponseReceived(k, p));
+    on("Network.responseReceivedExtraInfo", (k, p) => harRecorder.onResponseExtraInfo(k, p));
     on("Network.loadingFinished", (k, p, sid) =>
-      har.onLoadingFinished(k, p, () =>
+      harRecorder.onLoadingFinished(k, p, () =>
         cdpChannel.sendCommand("Network.getResponseBody", { requestId: p["requestId"] }, sid),
       ),
     );
-    on("Network.loadingFailed", (k, p) => har.onLoadingFailed(k, p));
+    on("Network.loadingFailed", (k, p) => harRecorder.onLoadingFailed(k, p));
   }
 
   cdpChannel.onEvent("Fetch.authRequired", (params, sid) => {
@@ -3076,7 +3079,7 @@ export const makeLightweightCdpDriver = Effect.fn("Spana.makeLightweightCdpDrive
     }
     browserLogs.clear();
     wasmTraps.length = 0;
-    har.reset();
+    har?.reset();
     navigationUrls.length = 0;
     lastNavigationStatus = null;
     authAttemptedRequestIds.clear();
@@ -5533,7 +5536,13 @@ export const makeLightweightCdpDriver = Effect.fn("Spana.makeLightweightCdpDrive
 
     ...browserLogs.driver,
 
-    getHAR: () => Effect.promise(() => har.flush()).pipe(Effect.map(() => har.toHAR())),
+    getHAR: () =>
+      har
+        ? Effect.promise(() => har.flush()).pipe(Effect.map(() => har.toHAR()))
+        : Effect.promise(async () => {
+            const { createCdpHarRecorder } = await import("../channels/cdp-har.js");
+            return createCdpHarRecorder().toHAR();
+          }),
 
     // Same YAML as Playwright's locator.ariaSnapshot(); waits for the element like Playwright does.
     getAriaSnapshot: (selector, timeout) =>

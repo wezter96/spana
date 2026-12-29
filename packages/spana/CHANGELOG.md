@@ -1,13 +1,20 @@
 # Changelog
 
-## Unreleased
-
-- Replay cache writes now require a successful check after `agent.act()`. Flows that only complete will call the model again on the next run. Add a locator assertion such as `await expect({ testID: "welcome" }).toBeVisible()`, a condition wait such as `await app.waitForURL("/home")`, or `await agent.assert("Welcome screen is visible")` before recording again for strict replay.
-
 ## 0.46.0
 
-**Faster web runs on Chromium. Measured against Playwright on the same 800 flows, Spana had three slow spots: many new contexts in one browser, software GL on every page, and a wait after every screenshot.**
+**Faster startup and web runs across Chromium and Blood Browser, upgraded Blood Browser `0.1.12` + `effect@4.2.2`, zero-copy structural XML indexing, batched SIMD/Metal GPU visual diffing, and hardened snapshot sanitization.**
 
+- **Breaking (strict replay):** Replay cache writes now require a successful check after `agent.act()`. Flows that only complete will call the model again on the next run. Add a locator assertion such as `await expect({ testID: "welcome" }).toBeVisible()`, a condition wait such as `await app.waitForURL("/home")`, or `await agent.assert("Welcome screen is visible")` before recording again for strict replay.
+- **Browser-first startup, bundle stripping & web Promise hot path:**
+  - Starts the browser immediately after reading config while the runner loads (~90 KB loaded before browser spawn), replaces Zod on config startup with a zero-dep equivalent validator, eliminates full `effect` barrel bundling, adds a lightweight `flow-core` entry (`1,562 → 71.8 KB` for ordinary flow files), lazy-loads cold modules (`pngjs`, `trace-viewer`, `video-recorder`, `cdp-har`, `impact-map`, `network-cassette`, `failure-bundle`, `hermes`), and adds a lightweight loopback WebSocket client on Node.
+  - Adds direct Promise fast paths bypassing Effect fiber overhead for web `openLink`, `tap`, `check`, `uncheck`, `pressKey`, `fill`, `evaluate`, and reactive assertions, plus zero-RTT tap-guard landing short-circuit, single-pass post-fill verification, and short-circuited tap-guard hit-testing.
+  - On 60 fresh-context Blood Browser `0.1.12` tests: **693 → 610 ms** (1w), **444 → 393 ms** (2w, 26% faster than `bloodwright`), **361 → 327 ms** (4w, 35% faster than `bloodwright`). On Chromium, beats `bloodwright` at 1, 2, and 4 workers.
+- **Blood Browser `v0.1.12` & dependency updates:**
+  - Updated `spana install blood-browser` to pinned, SHA-256-verified `v0.1.12` (Linux x64/arm64, macOS arm64, and Windows x64 `.exe`), updated `effect` to `4.2.2`, `playwright-core` to `1.66.1`, and verified `spana-ftlc` with FTLC `0.5.5`.
+- **Native SIMD & Metal GPU batch acceleration (`spana-native` & `diffRgbaBatch`):**
+  - Replaced `quick-xml` + `BTreeMap` tree allocation in `spana_tokenize_xml` with a `gpucc`-inspired zero-copy 64-bit SWAR single-pass structural XML indexer streaming JSON directly (`0.86 ms` / `492 MB/s` on a 2,000-node Android hierarchy, with `quick-xml` fallback for exotic DTDs).
+  - Added multi-threaded `spana_diff_rgba_batch` in `spana-native`, an Apple Silicon Metal compute kernel (`macos-daemon/SpanaGpuDiff.swift`, `4.75 ms` for 64× 1080p frames / `0.074 ms/frame` on Apple M4 Pro unified memory), and `diffRgbaBatch()` with automatic backend fallback.
+- **Security:** Hardened the DOM snapshot sanitizer (`dom-snapshot.ts`) to match browser tag-splitting rules and preserve CSS style sheets safely.
 - **`contextIsolation: "fresh"`:** Direct CDP now puts 2 workers in a browser instead of 16. One browser makes new contexts one at a time, so 16 workers waited for each other. Set `execution.web.maxContextsPerBrowser` to choose yourself.
 - **Headless `gpu: "auto"`:** only WebGL runs on SwiftShader now, as in Playwright. Before, every new page also started a software GL context, about 40 ms of work in the browser's one GPU process. 200 `hydrated` flows went from 38 to 14 CPU-seconds, and 200 `fresh` flows from 83 to 61.
   - **You may need new baselines** if you compare screenshots of a 2D `<canvas>`: curves and shadows inside it get slightly different pixels, the same ones Playwright draws. HTML and CSS are identical, and WebGL differs by at most one color level. `gpu: "swiftshader"` keeps the old pixels, and `webgpu: true` still uses it.

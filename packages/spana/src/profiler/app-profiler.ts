@@ -1,8 +1,7 @@
 import { ifDefined } from "../core/compact.js";
 import { ignoreBestEffortFailure } from "../core/rejections.js";
 import type { CdpSessionHandle } from "../drivers/raw-driver.js";
-import { waitForReactNativeIdle } from "./hermes.js";
-import { createProfiler, type CreateProfilerOptions } from "./index.js";
+import type { CreateProfilerOptions } from "./index.js";
 import type { AppProfiler, Profiler, ProfilerStartOptions, ProfileSource } from "./types.js";
 
 /** What `app.profiler` needs from the app. */
@@ -69,6 +68,7 @@ export function createAppProfiler(ctx: AppProfilerContext): AppProfiler {
         throw new Error("app.profiler.start(): a profile is already running; stop it first");
       const { platform, deviceId } = await ctx.device();
       const source = opts.source ?? defaultSource(platform);
+      const { createProfiler } = await import("./index.js");
       const profiler = createProfiler(profilerOptions(source, opts, ctx, platform, deviceId));
       await profiler.start();
       active = profiler;
@@ -88,6 +88,7 @@ export function createAppProfiler(ctx: AppProfilerContext): AppProfiler {
     },
     async waitForIdle(opts = {}) {
       const onWeb = !opts.evaluate && !opts.metroUrl && (await ctx.device()).platform === "web";
+      const { waitForReactNativeIdle } = await import("./hermes.js");
       await waitForReactNativeIdle(onWeb ? { ...opts, evaluate: ctx.evaluate } : opts);
     },
   };

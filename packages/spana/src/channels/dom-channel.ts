@@ -606,7 +606,12 @@ export function serializeSelectorForDom(sel: unknown): SerializedDomValue {
  */
 export const VIEW_TRANSITION_STALL_MS = 750;
 
-const SHARED_DOM_TRAVERSAL_HELPERS = `
+declare const __SPANA_DOM_HELPERS_MIN__: string | undefined;
+
+export const SHARED_DOM_TRAVERSAL_HELPERS =
+  typeof __SPANA_DOM_HELPERS_MIN__ === "string"
+    ? __SPANA_DOM_HELPERS_MIN__
+    : `
   function normWs(val) {
     return String(val == null ? "" : val).replace(/[\\s\\u00a0\\u202f]+/g, " ").trim();
   }
@@ -2956,9 +2961,9 @@ const DOM_WAIT_FOR_SELECTOR_SCRIPT_FN = `(function(sel, timeoutMs, forAction, fo
           // Content inserted between press and release moves the target away from the point: the
           // click then goes to a common ancestor. Flag it and keep listening to stop that click
           // (2.38). A target that went away, or is covered by what the press opened, is not a miss.
-          if (el.isConnected && !window.__spanaTapMissed) {
+          if (el.isConnected && !window.__spanaTapMissed && !matchTarget(e.target)) {
             var ur = el.getBoundingClientRect();
-            if ((e.clientX < ur.left || e.clientX > ur.right || e.clientY < ur.top || e.clientY > ur.bottom) && !matchTarget(e.target)) {
+            if (e.clientX < ur.left || e.clientX > ur.right || e.clientY < ur.top || e.clientY > ur.bottom) {
               e.stopImmediatePropagation();
               e.preventDefault();
               window.__spanaTapMissed = true;
@@ -2989,22 +2994,27 @@ const DOM_WAIT_FOR_SELECTOR_SCRIPT_FN = `(function(sel, timeoutMs, forAction, fo
         // asking afterwards. Without it the host still asks, so a missing call only costs time.
         // A task later, so the click's default action already ran: a navigation it started is
         // reported to the host before this is.
+        var sendLanded = function() {
+          try { if (typeof window.__spanaTapLanded === "function") window.__spanaTapLanded(String(tapGuardToken)); } catch (re) {}
+        };
         var reportLanded = function() {
-          setTimeout(function() {
-            try { if (typeof window.__spanaTapLanded === "function") window.__spanaTapLanded(String(tapGuardToken)); } catch (re) {}
-          }, 0);
+          setTimeout(sendLanded, 0);
         };
         var onEvt = function(e) {
           if (!e.isTrusted) return;
-          var hit = deepElementFromPoint(doc, e.clientX, e.clientY) || e.target;
-          if (!matchTarget(hit) && !matchTarget(e.target)) {
-            e.stopImmediatePropagation();
-            e.preventDefault();
-            window.__spanaTapMissed = true;
-            if (e.type === "click") cleanup();
-          } else if (e.type === "click") {
+          if (!matchTarget(e.target)) {
+            var hit = deepElementFromPoint(doc, e.clientX, e.clientY) || e.target;
+            if (!matchTarget(hit)) {
+              e.stopImmediatePropagation();
+              e.preventDefault();
+              window.__spanaTapMissed = true;
+              if (e.type === "click") cleanup();
+              return;
+            }
+          }
+          if (e.type === "click") {
             cleanup();
-            if (!window.__spanaTapMissed) reportLanded();
+            if (!window.__spanaTapMissed) Promise.resolve().then(sendLanded);
           }
         };
         win.addEventListener("pointerdown", onEvt, true);
@@ -3679,9 +3689,12 @@ export function buildDomFillScript(
         el.value = val;
       }
       var asyncScheduled = false;
+      var macrotaskScheduled = Boolean(el._valueTracker);
       var spyTimers = verifyDelayMs < 0 && win;
       var origSetTimeout = spyTimers ? win.setTimeout : null;
       var origRaf = spyTimers ? win.requestAnimationFrame : null;
+      var mpProto = spyTimers && typeof MessagePort === "function" ? MessagePort.prototype : null;
+      var origPostMessage = mpProto && typeof mpProto.postMessage === "function" ? mpProto.postMessage : null;
       if (spyTimers && typeof origSetTimeout === "function") {
         try {
           win.setTimeout = function(fn, delay) {
@@ -3699,6 +3712,14 @@ export function buildDomFillScript(
           };
         } catch (e) { origRaf = null; }
       }
+      if (origPostMessage && mpProto) {
+        try {
+          mpProto.postMessage = function() {
+            macrotaskScheduled = true;
+            return origPostMessage.apply(this, arguments);
+          };
+        } catch (e) { origPostMessage = null; }
+      }
       try {
         try { el.dispatchEvent(new InputEvent("input", { bubbles: true, cancelable: true, data: val, inputType: "insertText" })); }
         catch (e) { el.dispatchEvent(new Event("input", { bubbles: true, cancelable: true })); }
@@ -3706,8 +3727,9 @@ export function buildDomFillScript(
       } finally {
         if (origSetTimeout) { try { win.setTimeout = origSetTimeout; } catch (e) {} }
         if (origRaf) { try { win.requestAnimationFrame = origRaf; } catch (e) {} }
+        if (origPostMessage && mpProto) { try { mpProto.postMessage = origPostMessage; } catch (e) {} }
       }
-      return { asyncScheduled: asyncScheduled };
+      return { asyncScheduled: asyncScheduled, macrotaskScheduled: macrotaskScheduled };
     }
 
     function findEditableNow() {
@@ -3736,7 +3758,7 @@ export function buildDomFillScript(
       var writeInfo = writeValue(el);
       if (!writeInfo) return Promise.resolve(false);
       if (verifyDelayMs === 0) {
-        var syncLatest = findEditableNow() || el;
+        var syncLatest = (el && el.isConnected && String(el.value == null ? "" : el.value) === val) ? el : (findEditableNow() || el);
         if (syncLatest && syncLatest.isConnected && String(syncLatest.value == null ? "" : syncLatest.value) === val) {
           return Promise.resolve(true);
         }
@@ -3746,7 +3768,7 @@ export function buildDomFillScript(
       if (effectiveDelay <= 0) {
         return new Promise(function(resolve) {
           var check = function() {
-            var latest = findEditableNow() || el;
+            var latest = (el && el.isConnected && String(el.value == null ? "" : el.value) === val) ? el : (findEditableNow() || el);
             if (latest && latest.isConnected && String(latest.value == null ? "" : latest.value) === val) {
               resolve(true);
               return;
@@ -3757,21 +3779,23 @@ export function buildDomFillScript(
               resolve(false);
             }
           };
-          // Yield one macrotask via MessageChannel (~0.08 ms) so React 18/19 scheduler commits
-          // controlled input state before fill() resolves and subsequent key presses (e.g. Enter) run.
-          if (typeof MessageChannel === "function") {
+          // Yield one macrotask via MessageChannel when a controlled-input scheduler (e.g. React 18/19)
+          // posted a message or attached _valueTracker; otherwise flush one microtask.
+          if (writeInfo.macrotaskScheduled && typeof MessageChannel === "function") {
             var ch = new MessageChannel();
             ch.port1.onmessage = check;
             ch.port2.postMessage(0);
-          } else {
+          } else if (writeInfo.macrotaskScheduled) {
             setTimeout(check, 0);
+          } else {
+            Promise.resolve().then(check);
           }
         });
       }
       return new Promise(function(resolve) {
         // Let React/Vue microtask + scheduled reset timer settle, then verify value survived remount/re-render
         setTimeout(function() {
-          var latest = findEditableNow() || el;
+          var latest = (el && el.isConnected && String(el.value == null ? "" : el.value) === val) ? el : (findEditableNow() || el);
           if (latest && latest.isConnected && String(latest.value == null ? "" : latest.value) === val) {
             resolve(true);
             return;
@@ -4065,9 +4089,9 @@ export const SPANA_INJECTED_RUNTIME_SCRIPT =
           // Content inserted between press and release moves the target away from the point: the
           // click then goes to a common ancestor. Flag it and keep listening to stop that click
           // (2.38). A target that went away, or is covered by what the press opened, is not a miss.
-          if (el.isConnected && !window.__spanaTapMissed) {
+          if (el.isConnected && !window.__spanaTapMissed && !matchTarget(e.target)) {
             var ur = el.getBoundingClientRect();
-            if ((e.clientX < ur.left || e.clientX > ur.right || e.clientY < ur.top || e.clientY > ur.bottom) && !matchTarget(e.target)) {
+            if (e.clientX < ur.left || e.clientX > ur.right || e.clientY < ur.top || e.clientY > ur.bottom) {
               e.stopImmediatePropagation();
               e.preventDefault();
               window.__spanaTapMissed = true;
@@ -4098,22 +4122,27 @@ export const SPANA_INJECTED_RUNTIME_SCRIPT =
         // asking afterwards. Without it the host still asks, so a missing call only costs time.
         // A task later, so the click's default action already ran: a navigation it started is
         // reported to the host before this is.
+        var sendLanded = function() {
+          try { if (typeof window.__spanaTapLanded === "function") window.__spanaTapLanded(String(tapGuardToken)); } catch (re) {}
+        };
         var reportLanded = function() {
-          setTimeout(function() {
-            try { if (typeof window.__spanaTapLanded === "function") window.__spanaTapLanded(String(tapGuardToken)); } catch (re) {}
-          }, 0);
+          setTimeout(sendLanded, 0);
         };
         var onEvt = function(e) {
           if (!e.isTrusted) return;
-          var hit = deepElementFromPoint(doc, e.clientX, e.clientY) || e.target;
-          if (!matchTarget(hit) && !matchTarget(e.target)) {
-            e.stopImmediatePropagation();
-            e.preventDefault();
-            window.__spanaTapMissed = true;
-            if (e.type === "click") cleanup();
-          } else if (e.type === "click") {
+          if (!matchTarget(e.target)) {
+            var hit = deepElementFromPoint(doc, e.clientX, e.clientY) || e.target;
+            if (!matchTarget(hit)) {
+              e.stopImmediatePropagation();
+              e.preventDefault();
+              window.__spanaTapMissed = true;
+              if (e.type === "click") cleanup();
+              return;
+            }
+          }
+          if (e.type === "click") {
             cleanup();
-            if (!window.__spanaTapMissed) reportLanded();
+            if (!window.__spanaTapMissed) Promise.resolve().then(sendLanded);
           }
         };
         win.addEventListener("pointerdown", onEvt, true);
@@ -4644,9 +4673,12 @@ export const SPANA_INJECTED_RUNTIME_SCRIPT =
         el.value = val;
       }
       var asyncScheduled = false;
+      var macrotaskScheduled = Boolean(el._valueTracker);
       var spyTimers = verifyDelayMs < 0 && win;
       var origSetTimeout = spyTimers ? win.setTimeout : null;
       var origRaf = spyTimers ? win.requestAnimationFrame : null;
+      var mpProto = spyTimers && typeof MessagePort === "function" ? MessagePort.prototype : null;
+      var origPostMessage = mpProto && typeof mpProto.postMessage === "function" ? mpProto.postMessage : null;
       if (spyTimers && typeof origSetTimeout === "function") {
         try {
           win.setTimeout = function(fn, delay) {
@@ -4664,6 +4696,14 @@ export const SPANA_INJECTED_RUNTIME_SCRIPT =
           };
         } catch (e) { origRaf = null; }
       }
+      if (origPostMessage && mpProto) {
+        try {
+          mpProto.postMessage = function() {
+            macrotaskScheduled = true;
+            return origPostMessage.apply(this, arguments);
+          };
+        } catch (e) { origPostMessage = null; }
+      }
       try {
         try { el.dispatchEvent(new InputEvent("input", { bubbles: true, cancelable: true, data: val, inputType: "insertText" })); }
         catch (e) { el.dispatchEvent(new Event("input", { bubbles: true, cancelable: true })); }
@@ -4671,8 +4711,9 @@ export const SPANA_INJECTED_RUNTIME_SCRIPT =
       } finally {
         if (origSetTimeout) { try { win.setTimeout = origSetTimeout; } catch (e) {} }
         if (origRaf) { try { win.requestAnimationFrame = origRaf; } catch (e) {} }
+        if (origPostMessage && mpProto) { try { mpProto.postMessage = origPostMessage; } catch (e) {} }
       }
-      return { asyncScheduled: asyncScheduled };
+      return { asyncScheduled: asyncScheduled, macrotaskScheduled: macrotaskScheduled };
     }
     function findEditableNow() {
       // Without a hit test, fill must still wait out a view transition: the input on screen is about
@@ -4698,7 +4739,7 @@ export const SPANA_INJECTED_RUNTIME_SCRIPT =
       var writeInfo = writeValue(el);
       if (!writeInfo) return Promise.resolve(false);
       if (verifyDelayMs === 0) {
-        var syncLatest = findEditableNow() || el;
+        var syncLatest = (el && el.isConnected && String(el.value == null ? "" : el.value) === val) ? el : (findEditableNow() || el);
         if (syncLatest && syncLatest.isConnected && String(syncLatest.value == null ? "" : syncLatest.value) === val) {
           return Promise.resolve(true);
         }
@@ -4708,7 +4749,7 @@ export const SPANA_INJECTED_RUNTIME_SCRIPT =
       if (effectiveDelay <= 0) {
         return new Promise(function(resolve) {
           var check = function() {
-            var latest = findEditableNow() || el;
+            var latest = (el && el.isConnected && String(el.value == null ? "" : el.value) === val) ? el : (findEditableNow() || el);
             if (latest && latest.isConnected && String(latest.value == null ? "" : latest.value) === val) {
               resolve(true);
               return;
@@ -4719,20 +4760,22 @@ export const SPANA_INJECTED_RUNTIME_SCRIPT =
               resolve(false);
             }
           };
-          // Yield one macrotask via MessageChannel (~0.08 ms) so React 18/19 scheduler commits
-          // controlled input state before fill() resolves and subsequent key presses (e.g. Enter) run.
-          if (typeof MessageChannel === "function") {
+          // Yield one macrotask via MessageChannel when a controlled-input scheduler (e.g. React 18/19)
+          // posted a message or attached _valueTracker; otherwise flush one microtask.
+          if (writeInfo.macrotaskScheduled && typeof MessageChannel === "function") {
             var ch = new MessageChannel();
             ch.port1.onmessage = check;
             ch.port2.postMessage(0);
-          } else {
+          } else if (writeInfo.macrotaskScheduled) {
             setTimeout(check, 0);
+          } else {
+            Promise.resolve().then(check);
           }
         });
       }
       return new Promise(function(resolve) {
         setTimeout(function() {
-          var latest = findEditableNow() || el;
+          var latest = (el && el.isConnected && String(el.value == null ? "" : el.value) === val) ? el : (findEditableNow() || el);
           if (latest && latest.isConnected && String(latest.value == null ? "" : latest.value) === val) {
             resolve(true);
             return;

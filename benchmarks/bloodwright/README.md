@@ -16,6 +16,24 @@ offline container, host load 2–5.
 
 Blood Browser rows: 9 rounds. Chromium rows: 5 rounds. Bold is the fastest fresh-context tool.
 
+## Follow-up pass on Blood Browser 0.1.12 (2026-12-29)
+
+After landing the direct Promise hot path (bypassing Effect fibers for web actions/assertions),
+splitting `flow-core` (`1,562 → 71.8 KB`), lazy-loading cold modules (`pngjs`, `trace-viewer`,
+`video-recorder`, `cdp-har`, `hermes`, `failure-bundle`), minifying shared DOM helpers, skipping
+redundant post-fill DOM rescans and tap-guard hit-tests, and updating Blood Browser to `0.1.12`
+(7 interleaved rounds, same Ryzen 7 255 8-CPU offline container, load 3.4):
+
+| Browser              | Workers | Spana `6453d04` (Bun) | Spana new (Bun) | Spana new (Node) | bloodwright (Node) |
+| -------------------- | ------: | --------------------: | --------------: | ---------------: | -----------------: |
+| Blood Browser 0.1.12 |       1 |                   693 |             610 |              694 |            **583** |
+| Blood Browser 0.1.12 |       2 |                   444 |         **393** |              417 |                496 |
+| Blood Browser 0.1.12 |       4 |                   361 |         **327** |              363 |                440 |
+
+- **1 worker:** gap to `bloodwright` dropped from **110 ms → 27 ms** (`693 → 610 ms`, `-12%`, best `587 ms`).
+- **2 workers:** **393 ms** vs `496 ms` (**26.2% faster**; Node `417 ms` also beats `bloodwright` by `79 ms`).
+- **4 workers:** **327 ms** vs `440 ms` (**34.6% faster**; Node `363 ms` also beats `bloodwright` by `77 ms`).
+
 **Where bloodwright still wins:** one worker on Blood Browser, by about 120 ms (2 ms per test).
 Spana starts faster and loses the time inside each test. In one traced run each, a test took 11.3 ms
 on average against 7.6 ms (navigation to navigation; tracing adds a little to both).
