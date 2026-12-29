@@ -380,9 +380,14 @@ function intersectBranchMatches(
   return flat.filter((element) => sets.every((branch) => branch.has(element)));
 }
 
-function evaluateSimpleSelectorSet(root: Element, selector: Selector): Element[] {
+function evaluateSimpleSelectorSet(
+  root: Element,
+  selector: Selector,
+  visiting: Set<object>,
+  depth: number,
+): Element[] {
   const skipAriaHidden = shouldSkipAriaHidden(selector);
-  const matcher = compileSelectorMatcher(selector);
+  const matcher = compileSelectorMatcher(selector, visiting, depth);
   const stopOnFirst = isFirstOnlySelector(selector);
   const matched: Element[] = [];
   const stack: Element[] = [root];
@@ -401,13 +406,13 @@ function evaluateSimpleSelectorSet(root: Element, selector: Selector): Element[]
 
 function evaluateSelectorSet(
   root: Element,
-  flat: readonly Element[],
+  getFlat: () => readonly Element[],
   selector: Selector,
   visiting: Set<object>,
   depth: number,
 ): Element[] {
   if (!isOperativeCompositionSelector(selector)) {
-    return evaluateSimpleSelectorSet(root, selector);
+    return evaluateSimpleSelectorSet(root, selector, visiting, depth);
   }
   if (visiting.has(selector) || depth >= 128) return [];
 
@@ -419,12 +424,13 @@ function evaluateSelectorSet(
         : "allOf" in selector && Array.isArray(selector.allOf)
           ? selector.allOf
           : []
-    ).map((branch) => evaluateSelectorSet(root, flat, branch, visiting, depth + 1));
+    ).map((branch) => evaluateSelectorSet(root, getFlat, branch, visiting, depth + 1));
+    const flat = branches.length > 0 ? getFlat() : [];
     let matched =
       "anyOf" in selector && Array.isArray(selector.anyOf)
         ? unionBranchMatches(flat, branches)
         : intersectBranchMatches(flat, branches);
-    const modifierChecks = compileModifierChecks(selector, visiting, depth + 1);
+    const modifierChecks = compileModifierChecks(selector, visiting, depth);
     if (modifierChecks.length > 0) {
       matched = matched.filter((element) => modifierChecks.every((check) => check(element)));
     }
@@ -436,7 +442,9 @@ function evaluateSelectorSet(
 
 /** Find all elements matching a selector */
 export function findElements(root: Element, selector: Selector): Element[] {
-  return evaluateSelectorSet(root, flattenElements(root), selector, new Set(), 0);
+  let flat: Element[] | undefined;
+  const getFlat = () => (flat ??= flattenElements(root));
+  return evaluateSelectorSet(root, getFlat, selector, new Set(), 0);
 }
 
 interface ElementPath {

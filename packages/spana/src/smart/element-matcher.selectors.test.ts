@@ -234,9 +234,20 @@ describe("other selector kinds", () => {
   });
 
   test("composition evaluation stops at the nested selector depth limit", () => {
-    let selector: Selector = { testID: "target" };
-    for (let i = 0; i < 130; i += 1) selector = { allOf: [selector] };
-    expect(findElements(tree(el({ id: "target" })), selector)).toEqual([]);
+    const target = el({ id: "target", children: [el({ id: "child" })] });
+    const root = tree(target);
+    let atLimitMinusOne: Selector = { testID: "target" };
+    for (let i = 0; i < 127; i += 1) atLimitMinusOne = { allOf: [atLimitMinusOne] };
+    const atLimit: Selector = { allOf: [atLimitMinusOne] };
+    expect(matchesSelector(target, atLimitMinusOne)).toBe(true);
+    expect(ids(findElements(root, atLimitMinusOne))).toEqual(["target"]);
+    expect(matchesSelector(target, atLimit)).toBe(false);
+    expect(findElements(root, atLimit)).toEqual([]);
+
+    let withModifier: Selector = { allOf: [{ testID: "target" }], has: { testID: "child" } };
+    for (let i = 0; i < 126; i += 1) withModifier = { allOf: [withModifier] };
+    expect(matchesSelector(target, withModifier)).toBe(true);
+    expect(ids(findElements(root, withModifier))).toEqual(["target"]);
   });
 
   test("point includes the edges of the bounds", () => {

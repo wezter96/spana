@@ -443,6 +443,7 @@ describe("parseBinaryPlist edge cases", () => {
       [0x23],
       [0x33],
       [0x83],
+      [0x4f],
       [0x4f, 0x10],
     ]) {
       expect(() => parseBinaryPlist(single(obj))).toThrow(

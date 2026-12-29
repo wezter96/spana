@@ -103,6 +103,7 @@ function readLength(
   if (info !== 0x0f) {
     return { length: info, nextOffset: offset };
   }
+  validateObjectPayload(offset - 1, offset, 1, objectTableOffset);
   const intMarker = buf.readUInt8(offset);
   if ((intMarker & 0xf0) !== 0x10) {
     throw new Error(
