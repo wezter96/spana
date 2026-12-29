@@ -174,6 +174,25 @@ describe("Appium client", () => {
     expect(calls[1]?.body).toBe("");
   });
 
+  test("Android keyboard visibility rejects non-boolean Appium responses", async () => {
+    queue.push(
+      { body: { value: { sessionId: "s-keyboard-bad", capabilities: {} } } },
+      { body: { value: "false" } },
+      { body: { value: null } },
+    );
+    const client = new AppiumClient(baseUrl);
+    await client.createSession({ platformName: "Android" });
+    const driver = await runEffectPromise(createAppiumAndroidDriver(client));
+    if (!driver.isKeyboardShown) throw new Error("Expected keyboard visibility capability");
+
+    await expect(runEffectPromise(driver.isKeyboardShown)).rejects.toThrow(
+      "Expected boolean from is_keyboard_shown",
+    );
+    await expect(runEffectPromise(driver.isKeyboardShown)).rejects.toThrow(
+      "Expected boolean from is_keyboard_shown",
+    );
+  });
+
   test("surfaces W3C errors from non-200 responses", async () => {
     queue.push(
       { body: { value: { sessionId: "s-3", capabilities: {} } } },

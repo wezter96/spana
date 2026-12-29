@@ -594,18 +594,33 @@ export function createCoordinator<T extends string = string, R extends string = 
       return { supported: true, error: result.failure };
     });
 
+  const KEYBOARD_DISMISS_VERIFY_TIMEOUT_MS = 1_000;
+  const KEYBOARD_DISMISS_VERIFY_POLL_MS = 100;
+
   const verifyKeyboardGone = (
     action: "hideKeyboard()" | "back()",
   ): Effect.Effect<void, DriverError> =>
     Effect.gen(function* () {
-      const probe = yield* probeKeyboardShown();
-      if (!probe.supported || probe.shown === false) return undefined;
-      return yield* new DriverError({
-        message:
-          probe.shown === true
-            ? `${action} reported success but the keyboard is still visible`
-            : `${action} succeeded but keyboard dismissal could not be verified`,
-      });
+      const deadline = Date.now() + KEYBOARD_DISMISS_VERIFY_TIMEOUT_MS;
+      while (true) {
+        const probe = yield* probeKeyboardShown();
+        if (!probe.supported || probe.shown === false) return undefined;
+        if (probe.shown !== true) {
+          const detail = probe.error?.message ?? "unknown probe error";
+          return yield* new DriverError({
+            message: `${action} succeeded but keyboard dismissal could not be verified: ${detail}`,
+          });
+        }
+        const remainingMs = deadline - Date.now();
+        if (remainingMs <= 0) {
+          return yield* new DriverError({
+            message: `${action} reported success but the keyboard is still visible`,
+          });
+        }
+        yield* Effect.sleep(
+          Duration.millis(Math.min(KEYBOARD_DISMISS_VERIFY_POLL_MS, remainingMs)),
+        );
+      }
     });
 
   const dismissKeyboardWithDriver = (): Effect.Effect<void, DriverError> =>
@@ -634,9 +649,7 @@ export function createCoordinator<T extends string = string, R extends string = 
       }
       yield* driver.back;
       yield* afterMutation();
-      if (initial.supported) {
-        yield* verifyKeyboardGone("back()");
-      }
+      yield* verifyKeyboardGone("back()");
       return undefined;
     });
 
@@ -1968,11 +1981,7 @@ export function createCoordinator<T extends string = string, R extends string = 
         yield* afterMutation();
       }),
 
-    hideKeyboard: (): Effect.Effect<void, DriverError> =>
-      Effect.gen(function* () {
-        yield* driver.hideKeyboard;
-        cache.invalidate();
-      }),
+    hideKeyboard: (): Effect.Effect<void, DriverError> => dismissKeyboardWithDriver(),
 
     dismissKeyboard: (opts?: DismissKeyboardOptions): Effect.Effect<void, DriverError> =>
       Effect.gen(function* () {

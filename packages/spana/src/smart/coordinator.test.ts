@@ -299,10 +299,10 @@ describe("coordinator", () => {
     expect(keyboardReads).toBe(3);
   });
 
-  test("dismissKeyboard falls back to back when hideKeyboard leaves the keyboard visible", async () => {
+  test("dismissKeyboard waits for async hideKeyboard dismissal before falling back to back", async () => {
     let hideCalls = 0;
     const backCalls: number[] = [];
-    const keyboardStates = [true, true, true, false];
+    const keyboardStates = [true, true, false];
     let keyboardReads = 0;
     const { driver } = createDriver([createElement()], {
       getDeviceInfo: Effect.succeed({
@@ -327,8 +327,55 @@ describe("coordinator", () => {
     await runEffectPromise(coordinator.dismissKeyboard());
 
     expect(hideCalls).toBe(1);
+    expect(backCalls).toEqual([]);
+    expect(keyboardReads).toBe(3);
+  });
+
+  test("dismissKeyboard falls back to back when hideKeyboard leaves the keyboard visible", async () => {
+    let hideCalls = 0;
+    const backCalls: number[] = [];
+    let keyboardShown = true;
+    const { driver } = createDriver([createElement()], {
+      getDeviceInfo: Effect.succeed({
+        ...deviceInfo,
+        platform: "android",
+        driverType: "uiautomator2",
+      }),
+      hideKeyboard: Effect.sync(() => {
+        hideCalls += 1;
+      }),
+      isKeyboardShown: Effect.sync(() => keyboardShown),
+      back: Effect.sync(() => {
+        backCalls.push(1);
+        keyboardShown = false;
+      }),
+    });
+    const coordinator = createCoordinator(driver, { parse });
+
+    await runEffectPromise(coordinator.dismissKeyboard());
+
+    expect(hideCalls).toBe(1);
     expect(backCalls).toEqual([1]);
-    expect(keyboardReads).toBe(4);
+  });
+
+  test("hideKeyboard verifies dismissal and includes probe error details", async () => {
+    let probeCalls = 0;
+    const { driver } = createDriver([createElement()], {
+      isKeyboardShown: Effect.suspend(() => {
+        probeCalls += 1;
+        return probeCalls === 1
+          ? Effect.succeed(true)
+          : Effect.fail(new DriverError({ message: "adb timed out" }));
+      }),
+    });
+    const coordinator = createCoordinator(driver, { parse });
+
+    const result = await runEffectPromise(Effect.result(coordinator.hideKeyboard()));
+
+    expect(unwrapFailure(result).message).toContain(
+      "hideKeyboard() succeeded but keyboard dismissal could not be verified: adb timed out",
+    );
+    expect(probeCalls).toBe(2);
   });
 
   test("dismissKeyboard fails when a visible keyboard remains after the fallback", async () => {

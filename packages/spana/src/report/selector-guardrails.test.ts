@@ -68,6 +68,7 @@ describe("selector guardrails", () => {
   test("systemUI labels are exempt from text-heavy counting", () => {
     const steps: StepResult[] = [
       { command: "tap", selector: { text: "Continue" }, status: "passed", durationMs: 50 },
+      { command: "tap", selector: { text: "Save" }, status: "passed", durationMs: 50 },
       {
         command: "tap",
         selector: { text: "Allow", systemUI: true },
@@ -75,9 +76,9 @@ describe("selector guardrails", () => {
         durationMs: 50,
       },
       { command: "tap", selector: { testID: "btn" }, status: "passed", durationMs: 50 },
-      { command: "tap", selector: { testID: "next" }, status: "passed", durationMs: 50 },
     ];
 
+    // 2/4 regular text selectors is not text-heavy; without the systemUI exemption it would be 3/4.
     expect(analyzeStepQuality(steps).some((w) => w.rule === "text-heavy")).toBe(false);
   });
 

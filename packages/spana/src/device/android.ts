@@ -230,11 +230,6 @@ export function hiddenApiPolicyCommand(action: "put" | "delete"): string {
   ).join("; ");
 }
 
-/**
- * App lifecycle state in one `adb shell` call. The script always exits 0, since `pidof` and
- * `grep` exit 1 on no match and adb would turn that into a thrown error.
- */
-
 function parseAndroidInputShown(output: string): boolean {
   const match = /(?:^|\s)mInputShown=(true|false)(?=\s|$)/m.exec(output);
   if (!match?.[1]) {
@@ -256,15 +251,19 @@ function legacyInputTargetOwnership(output: string, packageName: string): boolea
   return target === undefined ? undefined : packageOwnerPattern(packageName).test(target);
 }
 
-function containsPackageComponent(line: string): boolean {
-  return /[A-Za-z_][\w]*(?:\.[A-Za-z_][\w]*)+\//.test(line);
+function isOpaquePopupFocus(line: string): boolean {
+  return /\bPopupWindow:/.test(line);
 }
 
 function focusedWindowOwnership(output: string, packageName: string): boolean {
   const owner = packageOwnerPattern(packageName);
   const currentFocus = [...output.matchAll(/^\s*mCurrentFocus=.*$/gm)].map((match) => match[0]);
-  if (currentFocus.some((line) => owner.test(line))) return true;
-  if (currentFocus.some(containsPackageComponent)) return false;
+  if (currentFocus.length > 0) {
+    if (currentFocus.some((line) => owner.test(line))) return true;
+    // Allow fallback to mFocusedApp only for opaque PopupWindow titles; system overlays
+    // (NotificationShade, StatusBar, null) do not contain a pkg/cls component.
+    if (currentFocus.some((line) => !isOpaquePopupFocus(line))) return false;
+  }
 
   const focusedApp = [...output.matchAll(/^\s*mFocusedApp=.*$/gm)].map((match) => match[0]);
   if (focusedApp.length > 0) {
@@ -292,6 +291,10 @@ export function adbKeyboardShown(
   );
 }
 
+/**
+ * App lifecycle state in one `adb shell` call. The script always exits 0, since `pidof` and
+ * `grep` exit 1 on no match and adb would turn that into a thrown error.
+ */
 export function adbAppState(
   serial: string,
   packageName: string,

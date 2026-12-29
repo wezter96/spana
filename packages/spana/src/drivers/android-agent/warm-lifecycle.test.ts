@@ -288,16 +288,49 @@ describe("batched adb calls", () => {
       `  mCurrentFocus=Window{12abc u0 PopupWindow:deadbeef}\n  mFocusedApp=AppWindowToken{1 token=Token{2 ActivityRecord{3 u0 ${PKG}/.MainActivity}}}\n`,
     );
     expect(adbKeyboardShown("emulator-5554", PKG, editablePopup.deps)).toBe(true);
+
+    for (const overlay of [
+      "Window{12abc u0 NotificationShade}",
+      "Window{12abc u0 StatusBar}",
+      "Window{12abc u0 com.android.systemui}",
+      "null",
+    ]) {
+      const overlayFocus = fakeAdb(
+        inputMethod,
+        `  mCurrentFocus=${overlay}\n  mFocusedApp=AppWindowToken{1 token=Token{2 ActivityRecord{3 u0 ${PKG}/.MainActivity}}}\n`,
+      );
+      expect(adbKeyboardShown("emulator-5554", PKG, overlayFocus.deps)).toBe(false);
+    }
   });
 
-  test("adbKeyboardShown rejects ambiguous or missing dumpsys keyboard state", () => {
+  test("adbKeyboardShown rejects ambiguous, missing, or failing dumpsys keyboard state", () => {
     const missingShown = fakeAdb("Input Method List:\n  mShowExplicitlyRequested=false\n");
     expect(() => adbKeyboardShown("emulator-5554", PKG, missingShown.deps)).toThrow("mInputShown");
 
+    const malformedShown = fakeAdb("  mInputShown=maybe\n");
+    expect(() => adbKeyboardShown("emulator-5554", PKG, malformedShown.deps)).toThrow(
+      "mInputShown",
+    );
+
     const missingTarget = fakeAdb(`mInputMethodTarget=1 ${PKG}/.Main\n  mInputShown=true\n`);
     expect(() => adbKeyboardShown("emulator-5554", PKG, missingTarget.deps)).not.toThrow();
+
     const ambiguous = fakeAdb("mInputShown=true\n");
     expect(() => adbKeyboardShown("emulator-5554", PKG, ambiguous.deps)).toThrow("focused window");
+
+    const emptyPkg = fakeAdb("mInputShown=true\n");
+    expect(() => adbKeyboardShown("emulator-5554", "", emptyPkg.deps)).toThrow(
+      "Invalid Android package name",
+    );
+
+    expect(() =>
+      adbKeyboardShown("emulator-5554", PKG, {
+        adbPath: () => "adb",
+        command: () => {
+          throw new Error("device offline");
+        },
+      }),
+    ).toThrow("device offline");
   });
 
   test("adbAppState rejects a package name that could inject shell", () => {
