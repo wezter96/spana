@@ -48,9 +48,17 @@ describe("createRedactor", () => {
     expect(r.redact("Password validation failed")).toBe("Password validation failed");
     expect(r.redact("password validation failed")).toBe("password validation failed");
     expect(r.redact("password abcdefgh trailing")).toBe("password abcdefgh trailing");
-    expect(r.redact("password abcdefghijklmno")).toBe("password ***");
-    expect(r.redact("apiKey abcdefghijklmno")).toBe("apiKey ***");
-    expect(r.redact("key abcdefghijklmnop")).toBe("key ***");
+    expect(r.redact("Password requirements")).toBe("Password requirements");
+    expect(r.redact("password abcdefghijklmno")).toBe("password abcdefghijklmno");
+    expect(r.redact("password abcdefghijklmno", undefined, { consoleArgumentCount: 2 })).toBe(
+      "password ***",
+    );
+    expect(r.redact("apiKey abcdefghijklmno", undefined, { consoleArgumentCount: 2 })).toBe(
+      "apiKey ***",
+    );
+    expect(r.redact("key abcdefghijklmnop", undefined, { consoleArgumentCount: 2 })).toBe(
+      "key ***",
+    );
     expect(r.redact("token=ab12cd34ef56.gh78ij90kl12.mn34op56qr78")).toBe("token=***");
     expect(r.redact("authToken=ab12cd34ef56.gh78ij90kl12.mn34op56qr78")).toBe("authToken=***");
     expect(r.redact("key: checkout.payment.submit")).toBe("key: checkout.payment.submit");

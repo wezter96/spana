@@ -1094,6 +1094,7 @@ function installConsoleInterceptor(
       consoleLogs.push({
         type: level,
         text: args.map((a) => (typeof a === "string" ? a : JSON.stringify(a))).join(" "),
+        argumentCount: args.length,
       });
       return bound(...args);
     };

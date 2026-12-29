@@ -5,9 +5,13 @@ import { Effect } from "effect";
 const capacity = 500;
 const important = new Set(["warn", "warning", "error", "assert"]);
 const redact = (text: string) => browserRedactor.redact(text);
+const redactConsoleText = (entry: BrowserConsoleLog) =>
+  entry.argumentCount === undefined
+    ? redact(entry.text)
+    : browserRedactor.redact(entry.text, undefined, { consoleArgumentCount: entry.argumentCount });
 
 export function maskLog(entry: BrowserConsoleLog): BrowserConsoleLog {
-  const log = { ...entry, text: redact(entry.text) };
+  const log = { ...entry, text: redactConsoleText(entry) };
   if (entry.location) {
     log.location = { ...entry.location };
     if (entry.location.url) log.location.url = redact(entry.location.url);

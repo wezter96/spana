@@ -167,6 +167,10 @@ export const makeElectronDriver = Effect.fn("Spana.makeElectronDriver")(function
       browserLogs.log({
         type: msg.type(),
         text: msg.text(),
+        ...ifDefined(
+          typeof msg.args === "function" ? msg.args().length : undefined,
+          (argumentCount) => ({ argumentCount }),
+        ),
         ...whenObj(loc.url, { location: loc }),
       });
     });

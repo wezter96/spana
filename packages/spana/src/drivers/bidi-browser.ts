@@ -894,9 +894,13 @@ const makeBidiBrowserDriver = Effect.fn("Spana.makeBidiBrowserDriver")(function*
       if (type === "javascript" && level === "error") {
         jsErrors.push({ message: text });
       } else {
+        const args = params["args"];
         consoleLogs.push({
           type: level,
           text,
+          ...ifDefined(Array.isArray(args) ? args.length : undefined, (argumentCount) => ({
+            argumentCount,
+          })),
           timestampMs: Date.now(),
         });
       }

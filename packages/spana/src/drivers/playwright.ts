@@ -1605,6 +1605,7 @@ export const makePlaywrightDriver: (
         const entry: BrowserConsoleLog = {
           type: message.type(),
           text: message.text(),
+          argumentCount: message.args().length,
           timestampMs: Date.now(),
         };
 

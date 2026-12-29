@@ -140,6 +140,8 @@ export interface BrowserConsoleLog {
   type: string;
   text: string;
   location?: BrowserConsoleLogLocation;
+  /** Number of arguments passed to the original console call when the driver can observe it. */
+  argumentCount?: number;
   /** Node wall clock when the log arrived (the page's `Date` may be faked by `clock.install`). */
   timestampMs?: number;
 }

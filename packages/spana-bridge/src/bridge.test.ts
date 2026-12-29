@@ -273,7 +273,9 @@ describe("spana-bridge client", () => {
 
     env.fakeWin.console.error("boom", 500);
     env.fakeWin.emit("error", { message: "Uncaught TypeError", error: { name: "TypeError" } });
-    expect(bridge.getConsoleLogs()).toEqual([{ type: "error", text: "boom 500" }]);
+    expect(bridge.getConsoleLogs()).toEqual([
+      { type: "error", text: "boom 500", argumentCount: 2 },
+    ]);
     expect(bridge.getJSErrors()[0]?.message).toBe("Uncaught TypeError");
 
     bridge.clearNetworkMocks();

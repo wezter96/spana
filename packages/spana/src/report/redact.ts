@@ -249,7 +249,7 @@ function matchAt(pattern: RegExp, input: string, index: number): string | undefi
   return pattern.exec(input)?.[0];
 }
 
-function redactKeyValueSecrets(input: string): string {
+function redactKeyValueSecrets(input: string, consoleArgumentCount?: number): string {
   KEY_TOKEN_PATTERN.lastIndex = 0;
   let output = "";
   let cursor = 0;
@@ -274,10 +274,12 @@ function redactKeyValueSecrets(input: string): string {
       );
       const longEnough = confidence === "high" ? value.length >= 8 : value.length >= 16;
       const explicitKeyValueDelimiter = separator !== undefined && /[=:]/.test(separator);
-      // Console drivers flatten separate arguments with spaces. Treat a credential label
-      // followed by one terminal token as key/value, but not whitespace in the middle of
-      // prose such as "Password validation failed".
+      // Console drivers flatten separate arguments with spaces. Only multi-argument console
+      // entries may treat a terminal whitespace-delimited token as key/value; a single string
+      // such as "Password requirements" stays prose.
       const terminalSpaceDelimitedValue =
+        consoleArgumentCount !== undefined &&
+        consoleArgumentCount > 1 &&
         separator !== undefined &&
         !explicitKeyValueDelimiter &&
         /^\s+$/.test(separator) &&
@@ -331,9 +333,14 @@ export interface RedactorConfig {
   disabled?: boolean;
 }
 
+export interface RedactOptions {
+  /** Argument count of a browser console call when `input` is its flattened text. */
+  consoleArgumentCount?: number;
+}
+
 export interface Redactor {
   /** Redact sensitive content from a string. */
-  redact(input: string, mode?: "literals" | "url"): string;
+  redact(input: string, mode?: "literals" | "url", options?: RedactOptions): string;
   /** Register an additional literal secret to redact. Set force to skip length check. */
   addSecret(secret: string, force?: boolean): void;
 }
@@ -356,7 +363,7 @@ export function createRedactor(config?: RedactorConfig): Redactor {
     }
   }
 
-  function redact(input: string, mode?: "literals" | "url"): string {
+  function redact(input: string, mode?: "literals" | "url", options?: RedactOptions): string {
     let result = input;
 
     // Redact literal secrets (longest first to avoid partial matches)
@@ -386,7 +393,7 @@ export function createRedactor(config?: RedactorConfig): Redactor {
       pattern.lastIndex = 0;
       result = result.replace(pattern, REDACTED);
     }
-    result = redactKeyValueSecrets(result);
+    result = redactKeyValueSecrets(result, options?.consoleArgumentCount);
 
     // Apply custom patterns
     for (const pattern of customPatterns) {
