@@ -409,6 +409,38 @@ describe("standalone direct WebDriver BiDi Firefox driver", () => {
     expect(mock.commands.some((c) => c.method === "session.end")).toBe(true);
   });
 
+  it("masks credentials from Firefox console and JavaScript error summaries", async () => {
+    const mock = createMockBidiServer();
+    servers.push(mock);
+
+    const driver = await runEffectPromise(createBidiBrowserDriver({ wsEndpoint: mock.wsEndpoint }));
+    mock.emitEvent("log.entryAdded", {
+      type: "console",
+      level: "error",
+      text: "password abcdefghijklmno",
+      args: [
+        { type: "string", value: "password" },
+        { type: "string", value: "abcdefghijklmno" },
+      ],
+    });
+    mock.emitEvent("log.entryAdded", {
+      type: "javascript",
+      level: "error",
+      text: "token=ab12cd34ef56gh78",
+    });
+    // Await a later command response: BiDi websocket ordering then guarantees the earlier events were processed.
+    expect(await runEffectPromise(driver.evaluate<boolean>("true"))).toBe(true);
+
+    expect(await runEffectPromise(driver.getConsoleLogs())).toEqual([
+      expect.objectContaining({ text: "password ***", argumentCount: 2 }),
+    ]);
+    expect(await runEffectPromise(driver.getJSErrors())).toEqual([
+      expect.objectContaining({ message: "token=***" }),
+    ]);
+
+    await runEffectPromise(driver.killApp(""));
+  });
+
   it("intercepts requests via network.addIntercept for mockNetwork and blockNetwork", async () => {
     const mock = createMockBidiServer();
     servers.push(mock);
