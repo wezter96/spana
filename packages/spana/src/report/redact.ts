@@ -17,8 +17,16 @@ const builtinPatterns: RegExp[] = [
   // Authorization headers: Basic xxx or Bearer xxx (including JWTs with dots)
   /(?<=(?:Authorization|authorization)[:\s]+(?:Basic|Bearer)\s+)[A-Za-z0-9+/=_.-]+/g,
   // bs://app-id references are not secrets, but bstack access keys look like hex strings after ':'
-  // Generic API key patterns: long hex/base64 strings following common key names
-  /(?<=(?:key|token|secret|password|apiKey|api_key|accessKey|access_key)[=:\s"']+)[A-Za-z0-9+/=_-]{16,}/gi,
+  // JWTs after common key names: the three-part eyJ shape is credential-shaped even
+  // when the key label is as ambiguous as "key".
+  /(?<=(?:key|token|secret|password|apiKey|api_key|accessKey|access_key)[=:\s"']+)eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+/gi,
+  // Dotted opaque values after high-confidence secret labels. Plain "key" and UI
+  // design/theme tokens are excluded so public identifiers such as
+  // checkout.payment.submit and designToken: color.background.primary remain assertable.
+  /(?<=(?:(?<!(?:design|theme|style|color|font|spacing)[_-]?)token|secret|password|(?:api|access|auth|session|private|secret|signing|master|encryption|recovery|(?:password[_-]?)?reset)[_-]?key)[=:\s"']+)(?=[A-Za-z0-9+/=_.-]{16,})[A-Za-z0-9+/=_.-]*\.[A-Za-z0-9+/=_.-]+/gi,
+  // Generic API key patterns: long hex/base64 strings following common key names.
+  // A trailing dot means this is a dotted value handled by the narrower rules above.
+  /(?<=(?:key|token|secret|password|apiKey|api_key|accessKey|access_key)[=:\s"']+)[A-Za-z0-9+/=_-]{16,}(?![A-Za-z0-9+/=_.-])/gi,
 ];
 
 /** Environment variable name patterns that indicate secrets. */

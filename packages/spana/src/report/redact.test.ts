@@ -32,6 +32,28 @@ describe("createRedactor", () => {
     expect(r.redact('access_key: "ABCDEFGHIJKLMNOP"')).toBe('access_key: "***"');
   });
 
+  it("redacts JWT key values without masking dotted public identifiers", () => {
+    const r = createRedactor({ redactEnv: false });
+    expect(r.redact("token=eyJhbGciOiJIUzI1NiJ9.payload.signature")).toBe("token=***");
+    expect(r.redact("token=ab12cd34ef56.gh78ij90kl12.mn34op56qr78")).toBe("token=***");
+    expect(r.redact("authToken=ab12cd34ef56.gh78ij90kl12.mn34op56qr78")).toBe("authToken=***");
+    expect(r.redact("key: checkout.payment.submit")).toBe("key: checkout.payment.submit");
+    expect(r.redact("designToken: color.background.primary")).toBe(
+      "designToken: color.background.primary",
+    );
+    expect(r.redact("design_token: color.background.primary")).toBe(
+      "design_token: color.background.primary",
+    );
+    expect(r.redact("private_key=ABCDEFGHIJKLMNOP")).toBe("private_key=***");
+    expect(r.redact("client_secret=ABCDEFGHIJKLMNOP")).toBe("client_secret=***");
+    expect(r.redact("db_password=ABCDEFGHIJKLMNOP")).toBe("db_password=***");
+    expect(r.redact("oauth_token=ABCDEFGHIJKLMNOP")).toBe("oauth_token=***");
+    expect(r.redact("client_secret=ab12cd34ef56.gh78ij90kl12.mn34op56qr78")).toBe(
+      "client_secret=***",
+    );
+    expect(r.redact("private_key=eyJhbGciOiJIUzI1NiJ9.payload.signature")).toBe("private_key=***");
+  });
+
   it("redacts literal secrets added via addSecret", () => {
     const r = createRedactor({ redactEnv: false });
     r.addSecret("my-super-secret-key");

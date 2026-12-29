@@ -1,8 +1,9 @@
 import { Option, Schema } from "effect";
-import { writeFileSync, readFileSync, existsSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join, basename } from "node:path";
 import { ifDefined, ifTruthy } from "../core/compact.js";
 import { isRecord } from "../core/type-guards.js";
+import { browserRedactor } from "./redact.js";
 import type { StepResult, FlowError, Attachment } from "./types.js";
 
 interface BundleStep {
@@ -239,7 +240,10 @@ function toBundleStep(
     durationMs: entry.durationMs,
   };
   return includeError
-    ? { ...base, ...ifDefined(entry.error, (defined) => ({ error: defined })) }
+    ? {
+        ...base,
+        ...ifDefined(entry.error, (defined) => ({ error: browserRedactor.redact(defined) })),
+      }
     : base;
 }
 
@@ -268,6 +272,14 @@ function readOptionalFile(path: string): string | null {
     }
   }
   return content;
+}
+
+const MAX_DIAGNOSTIC_ENTRY_CHARS = 500;
+
+function sanitizeDiagnosticText(text: string): string {
+  const redacted = browserRedactor.redact(text);
+  if (redacted.length <= MAX_DIAGNOSTIC_ENTRY_CHARS) return redacted;
+  return `${redacted.slice(0, MAX_DIAGNOSTIC_ENTRY_CHARS)}... truncated`;
 }
 
 function buildSelectorContext(
@@ -323,7 +335,7 @@ function parseConsoleLogDiagnostics(consolePath: string): ConsoleLogDiagnostics 
     const classified = classifyConsoleLogEntry(entry);
     if (classified.kind === "error") {
       errorCount++;
-      if (classified.text) recentErrors.push(classified.text);
+      if (classified.text) recentErrors.push(sanitizeDiagnosticText(classified.text));
     } else if (classified.kind === "warn") {
       warnCount++;
     }
@@ -351,7 +363,7 @@ function parseJsErrorDiagnostics(jsErrPath: string): JsErrorDiagnostics {
   const recentErrors: string[] = [];
   for (const e of errs.slice(-5)) {
     const msg = formatJsErrorEntry(e);
-    if (msg) recentErrors.push(msg);
+    if (msg) recentErrors.push(sanitizeDiagnosticText(msg));
   }
   return { errorCount: errs.length, recentErrors };
 }
@@ -406,15 +418,17 @@ export function createFailureBundle(
       selector: s.selector ?? null,
       durationMs: s.durationMs,
       status: s.status,
-      ...ifDefined(s.error, (v) => ({ error: v })),
+      ...ifDefined(s.error, (v) => ({ error: browserRedactor.redact(v) })),
     })),
     error: {
-      message: error.message,
+      message: browserRedactor.redact(error.message),
       category: error.category,
-      ...ifDefined(error.suggestion, (defined) => ({ suggestion: defined })),
+      ...ifDefined(error.suggestion, (defined) => ({
+        suggestion: browserRedactor.redact(defined),
+      })),
       ...ifDefined(error.errorCode, (defined) => ({ errorCode: defined })),
       ...ifTruthy(error.location, (v) => ({ location: v })),
-      ...ifTruthy(error.codeFrame, (v) => ({ codeFrame: v })),
+      ...ifTruthy(error.codeFrame, (v) => ({ codeFrame: browserRedactor.redact(v) })),
     },
     ...ifDefined(selectorContext, (value) => ({ selectorContext: value })),
     ...ifTruthy(runtimeDiagnostics, (v) => ({ runtimeDiagnostics: v })),
