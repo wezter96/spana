@@ -10,23 +10,142 @@
 
 const REDACTED = "***";
 
+const KEY_TOKEN_PATTERN = /[A-Za-z][A-Za-z0-9_.-]*/g;
+const KEY_SEPARATOR_CHARS = /[=:\s"']+/y;
+const KEY_VALUE_CHARS = /[A-Za-z0-9+/=_.-]+/y;
+const JWT_SHAPE = /^eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/;
+const EXACT_CREDENTIAL_LABELS = new Set([
+  "key",
+  "token",
+  "secret",
+  "password",
+  "apikey",
+  "accesskey",
+]);
+const CREDENTIAL_TOKEN_QUALIFIERS = new Set([
+  "auth",
+  "authentication",
+  "authorization",
+  "oauth",
+  "access",
+  "refresh",
+  "id",
+  "csrf",
+  "session",
+  "api",
+  "bearer",
+  "jwt",
+]);
+const CREDENTIAL_KEY_QUALIFIERS = new Set([
+  "api",
+  "access",
+  "auth",
+  "authentication",
+  "authorization",
+  "session",
+  "private",
+  "secret",
+  "signing",
+  "master",
+  "encryption",
+  "recovery",
+  "reset",
+  "client",
+  "oauth",
+  "ssh",
+  "database",
+  "db",
+]);
+
+function normalizeKeyLabel(key: string): string {
+  return key.toLowerCase().replaceAll(/[._-]/g, "");
+}
+
+function keyLabelWords(key: string): string[] {
+  return key
+    .replaceAll(/([A-Z]+)([A-Z][a-z])/g, "$1 $2")
+    .replaceAll(/([a-z0-9])([A-Z])/g, "$1 $2")
+    .replaceAll(/[._-]+/g, " ")
+    .toLowerCase()
+    .split(" ")
+    .filter((word) => word.length > 0);
+}
+
+function hasEmbeddedCredentialQualifier(
+  normalized: string,
+  suffix: "token" | "key",
+  qualifiers: ReadonlySet<string>,
+): boolean {
+  if (!normalized.endsWith(suffix)) return false;
+  const prefix = normalized.slice(0, -suffix.length);
+  for (const qualifier of qualifiers) {
+    if (prefix === qualifier || prefix.endsWith(qualifier)) return true;
+  }
+  return false;
+}
+
+function isCredentialKeyLabel(key: string): boolean {
+  const words = keyLabelWords(key);
+  const normalized = words.join("");
+  // Public keys are not secret merely because they are keys.
+  if (words[0] === "public" || (normalized.startsWith("public") && normalized.endsWith("key"))) {
+    return false;
+  }
+  if (EXACT_CREDENTIAL_LABELS.has(normalized)) return true;
+  // Labels ending in secret/password are credential-shaped even when qualified
+  // (`client_secret`, `db_password`); token/key need a credential qualifier so
+  // public design tokens and object keys do not become false positives.
+  const finalWord = words.at(-1);
+  if (finalWord === "secret" || finalWord === "password") return true;
+  const qualifiers = words.slice(0, -1);
+  return (
+    (finalWord === "token" && qualifiers.some((word) => CREDENTIAL_TOKEN_QUALIFIERS.has(word))) ||
+    (finalWord === "key" && qualifiers.some((word) => CREDENTIAL_KEY_QUALIFIERS.has(word))) ||
+    hasEmbeddedCredentialQualifier(normalized, "token", CREDENTIAL_TOKEN_QUALIFIERS) ||
+    hasEmbeddedCredentialQualifier(normalized, "key", CREDENTIAL_KEY_QUALIFIERS)
+  );
+}
+
+function matchAt(pattern: RegExp, input: string, index: number): string | undefined {
+  pattern.lastIndex = index;
+  return pattern.exec(input)?.[0];
+}
+
+function redactKeyValueSecrets(input: string): string {
+  KEY_TOKEN_PATTERN.lastIndex = 0;
+  let output = "";
+  let cursor = 0;
+
+  for (let match = KEY_TOKEN_PATTERN.exec(input); match !== null;) {
+    const key = match[0];
+    const separatorStart = match.index + key.length;
+    const separator = matchAt(KEY_SEPARATOR_CHARS, input, separatorStart);
+    const valueStart = separatorStart + (separator?.length ?? 0);
+    const value = separator === undefined ? undefined : matchAt(KEY_VALUE_CHARS, input, valueStart);
+    if (value && value.length >= 8 && isCredentialKeyLabel(key)) {
+      const normalized = normalizeKeyLabel(key);
+      const dotted = value.includes(".");
+      const shouldRedact =
+        JWT_SHAPE.test(value) || (value.length >= 16 && (!dotted || normalized !== "key"));
+      if (shouldRedact) {
+        const valueEnd = valueStart + value.length;
+        output += `${input.slice(cursor, valueStart)}${REDACTED}`;
+        cursor = valueEnd;
+        KEY_TOKEN_PATTERN.lastIndex = valueEnd;
+      }
+    }
+    match = KEY_TOKEN_PATTERN.exec(input);
+  }
+
+  return output + input.slice(cursor);
+}
+
 /** Built-in patterns that match sensitive content. */
 const builtinPatterns: RegExp[] = [
   // URL credentials: https://user:pass@host or http://user:pass@host
   /(?<=\/\/)[^/:@\s]+:[^/:@\s]+(?=@)/g,
   // Authorization headers: Basic xxx or Bearer xxx (including JWTs with dots)
   /(?<=(?:Authorization|authorization)[:\s]+(?:Basic|Bearer)\s+)[A-Za-z0-9+/=_.-]+/g,
-  // bs://app-id references are not secrets, but bstack access keys look like hex strings after ':'
-  // JWTs after common key names: the three-part eyJ shape is credential-shaped even
-  // when the key label is as ambiguous as "key".
-  /(?<=(?:key|token|secret|password|apiKey|api_key|accessKey|access_key)[=:\s"']+)eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+/gi,
-  // Dotted opaque values after high-confidence secret labels. Plain "key" and UI
-  // design/theme tokens are excluded so public identifiers such as
-  // checkout.payment.submit and designToken: color.background.primary remain assertable.
-  /(?<=(?:(?<!(?:design|theme|style|color|font|spacing)[_-]?)token|secret|password|(?:api|access|auth|session|private|secret|signing|master|encryption|recovery|(?:password[_-]?)?reset)[_-]?key)[=:\s"']+)(?=[A-Za-z0-9+/=_.-]{16,})[A-Za-z0-9+/=_.-]*\.[A-Za-z0-9+/=_.-]+/gi,
-  // Generic API key patterns: long hex/base64 strings following common key names.
-  // A trailing dot means this is a dotted value handled by the narrower rules above.
-  /(?<=(?:key|token|secret|password|apiKey|api_key|accessKey|access_key)[=:\s"']+)[A-Za-z0-9+/=_-]{16,}(?![A-Za-z0-9+/=_.-])/gi,
 ];
 
 /** Environment variable name patterns that indicate secrets. */
@@ -106,6 +225,7 @@ export function createRedactor(config?: RedactorConfig): Redactor {
       pattern.lastIndex = 0;
       result = result.replace(pattern, REDACTED);
     }
+    result = redactKeyValueSecrets(result);
 
     // Apply custom patterns
     for (const pattern of customPatterns) {
