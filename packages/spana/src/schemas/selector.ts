@@ -295,7 +295,8 @@ export function inFrame<T extends string = string>(
 ): ObjectSelector<T> {
   const obj = toObjectSelector(child);
   if ("point" in obj) return obj;
-  return { ...obj, frame };
+  const chainedFrame = obj.frame ? inFrame(frame, obj.frame) : frame;
+  return { ...obj, frame: chainedFrame };
 }
 
 /** Narrow a selector to the 0-based `index`-th match (negative counts from the end). */
