@@ -451,6 +451,27 @@ type TagToken =
       rawValue: string;
     };
 
+const STYLE_END = /<\/style(?=[\t\n\f\r />])/gi;
+const TAG_OPENER = /<(?=[a-z/])/gi;
+const CSS_STRING_COMMENT_OR_OPENER =
+  /"(?:\\[^]|[^"\\\n])*"?|'(?:\\[^]|[^'\\\n])*'?|\/\*[^]*?(?:\*\/|$)|<(?=[a-z/])/gi;
+
+/**
+ * The style sheet that starts at `start`, up to its end tag. A browser reads it as text, except
+ * inside `<svg>`, where tags in it are live. So no "<" may touch a letter: in a string `\3c ` means
+ * the same to CSS, elsewhere (`@media (400px<width)`) a space does.
+ */
+function scanStyleSheet(html: string, start: number): { css: string; next: number } {
+  STYLE_END.lastIndex = start;
+  const next = STYLE_END.exec(html)?.index ?? html.length;
+  const css = html
+    .slice(start, next)
+    .replaceAll(CSS_STRING_COMMENT_OR_OPENER, (part) =>
+      part === "<" ? "< " : part.replaceAll(TAG_OPENER, "\\3c "),
+    );
+  return { css, next };
+}
+
 /** Cuts a tag's attributes where the HTML standard's tokenizer does. */
 function scanTagBody(
   input: string,
@@ -567,6 +588,11 @@ function sanitizePass(html: string): string {
     }
     out += prefix + serializeTokens(body.tokens, body.closed);
     i = body.next;
+    if (lowerTag === "style" && !isClosing && body.closed) {
+      const sheet = scanStyleSheet(html, i);
+      out += sheet.css;
+      i = sheet.next;
+    }
   }
   return out;
 }

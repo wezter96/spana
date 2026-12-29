@@ -49,6 +49,11 @@ const fragment = fc.constantFrom(
   "text",
   "<a",
   ".b=",
+  "<style>",
+  "</style>",
+  "<svg>",
+  "\u00a0",
+  "\v",
   "<title>",
   "</title>",
   "<!x",
@@ -57,7 +62,8 @@ const fragment = fc.constantFrom(
 
 const html = fc.array(fragment, { maxLength: 40 }).map((parts) => parts.join(""));
 
-const DANGEROUS_TAG_RE = /<\/?(?:script|noscript|meta|base|object|embed|frame|applet)(?=[\s/>]|$)/i;
+const DANGEROUS_TAG_RE =
+  /<\/?(?:script|noscript|meta|base|object|embed|frame|applet)(?=[\t\n\f\r />]|$)/i;
 
 interface ParsedAttr {
   name: string;
@@ -72,14 +78,14 @@ function isWs(ch: string): boolean {
 function attrsOfTagAt(out: string, lt: number): ParsedAttr[] {
   const attrs: ParsedAttr[] = [];
   let i = lt + 1;
-  while (i < out.length && !/[\s/>]/.test(out[i] ?? "")) i++;
+  while (i < out.length && !/[\t\n\f\r />]/.test(out[i] ?? "")) i++;
   while (i < out.length && out[i] !== ">") {
     if (isWs(out[i] ?? "") || out[i] === "/") {
       i++;
       continue;
     }
     const ns = i++; // a leading "=" belongs to the name
-    while (i < out.length && !/[\s/>=]/.test(out[i] ?? "")) i++;
+    while (i < out.length && !/[\t\n\f\r />=]/.test(out[i] ?? "")) i++;
     const name = out.slice(ns, i).toLowerCase();
     while (i < out.length && isWs(out[i] ?? "")) i++;
     if (out[i] !== "=") continue; // without a value there is nothing to run
@@ -88,7 +94,7 @@ function attrsOfTagAt(out: string, lt: number): ParsedAttr[] {
     const q = out[i];
     const quoted = q === '"' || q === "'";
     const vs = quoted ? ++i : i;
-    while (i < out.length && (quoted ? out[i] !== q : !/[\s>]/.test(out[i] ?? ""))) i++;
+    while (i < out.length && (quoted ? out[i] !== q : !/[\t\n\f\r >]/.test(out[i] ?? ""))) i++;
     attrs.push({ name, value: out.slice(vs, i) });
     if (quoted) i++;
   }
@@ -147,6 +153,20 @@ test.each([
   const out = sanitizeSnapshotHtml(input);
   expect(DANGEROUS_TAG_RE.test(out)).toBe(false);
   expect(everyPossibleTag(out).filter((attr) => attr.name.startsWith("on"))).toEqual([]);
+});
+
+test("sanitizeSnapshotHtml keeps a style sheet's end and meaning, whatever text it holds", () => {
+  const page = (css: string) => `<style>${css}</style><main>Welcome</main>`;
+  const plain = page('<!-- a > b { color: red } --> .x::before { content: "1 < 2" }');
+  expect(sanitizeSnapshotHtml(plain)).toBe(plain);
+  expect(sanitizeSnapshotHtml(page('.p::before { content: "<Back"; }'))).toBe(
+    page('.p::before { content: "\\3c Back"; }'),
+  );
+  expect(sanitizeSnapshotHtml(page("/* don't */ @media (400px<width) { a { b: c } }"))).toBe(
+    page("/* don't */ @media (400px< width) { a { b: c } }"),
+  );
+  const svg = "<svg><style><img src=x onerror=alert(1)></style></svg>";
+  expect(sanitizeSnapshotHtml(svg)).not.toContain("<img");
 });
 
 test("sanitizeSnapshotHtml keeps the meaning of a quoted value that holds markup", () => {
