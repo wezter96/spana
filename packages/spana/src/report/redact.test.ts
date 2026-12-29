@@ -30,6 +30,9 @@ describe("createRedactor", () => {
     const r = createRedactor({ redactEnv: false });
     expect(r.redact("apiKey=abcdef1234567890")).toBe("apiKey=***");
     expect(r.redact('access_key: "ABCDEFGHIJKLMNOP"')).toBe('access_key: "***"');
+    expect(r.redact("flow failed with apiKey=abcdef1234567890")).toBe(
+      "flow failed with apiKey=***",
+    );
   });
 
   it("redacts JWT key values without masking dotted public identifiers", () => {
@@ -44,10 +47,17 @@ describe("createRedactor", () => {
     expect(r.redact("design_token: color.background.primary")).toBe(
       "design_token: color.background.primary",
     );
+    expect(r.redact("borderRadiusToken: radius.button.medium")).toBe(
+      "borderRadiusToken: radius.button.medium",
+    );
     expect(r.redact("private_key=ABCDEFGHIJKLMNOP")).toBe("private_key=***");
     expect(r.redact("client_secret=ABCDEFGHIJKLMNOP")).toBe("client_secret=***");
     expect(r.redact("db_password=ABCDEFGHIJKLMNOP")).toBe("db_password=***");
     expect(r.redact("oauth_token=ABCDEFGHIJKLMNOP")).toBe("oauth_token=***");
+    expect(r.redact("authenticationToken=ABCDEFGHIJKLMNOP")).toBe("authenticationToken=***");
+    expect(r.redact("stripeApiKey=ABCDEFGHIJKLMNOP")).toBe("stripeApiKey=***");
+    expect(r.redact("stripeapikey=ABCDEFGHIJKLMNOP")).toBe("stripeapikey=***");
+    expect(r.redact("publicKey=ABCDEFGHIJKLMNOP")).toBe("publicKey=ABCDEFGHIJKLMNOP");
     expect(r.redact("client_secret=ab12cd34ef56.gh78ij90kl12.mn34op56qr78")).toBe(
       "client_secret=***",
     );
