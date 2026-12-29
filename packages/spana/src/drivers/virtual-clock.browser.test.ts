@@ -10,6 +10,7 @@ import { flow } from "../api/flow.js";
 import { executeFlow } from "../core/engine.js";
 import { runEffectPromise } from "../effect/runtime.js";
 import type { VirtualClockConfig } from "../schemas/config.js";
+import { rejectionOf } from "../testing/rejection-of.js";
 import {
   launchDirectCdpBrowser,
   makeLightweightCdpDriver,
@@ -196,11 +197,9 @@ describe("virtual clock (Direct CDP)", () => {
       await app.tap({ testID: "load" });
       const found = expect({ testID: "result" }).toHaveText("loaded", { timeout: 2_000 });
       const missing = elapsed(() =>
-        bunExpect(expect({ testID: "nope" }).toBeVisible({ timeout: 400 })).rejects.toThrow(),
+        rejectionOf(expect({ testID: "nope" }).toBeVisible({ timeout: 400 })),
       );
-      const noTap = elapsed(() =>
-        bunExpect(app.tap({ testID: "nope" }, { timeout: 400 })).rejects.toThrow(),
-      );
+      const noTap = elapsed(() => rejectionOf(app.tap({ testID: "nope" }, { timeout: 400 })));
       await app.evaluate("setTimeout(() => {}, 3_000_000)");
       bunExpect((await app.clock.flushTimers()).advancedMs).toBeGreaterThan(2_000_000);
       await found;
@@ -209,7 +208,7 @@ describe("virtual clock (Direct CDP)", () => {
 
       await app.clock.pauseAt("2026-01-01T00:00:00Z");
       const paused = await elapsed(() =>
-        bunExpect(expect({ testID: "nope" }).toBeVisible({ timeout: 400 })).rejects.toThrow(),
+        rejectionOf(expect({ testID: "nope" }).toBeVisible({ timeout: 400 })),
       );
       bunExpect(paused).toBeGreaterThan(350);
       bunExpect(paused).toBeLessThan(2_000);

@@ -6,6 +6,7 @@ import { buildWdaNativePredicate, createWDADriver } from "./driver.js";
 import { pollWdaStatusReady } from "./installer.js";
 import { runEffectPromise } from "../../effect/runtime.js";
 import { systemUI } from "../../schemas/selector.js";
+import { rejectionOf } from "../../testing/rejection-of.js";
 
 interface QueuedResponse {
   status?: number;
@@ -85,9 +86,8 @@ describe("WDA startup", () => {
 
   test("stops probing immediately when xcodebuild has already failed", async () => {
     const runner = { exitCode: 65, signalCode: null };
-    await expect(pollWdaStatusReady(port, Date.now() + 300_000, 250, runner)).rejects.toThrow(
-      "xcodebuild exited before WebDriverAgent became ready (65)",
-    );
+    const message = await rejectionOf(pollWdaStatusReady(port, Date.now() + 300_000, 250, runner));
+    expect(message).toContain("xcodebuild exited before WebDriverAgent became ready (65)");
     expect(calls).toHaveLength(0);
   });
 

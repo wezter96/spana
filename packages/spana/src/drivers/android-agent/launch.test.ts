@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { adbAppState } from "../../device/android.js";
+import { rejectionOf } from "../../testing/rejection-of.js";
 import { launchWithAdb } from "./launch.js";
 
 const pkg = "dev.spana.test";
@@ -71,7 +72,7 @@ describe("Android foreground after clear", () => {
 
   test("fails at launch if the launcher keeps the window, without looping or retapping", async () => {
     const { deps, ui, commands, taps } = fixture(launcher);
-    await expect(
+    const message = await rejectionOf(
       launchWithAdb(
         "emulator-5554",
         pkg,
@@ -82,7 +83,8 @@ describe("Android foreground after clear", () => {
         ui,
         deps,
       ),
-    ).rejects.toThrow("com.google.android.apps.nexuslauncher");
+    );
+    expect(message).toContain("com.google.android.apps.nexuslauncher");
     const starts = commands.filter((cmd) => cmd.includes("am start"));
     expect(starts).toHaveLength(2);
     expect(starts[0]).toContain("--es 'seed' 'on cold start'");
