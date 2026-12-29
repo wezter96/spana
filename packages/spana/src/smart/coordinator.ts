@@ -624,9 +624,12 @@ export function createCoordinator<T extends string = string, R extends string = 
     Effect.gen(function* () {
       const initial = yield* probeKeyboardShown();
       if (initial.shown === false) return undefined;
-      if (initial.supported && initial.shown === undefined) {
+      if (initial.shown !== true) {
+        const detail = initial.supported
+          ? (initial.error?.message ?? "unknown probe error")
+          : "driver does not expose keyboard visibility";
         return yield* new DriverError({
-          message: `keyboard visibility could not be verified, so Back was not pressed: ${initial.error?.message ?? "unknown probe error"}`,
+          message: `keyboard visibility could not be verified, so Back was not pressed: ${detail}`,
         });
       }
       yield* driver.back;

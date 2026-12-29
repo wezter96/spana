@@ -197,7 +197,30 @@ describe("coordinator", () => {
     expect(swipes).toHaveLength(2);
   });
 
-  test("dismissKeyboard falls back to back on Android when hideKeyboard fails", async () => {
+  test("dismissKeyboard falls back to back on Android when a visible keyboard resists hideKeyboard", async () => {
+    const backCalls: number[] = [];
+    let keyboardShown = true;
+    const { driver } = createDriver([createElement()], {
+      getDeviceInfo: Effect.succeed({
+        ...deviceInfo,
+        platform: "android",
+        driverType: "uiautomator2",
+      }),
+      hideKeyboard: Effect.fail(new DriverError({ message: "IME ignored ESC" })),
+      isKeyboardShown: Effect.sync(() => keyboardShown),
+      back: Effect.sync(() => {
+        keyboardShown = false;
+        backCalls.push(1);
+      }),
+    });
+    const coordinator = createCoordinator(driver, { parse });
+
+    await runEffectPromise(coordinator.dismissKeyboard());
+
+    expect(backCalls).toEqual([1]);
+  });
+
+  test("dismissKeyboard does not use the legacy back fallback without a visibility probe", async () => {
     const backCalls: number[] = [];
     const { driver } = createDriver([createElement()], {
       getDeviceInfo: Effect.succeed({
@@ -212,9 +235,10 @@ describe("coordinator", () => {
     });
     const coordinator = createCoordinator(driver, { parse });
 
-    await runEffectPromise(coordinator.dismissKeyboard());
+    const result = await runEffectPromise(Effect.result(coordinator.dismissKeyboard()));
 
-    expect(backCalls).toEqual([1]);
+    expect(unwrapFailure(result).message).toContain("Back was not pressed");
+    expect(backCalls).toEqual([]);
   });
 
   test("dismissKeyboard takes no action when Android reports no keyboard", async () => {
