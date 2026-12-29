@@ -1,31 +1,35 @@
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="./docs/assets/spana-readme-banner-dark.svg" />
+  <img src="./docs/assets/spana-readme-banner-light.svg" width="100%" alt="Spana. One test. Every screen." />
+</picture>
+
 <p align="center">
-  <a href="https://raw.githubusercontent.com/wezter96/spana/main/docs/assets/spana-launch.mp4">
-    <img src="./docs/assets/spana-launch.jpg" width="100%" alt="Spana. Every flow. Verified in seconds. Watch the 20-second launch film." />
+  <a href="https://raw.githubusercontent.com/wezter96/spana/main/docs/assets/spana-enterprise.mp4">
+    <img src="./docs/assets/spana-enterprise-poster.png" width="100%" alt="Watch the 43.5-second enterprise film. Spana ran 800 web flows with 14,640 steps in 4.49 seconds." />
   </a>
-</p>
-
-<p align="center">
-  <strong>One test. Every screen.</strong><br />
-  Write end-to-end tests in TypeScript for the web, iOS, Android, Electron and Electrobun.<br />
-  Use the same <code>testID</code> across platforms, or let a coding agent record a flow you can run in CI.
-</p>
-
-<p align="center">
-  <a href="https://raw.githubusercontent.com/wezter96/spana/main/docs/assets/spana-launch.mp4"><strong>▶ Watch the film (20s · MP4)</strong></a> ·
-  <a href="#quick-start">Quick start</a> ·
-  <a href="https://spana.antonwester.se/">Docs</a> ·
-  <a href="#agent-integration--mcp-server">MCP</a> ·
-  <a href="#benchmarks">Benchmarks</a> ·
-  <a href="https://htmlpreview.github.io/?https://github.com/wezter96/spana/blob/main/docs/e2e-report.html">Sample report</a>
+  <br />
+  <a href="https://raw.githubusercontent.com/wezter96/spana/main/docs/assets/spana-enterprise.mp4"><strong>▶ Watch the enterprise film (43.5 s)</strong></a> ·
+  <a href="#inside-the-film">How we measured it</a> ·
+  <a href="https://raw.githubusercontent.com/wezter96/spana/main/docs/assets/spana-launch.mp4">20 s speed reel</a>
 </p>
 
 <p align="center">
   <a href="https://www.npmjs.com/package/spana-test"><img src="https://img.shields.io/npm/v/spana-test?color=f34120&amp;label=spana-test" alt="spana-test on npm" /></a>
-  <a href="./LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-292524" alt="Apache 2.0 license" /></a>
-  <a href="https://effect.website/"><img src="https://img.shields.io/badge/built%20with-Effect-292524" alt="Built with Effect" /></a>
+  <a href="./LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-151616" alt="Apache 2.0 license" /></a>
+  <a href="https://effect.website/"><img src="https://img.shields.io/badge/built%20with-Effect-151616" alt="Built with Effect" /></a>
+  <a href="./packages/spana/package.json"><img src="https://img.shields.io/badge/runtime%20deps-0-151616" alt="0 required runtime dependencies" /></a>
 </p>
 
-The film shows **800 web flows** running in **0.36 s** with a reused page, then **4.49 s** with a fresh context per flow and **14,640 screenshots**. [How we measured it](#inside-the-film).
+<p align="center">
+  <a href="#quick-start">Quick start</a> ·
+  <a href="https://spana.antonwester.se/">Docs</a> ·
+  <a href="#benchmarks">Benchmarks</a> ·
+  <a href="#architecture">Architecture</a> ·
+  <a href="#agent-integration--mcp-server">MCP</a> ·
+  <a href="https://htmlpreview.github.io/?https://github.com/wezter96/spana/blob/main/docs/e2e-report.html">Sample report</a>
+</p>
+
+Write one end-to-end test in TypeScript for the web, iOS, Android, Electron and Electrobun. Use the same `testID` across platforms, or let a coding agent record a flow you can run in CI.
 
 ## Quick Start
 
@@ -95,6 +99,15 @@ npx spana test
 
 ---
 
+## v0.46.0 highlights
+
+- **Blood Browser 0.1.12.** Spana on Bun ran [60 fresh-context tests](./benchmarks/bloodwright/#follow-up-pass-on-blood-browser-0112-2026-12-29) in **327 ms** with four workers. Bloodwright on Node took 440 ms. That gives Spana **34.6% higher throughput** on this workload.
+- **Batch visual diffs.** On an Apple M4 Pro, Metal 4 compared **64 pairs of 1080p frames in 4.95 ms** with half the pixels changed. The [batch API](./packages/spana/src/core/visual-gpu.ts) also supports multithreaded Rust SIMD and can split work across the GPU and CPU.
+- **Faster startup.** The `flow-core` entry for ordinary flows shrank from 1,562 KB to **71.8 KB**. Browser startup now overlaps with loading the runner.
+- **Native XML indexing.** A zero-copy, 64-bit SWAR indexer scans an Android hierarchy of 2,000 nodes in **0.86 ms**.
+
+**Upgrading strict replay?** Add a successful assertion or condition wait after `agent.act()` before recording again. See the [v0.46.0 release notes](./packages/spana/CHANGELOG.md#0460).
+
 ## Features
 
 - **Effect-native core:** every driver operation returns an `Effect`, resources are acquired and released in `Scope`s, event sources are `Stream`s, and the Studio backend runs on `ManagedRuntime` + `Layer`; strict type-aware Effect lint keeps it idiomatic
@@ -117,17 +130,17 @@ npx spana test
 
 ### Inside the film
 
-The 800 Context Manager flows ran on a Ryzen 9 9950X3D with 16 workers at 1280 × 720, including browser startup and shutdown. Spana used the experimental native runner with Blood Browser 0.1.1. Playwright 1.66.1 used Chromium 161. These times describe the two web stacks in this recording.
+The [enterprise film](https://raw.githubusercontent.com/wezter96/spana/main/docs/assets/spana-enterprise.mp4) opens with **800 web flows and 14,640 steps**. With a fresh browser context for each flow and a screenshot at every step, Spana finished in **4.49 s** and Playwright in **44.35 s**.
 
-| Web workload                       |    Spana | Playwright |
-| ---------------------------------- | -------: | ---------: |
-| Fresh context, screenshot per step | 4,485 ms |  44,349 ms |
-| Fresh context, no screenshots      |   665 ms |  14,084 ms |
-| Reused page, no screenshots        |   363 ms |  10,167 ms |
+| Web workload                       |    Spana | Playwright | Throughput ratio |
+| ---------------------------------- | -------: | ---------: | ---------------: |
+| Fresh context, screenshot per step | 4,485 ms |  44,349 ms |             9.9× |
+| Fresh context, no screenshots      |   665 ms |  14,084 ms |              21× |
+| Reused page, no screenshots        |   363 ms |  10,167 ms |              28× |
 
-Both stacks captured all 14,640 steps. Playwright stored 14,640 JPEGs. Spana stored 6,040 JPEGs and reused them for 8,600 matching captures.
+Each row is a single wall-clock run of the [Context Manager workload](./benchmarks/playwright-scale/), including browser startup and shutdown. Both stacks used 16 workers on a Ryzen 9 9950X3D at 1280 × 720. Spana used the experimental native runner with Blood Browser 0.1.1. Playwright 1.66.1 used Chromium 161.
 
-The film’s **38×** row compares different modes. It pairs an earlier three-run median for Spana’s in-page batch (265 ms, synthetic input) with Playwright’s step-by-step reused-page run (10,167 ms). We did not record an equivalent Playwright batch. The [cross-platform suite](./benchmarks/cross-platform-suite/) below measures the regular CLI separately.
+Spana stored 6,040 JPEGs and reused them for 8,600 identical captures. Playwright stored all 14,640 JPEGs. The **28×** result used page reuse with screenshots off. The film’s GPU segment uses a separate Apple M4 Pro image comparison, and the [cross-platform suite](./benchmarks/cross-platform-suite/) below measures the regular CLI.
 
 ### Cross-platform real-CLI suite (Spana vs Playwright Test, `e2e`, WebdriverIO, Cypress, Appium, Argent & Maestro)
 
@@ -740,11 +753,7 @@ Reporters can also be pinned in `spana.config.ts` via the `reporters` array.
 ## Architecture
 
 <p align="center">
-  <img src="./docs/assets/architecture-dual-channel.svg" alt="Spana Dual-Channel Web-First Architecture Diagram" width="100%" />
-</p>
-
-<p align="center">
-  <img src="./docs/assets/spana-dual-channel.jpg" alt="Dual-channel web-first optical circuit — 1ms DOM fast lane paired with direct native touch" width="100%" />
+  <img src="./docs/assets/spana-mechanism.webp" width="460" alt="Exploded view of Spana’s dual-channel engine with a brushed aluminium deck and a signal-red core" />
 </p>
 
 Spana separates **selector resolution** from **input dispatch** across a layered TypeScript core (`CLI -> TestRunner -> PlatformOrchestrator -> SmartLayer -> Dual-Channel Resolver -> RawDriver`):
@@ -759,18 +768,18 @@ See [ARCHITECTURE.md](https://github.com/wezter96/spana/blob/main/ARCHITECTURE.m
 ## Platforms
 
 <p align="center">
-  <img src="./docs/assets/spana-hero.jpg" alt="One test fanning out to Web, iOS, Android, Electron, and Electrobun" width="100%" />
+  <img src="./docs/assets/architecture-dual-channel.svg" alt="Spana routes a single flow through DOM and native channels to web, Android, iOS, Electron and Electrobun targets" width="100%" />
 </p>
 
-| Platform      | Driver / DOM Channel                                                                  | Companion binary                                         |
-| ------------- | ------------------------------------------------------------------------------------- | -------------------------------------------------------- |
-| Web / RN Web  | Playwright (`PlaywrightDomChannel`, warm daemon, shared pool) or CDP / Lightpanda     | None — Playwright is bundled, Lightpanda optional        |
-| Android       | Direct UiAutomator2 + Android CDP / `spana-bridge` (`adb reverse`)                    | Appium UiAutomator2 server APK (bundled, warm daemon)    |
-| iOS Simulator | Direct WDA (warm session reuse) + WebKit Inspector / `webinspectord` / `spana-bridge` | WDA XCTest bundle (bundled unsigned)                     |
-| iOS Device    | Same WDA bundle + `iproxy` + WebKit / `spana-bridge`                                  | Re-signed with `codesign`; requires `iproxy`             |
-| Electron      | Electron CDP (`--remote-debugging-port`) + `spana-bridge`                             | App binary / entry point                                 |
-| Electrobun    | CEF / WebView2 CDP / WebKit Inspector + `spana-bridge`                                | App binary / entry point                                 |
-| Appium cloud  | Direct W3C Appium client (no WebdriverIO required)                                    | BrowserStack, Sauce Labs, or another W3C-compatible grid |
+| Platform      | Driver / DOM Channel                                                                  | Companion binary                                           |
+| ------------- | ------------------------------------------------------------------------------------- | ---------------------------------------------------------- |
+| Web / RN Web  | Playwright (`PlaywrightDomChannel`, warm daemon, shared pool) or CDP / Lightpanda     | Chromium for Direct CDP, optional Playwright or Lightpanda |
+| Android       | Direct UiAutomator2 + Android CDP / `spana-bridge` (`adb reverse`)                    | Appium UiAutomator2 server APK (bundled, warm daemon)      |
+| iOS Simulator | Direct WDA (warm session reuse) + WebKit Inspector / `webinspectord` / `spana-bridge` | WDA XCTest bundle (bundled unsigned)                       |
+| iOS Device    | Same WDA bundle + `iproxy` + WebKit / `spana-bridge`                                  | Re-signed with `codesign`; requires `iproxy`               |
+| Electron      | Electron CDP (`--remote-debugging-port`) + `spana-bridge`                             | App binary / entry point                                   |
+| Electrobun    | CEF / WebView2 CDP / WebKit Inspector + `spana-bridge`                                | App binary / entry point                                   |
+| Appium cloud  | Direct W3C Appium client (no WebdriverIO required)                                    | BrowserStack, Sauce Labs, or another W3C-compatible grid   |
 
 ---
 

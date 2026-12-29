@@ -1,0 +1,61 @@
+WEBVTT
+
+00:00:00.300 --> 00:00:01.732
+Your release is ready.
+
+00:00:01.786 --> 00:00:03.218
+Is your test suite?
+
+00:00:03.400 --> 00:00:05.863
+Watch Spana run 800 web flows,
+
+00:00:05.908 --> 00:00:07.967
+with a screenshot at every step.
+
+00:00:08.276 --> 00:00:10.324
+4.49 seconds.
+
+00:00:10.563 --> 00:00:13.215
+Playwright took 44.35.
+
+00:00:13.396 --> 00:00:14.570
+With page reuse,
+
+00:00:14.615 --> 00:00:17.069
+Spana ran 28 times faster.
+
+00:00:17.309 --> 00:00:19.447
+Spana drives browsers directly,
+
+00:00:19.492 --> 00:00:21.563
+dividing the work across cores.
+
+00:00:21.744 --> 00:00:23.650
+On Apple silicon, the GPU
+
+00:00:23.695 --> 00:00:25.170
+compares 64 frames
+
+00:00:25.215 --> 00:00:26.938
+in under five milliseconds.
+
+00:00:27.177 --> 00:00:30.023
+One TypeScript suite covers six platforms,
+
+00:00:30.068 --> 00:00:32.754
+with zero required runtime dependencies.
+
+00:00:32.994 --> 00:00:34.879
+Run only affected tests.
+
+00:00:35.119 --> 00:00:37.572
+Review failures right in your pull request.
+
+00:00:37.882 --> 00:00:38.580
+Spana.
+
+00:00:38.625 --> 00:00:40.449
+One test. Every screen.
+
+00:00:40.494 --> 00:00:42.425
+Enterprise speed at scale.

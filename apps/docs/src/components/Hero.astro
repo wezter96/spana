@@ -1,21 +1,20 @@
 ---
-import Diagram from "./Diagram.astro";
+import Mechanism from "./Mechanism.astro";
 const base = import.meta.env.BASE_URL.replace(/\/$/, "");
 ---
 
 <section class="intro">
   <div>
     <h1 id="_top" data-page-title>
-      One test.
-      <br />
-      Every screen<span>.</span>
+      <span class="mask"><span>One test.</span></span>
+      <span class="mask"><span>Every screen<span class="period">.</span></span></span>
     </h1>
     <p>
       End-to-end testing built on{" "}
-      <a class="effect" href="#example">
+      <span class="engine"><a class="effect" href="#example">
         <img src={base + "/assets/effect.svg"} alt="" width="22" height="22" />
         Effect
-      </a>. Write one TypeScript flow for web, mobile, and desktop.
+      </a>.</span> Write one TypeScript flow for web, mobile, and desktop.
     </p>
     <div class="actions">
       <a class="primary" href={base + "/getting-started/quick-start/"}>
@@ -50,7 +49,7 @@ const base = import.meta.env.BASE_URL.replace(/\/$/, "");
       </button>
     </div>
   </div>
-  <Diagram />
+  <Mechanism />
 </section>
 <script>
   const button = document.querySelector<HTMLButtonElement>("#install")!;
@@ -72,9 +71,12 @@ const base = import.meta.env.BASE_URL.replace(/\/$/, "");
     display: grid;
     grid-template-columns: 49% 51%;
     align-items: center;
-    padding: clamp(3rem, 4vw, 4rem) 0;
+    /* Starlight isolates the main pane. Supply the stage’s blend backdrop here. */
+    background: var(--sl-color-bg);
+    padding: clamp(2.5rem, 4vw, 4rem) 0 clamp(1.75rem, 3vw, 3rem);
   }
   h1 {
+    display: grid;
     font-size: clamp(3.2rem, 7.15vw, 6.35rem);
     letter-spacing: -0.061em;
     color: var(--sl-color-white);
@@ -82,16 +84,40 @@ const base = import.meta.env.BASE_URL.replace(/\/$/, "");
     line-height: 0.96;
     margin-left: -0.055em;
   }
-  h1 span {
+  .mask {
+    display: block;
+    overflow: clip;
+    padding-block: 0.08em 0.26em;
+    margin-block: -0.08em -0.26em;
+  }
+  .mask > span {
+    display: block;
+  }
+  @media (prefers-reduced-motion: no-preference) {
+    .mask > span {
+      animation: line 0.72s var(--spana-ease) backwards;
+    }
+    .mask + .mask > span {
+      animation-delay: 0.11s;
+    }
+    @keyframes line {
+      from { transform: translateY(122%); }
+    }
+  }
+  .period {
     color: var(--signal);
   }
   p {
     font-size: clamp(1.16rem, 1.65vw, 1.45rem);
     max-width: 38ch;
+    text-wrap: balance;
     line-height: 1.46;
     letter-spacing: -0.017em;
     margin: 1.7rem 0 2.2rem;
     color: var(--spana-muted);
+  }
+  .engine {
+    white-space: nowrap;
   }
   .effect {
     display: inline-flex;
@@ -168,10 +194,6 @@ const base = import.meta.env.BASE_URL.replace(/\/$/, "");
     p {
       margin: 1.3rem 0 1.6rem;
     }
-    .intro :global(.diagram) {
-      width: min(100%, 32rem);
-      margin: auto;
-    }
   }
   @media (max-width: 29rem) {
     .actions {
@@ -185,7 +207,7 @@ const base = import.meta.env.BASE_URL.replace(/\/$/, "");
       font-size: 0.875rem;
     }
     .intro {
-      padding-top: 2.5rem;
+      padding-top: 2rem;
       gap: 1.75rem;
     }
   }

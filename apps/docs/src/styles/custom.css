@@ -15,6 +15,7 @@
   --sl-font-mono: JetBrains, monospace;
   --site-width: min(87vw, 76rem);
   --signal: #f34120;
+  --spana-ease: cubic-bezier(0.22, 0.74, 0.15, 1);
   --sl-nav-height: 4.65rem;
   --sl-sidebar-width: 17.5rem;
   --sl-content-width: 48rem;
@@ -82,6 +83,7 @@
   line-height: 1.55;
 }
 .sl-markdown-content .home h2 {
+  text-wrap: balance;
   font-size: clamp(2.15rem, 3.8vw, 3.5rem);
   line-height: 1.04;
   letter-spacing: -0.058em;
@@ -96,7 +98,19 @@
   text-decoration: underline;
 }
 .home section {
+  scroll-margin-top: var(--sl-nav-height);
   border-bottom: 1px solid var(--sl-color-hairline);
+}
+@media (prefers-reduced-motion: no-preference) {
+  .home .reveal.seen {
+    animation: spana-enter 0.72s var(--spana-ease);
+  }
+  @keyframes spana-enter {
+    from {
+      opacity: 0;
+      transform: translateY(18px);
+    }
+  }
 }
 a.primary,
 .home a.primary,

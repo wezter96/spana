@@ -1,6 +1,7 @@
 ---
 import { Code } from "@astrojs/starlight/components";
 import AgentPrompts from "./AgentPrompts.astro";
+import Diagram from "./Diagram.astro";
 import BenchmarkExplorer from "./BenchmarkExplorer.astro";
 const base = import.meta.env.BASE_URL.replace(/\/$/, "");
 const flow = `import { flow } from "spana-test";
@@ -52,6 +53,36 @@ const targets = ["Web", "iOS", "Android", "Electron", "Electrobun"];
       </li>
     ))}
   </ul>
+  <section class="split" id="product-film">
+    <video
+      controls
+      playsinline
+      preload="none"
+      width="1920"
+      height="1080"
+      poster={base + "/assets/spana-enterprise-poster.png"}
+      aria-label="Spana enterprise scale film, 43.5 seconds"
+    >
+      <source src={base + "/assets/spana-enterprise.mp4"} type="video/mp4" />
+      <track
+        kind="captions"
+        label="English"
+        srclang="en"
+        src={base + "/assets/spana-enterprise.vtt"}
+        default
+      />
+    </video>
+    <div>
+      <p class="eyebrow">Enterprise scale film <span>/</span> 43.5 s</p>
+      <h2>800 flows in 4.49&nbsp;seconds<span>.</span></h2>
+      <p>
+        Watch Spana’s experimental runner capture all 14,640 steps in Blood Browser.
+        Then see how Metal 4 compares screenshots on Apple silicon.
+        The standalone package has zero required runtime dependencies.
+      </p>
+      <a href="https://github.com/wezter96/spana#inside-the-film">How we measured it →</a>
+    </div>
+  </section>
   <section class="split example" id="example">
     <div>
       <h2>One flow, five targets.</h2>
@@ -93,30 +124,33 @@ const targets = ["Web", "iOS", "Android", "Electron", "Electrobun"];
       </output>
     </div>
   </section>
-  <section class="split" id="product-film">
-    <video
-      controls
-      preload="none"
-      poster={base + "/assets/spana-one-test-every-screen-poster.jpg"}
-      aria-label="One test across platforms"
-    >
-      <source src={base + "/assets/spana-one-test-every-screen.mp4"} type="video/mp4" />
-      <track
-        kind="captions"
-        label="English"
-        srclang="en"
-        src={base + "/assets/spana-one-test-every-screen.vtt"}
-        default
-      />
-    </video>
+  <section class="split architecture" id="architecture">
+    <Diagram />
     <div>
-      <h2>From the DOM to the device.</h2>
-      <p>
-        Watch a selector move across screens in 22 seconds. Spana can query a WebView, then switch
-        to native controls for a permission dialog.
-      </p>
+      <h2>From the DOM to the device<span>.</span></h2>
+      <p>Follow a sign-in test through Spana’s two channels.</p>
+      <details name="stage" open>
+        <summary>Find the field</summary>
+        <p>
+          Spana looks up a <code>testID</code> in the browser or WebView, even inside a shadow
+          root or a same-origin frame.
+        </p>
+      </details>
+      <details name="stage">
+        <summary>Send the tap</summary>
+        <p>
+          On a phone, Spana maps the field to screen coordinates and sends a native tap.
+          Use <code>systemUI()</code> for a permission dialog outside the app.
+        </p>
+      </details>
+      <details name="stage">
+        <summary>Check the result</summary>
+        <p>
+          Assert that the welcome screen is visible. Spana waits for the UI to change and
+          reports which step failed on each target.
+        </p>
+      </details>
       <a href={base + "/architecture/overview/"}>Explore the architecture →</a>
-      <a href={base + "/compare/"}>Compare runners and benchmarks →</a>
     </div>
   </section>
   <section class="bench" id="benchmarks">
@@ -135,6 +169,7 @@ const targets = ["Web", "iOS", "Android", "Electron", "Electrobun"];
     </p>
   </section>
   <AgentPrompts />
+  <canvas class="ribbon" aria-hidden="true"></canvas>
   <nav aria-label="Resources">
     <a class="primary" href={base + "/getting-started/quick-start/"}>
       Get started →
@@ -159,6 +194,77 @@ const targets = ["Web", "iOS", "Android", "Electron", "Electrobun"];
       ? "npx spana test --platform " + targets.join(",")
       : "Choose at least one platform";
   });
+
+  const reduced = matchMedia("(prefers-reduced-motion: reduce)");
+  // Only animate on first entry. All content stays visible without JavaScript.
+  if (!reduced.matches && "IntersectionObserver" in window) {
+    const reveal = new IntersectionObserver((entries) => {
+      for (const entry of entries) {
+        if (!entry.isIntersecting) continue;
+        entry.target.classList.add("seen");
+        reveal.unobserve(entry.target);
+      }
+    });
+    for (const section of document.querySelectorAll(".home > :is(section, nav)")) {
+      section.classList.add("reveal");
+      reveal.observe(section);
+    }
+  }
+
+  const ribbon = document.querySelector<HTMLCanvasElement>(".ribbon")!;
+  const ctx = ribbon.getContext("2d");
+  if (ctx) {
+    let bend = 0.62;
+    let target = bend;
+    let frame = 0;
+    const draw = () => {
+      const w = ribbon.clientWidth;
+      const h = ribbon.clientHeight;
+      ctx.clearRect(0, 0, w, h);
+      for (let i = 0; i < 32; i++) {
+        const t = i / 31;
+        ctx.beginPath();
+        ctx.moveTo(0, h * (0.32 + t * 0.46));
+        ctx.bezierCurveTo(
+          w * 0.2, h * (1.35 - t * 1.8),
+          w * (bend - 0.18), h * (-0.56 + t * 1.7),
+          w * bend, h * (0.26 + 0.47 * t),
+        );
+        ctx.bezierCurveTo(
+          w * (bend + 0.16), h * (1.11 - t * 0.9),
+          w * 0.9, h * (0.9 - t * 1.04),
+          w, h * (0.36 + t * 0.3),
+        );
+        ctx.stroke();
+      }
+    };
+    function settle() {
+      bend += (target - bend) * 0.12;
+      draw();
+      frame = Math.abs(target - bend) > 0.001 ? requestAnimationFrame(settle) : 0;
+    }
+    function move(next: number) {
+      if (reduced.matches) return;
+      target = next;
+      if (!frame) frame = requestAnimationFrame(settle);
+    }
+    new ResizeObserver(() => {
+      const density = Math.min(2, window.devicePixelRatio);
+      ribbon.width = Math.round(ribbon.clientWidth * density);
+      ribbon.height = Math.round(ribbon.clientHeight * density);
+      ctx.scale(density, density);
+      ctx.strokeStyle = getComputedStyle(ribbon).getPropertyValue("--signal");
+      draw();
+    }).observe(ribbon);
+    ribbon.addEventListener("pointermove", (event) => move(0.35 + 0.4 * event.offsetX / ribbon.clientWidth));
+    ribbon.addEventListener("pointerleave", () => move(0.62));
+    reduced.addEventListener("change", () => {
+      cancelAnimationFrame(frame);
+      frame = 0;
+      bend = target = 0.62;
+      draw();
+    });
+  }
 </script>
 <style>
   .platforms,
@@ -203,8 +309,53 @@ const targets = ["Web", "iOS", "Android", "Electron", "Electrobun"];
   .split > * {
     min-width: 0;
   }
-  .example {
-    scroll-margin-top: var(--sl-nav-height);
+  .eyebrow {
+    color: var(--spana-muted);
+    font: 500 0.78rem/1.5 var(--sl-font-mono);
+    margin-bottom: 1.1rem;
+  }
+  .eyebrow span, h2 span {
+    color: var(--signal);
+  }
+  .architecture :global(.diagram) {
+    width: 100%;
+    max-width: 36rem;
+    justify-self: center;
+  }
+  details {
+    border-bottom: 1px solid var(--sl-color-hairline);
+  }
+  details:first-of-type {
+    margin-top: 1.75rem;
+    border-top: 1px solid var(--sl-color-hairline);
+  }
+  summary {
+    cursor: pointer;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-weight: 650;
+    color: var(--sl-color-white);
+    padding-block: 0.85rem;
+  }
+  summary::-webkit-details-marker { display: none; }
+  summary::after {
+    content: "+";
+    color: var(--signal);
+    font: 500 1.25rem var(--sl-font-mono);
+  }
+  details[open] summary::after { content: "−"; }
+  details p {
+    font-size: 1rem;
+    color: var(--spana-muted);
+    padding-bottom: 1.2rem;
+  }
+  .ribbon {
+    display: block;
+    width: 100%;
+    height: clamp(6rem, 12vw, 11rem);
+    margin-top: 2rem;
+    opacity: 0.42;
   }
   .editor .modes {
     margin: 0;
@@ -242,7 +393,10 @@ const targets = ["Web", "iOS", "Android", "Electron", "Electrobun"];
     margin-top: 1rem;
   }
   video {
+    display: block;
     width: 100%;
+    height: auto;
+    background: #101113;
     border-radius: 8px;
   }
   .editor {
@@ -314,7 +468,7 @@ const targets = ["Web", "iOS", "Android", "Electron", "Electrobun"];
       gap: 2rem;
       padding: 3rem 0;
     }
-    video {
+    video, .architecture :global(.diagram) {
       order: 1;
     }
     .platforms {
