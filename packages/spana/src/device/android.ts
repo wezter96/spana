@@ -251,7 +251,7 @@ export function parseAndroidInputMethodShown(output: string, packageName?: strin
     throw new Error("adb: dumpsys input_method did not contain the keyboard input target");
   }
   const escapedPackage = packageName.replaceAll(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  return new RegExp(`(^|[\\s{])${escapedPackage}(?:[/\\s}]|$)`).test(target);
+  return new RegExp(`(^|[\\s{=])${escapedPackage}(?:[/\\s}]|$)`).test(target);
 }
 
 /** Query the Android input-method service once for software-keyboard visibility. */

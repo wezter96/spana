@@ -1984,7 +1984,6 @@ export function createCoordinator<T extends string = string, R extends string = 
         const platform = (yield* driver.getDeviceInfo).platform;
         const hideKeyboardResult = yield* Effect.result(dismissKeyboardWithDriver());
         if (Result.isSuccess(hideKeyboardResult)) {
-          yield* afterMutation();
           return undefined;
         }
 
