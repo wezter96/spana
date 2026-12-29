@@ -276,6 +276,12 @@ describe("batched adb calls", () => {
       "  mFocusedApp=AppWindowToken{1 token=Token{2 ActivityRecord{3 u0 com.android.systemui/.StatusBar}}}\n",
     );
     expect(adbKeyboardShown("emulator-5554", PKG, otherApp.deps)).toBe(false);
+
+    const currentFocusWins = fakeAdb(
+      inputMethod,
+      `  mCurrentFocus=Window{12abc u0 com.android.systemui/.StatusBar}\n  mFocusedApp=AppWindowToken{1 token=Token{2 ActivityRecord{3 u0 ${PKG}/.MainActivity}}}\n`,
+    );
+    expect(adbKeyboardShown("emulator-5554", PKG, currentFocusWins.deps)).toBe(false);
   });
 
   test("adbKeyboardShown rejects ambiguous or missing dumpsys keyboard state", () => {
