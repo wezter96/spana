@@ -10,6 +10,14 @@ import type {
   BrowserRouteMatcher,
 } from "../drivers/raw-driver.js";
 import {
+  buildDomFillScript,
+  buildDomFocusScript,
+  buildDomQueryScript,
+  buildDomScrollIntoViewScript,
+  buildDomTapScript,
+  buildDomWaitForHiddenScript,
+  buildDomWaitForMatchScript,
+  buildDomWaitForSelectorScript,
   buildInjectedCallScript,
   SPANA_INJECTED_RUNTIME_SCRIPT,
   SPANA_RUNTIME_MISSING_SENTINEL,
@@ -18,8 +26,13 @@ import {
   type DomChannel,
   type DomClearStorageOptions,
   type DomElementMatch,
+  type DomFillOptions,
   type DomIdleOptions,
   type DomStorageEntries,
+  type DomWaitForHiddenOptions,
+  type DomWaitForMatchOptions,
+  type DomWaitForMatchResult,
+  type DomWaitForSelectorOptions,
 } from "./dom-channel.js";
 import { startMinimalWsServer, type MinimalWsServer, type WsConnection } from "./ws-server.js";
 
@@ -84,6 +97,50 @@ function parseBridgeMessage(raw: string): Record<string, unknown> | null {
   } catch {
     return null;
   }
+}
+
+function selectorContainsRegex(value: unknown): boolean {
+  if (Predicate.isRegExp(value)) return true;
+  if (Array.isArray(value)) return value.some((item) => selectorContainsRegex(item));
+  if (isRecord(value)) return Object.values(value).some((item) => selectorContainsRegex(item));
+  return false;
+}
+
+function hasOnlyKeys(value: Record<string, unknown>, allowed: readonly string[]): boolean {
+  return Object.keys(value).every((key) => allowed.includes(key));
+}
+
+/**
+ * Selector subset implemented natively by the app-side bridge protocol. Anything richer
+ * (css/role states/regexes/within/frame/filters/nth) uses the same generated DOM scripts
+ * as the CDP and BiDi channels so selector semantics stay identical across drivers.
+ */
+function canUseNativeBridgeSelector(selector: Selector): boolean {
+  if (typeof selector === "string") return true;
+  if (!isRecord(selector) || selectorContainsRegex(selector)) return false;
+  const objectSelector: Record<string, unknown> = selector;
+  if (typeof objectSelector["testID"] === "string") {
+    return hasOnlyKeys(objectSelector, ["testID"]);
+  }
+  if (typeof objectSelector["text"] === "string") return hasOnlyKeys(objectSelector, ["text"]);
+  if (typeof objectSelector["accessibilityLabel"] === "string") {
+    return hasOnlyKeys(objectSelector, ["accessibilityLabel"]);
+  }
+  if (typeof objectSelector["role"] === "string") {
+    return (
+      (objectSelector["name"] === undefined || typeof objectSelector["name"] === "string") &&
+      hasOnlyKeys(objectSelector, ["role", "name"])
+    );
+  }
+  const point = objectSelector["point"];
+  if (isRecord(point)) {
+    return (
+      typeof point["x"] === "number" &&
+      typeof point["y"] === "number" &&
+      hasOnlyKeys(objectSelector, ["point"])
+    );
+  }
+  return false;
 }
 
 /**
@@ -305,13 +362,19 @@ export class SpanaBridgeChannel implements DomChannel {
   }
 
   async query(selector: Selector): Promise<DomElementMatch[]> {
-    const res = await this.call<DomElementMatch[]>("query", { selector });
+    if (canUseNativeBridgeSelector(selector)) {
+      const res = await this.call<DomElementMatch[]>("query", { selector });
+      return Array.isArray(res) ? res : [];
+    }
+    const res = await this.evaluate<DomElementMatch[]>(buildDomQueryScript(selector));
     return Array.isArray(res) ? res : [];
   }
 
   async tapDom(selector: Selector): Promise<boolean> {
-    const res = await this.call<boolean>("tap", { selector });
-    return res;
+    if (canUseNativeBridgeSelector(selector)) {
+      return this.call<boolean>("tap", { selector });
+    }
+    return this.evaluate<boolean>(buildDomTapScript(selector));
   }
 
   async runBatch(ops: readonly BatchStepOp[], defaultTimeoutMs = 5_000): Promise<BatchRunResponse> {
@@ -329,14 +392,48 @@ export class SpanaBridgeChannel implements DomChannel {
    * setter and dispatches real events, so controlled inputs (React, Leptos
    * signals, Vue) actually update.
    */
-  async fillDom(selector: Selector, value: string): Promise<boolean> {
-    const res = await this.call<boolean>("fill", { selector, value });
-    return res;
+  async fillDom(selector: Selector, value: string, options?: DomFillOptions): Promise<boolean> {
+    if (!options && canUseNativeBridgeSelector(selector)) {
+      return this.call<boolean>("fill", { selector, value });
+    }
+    return this.evaluate<boolean>(buildDomFillScript(selector, value, options));
+  }
+
+  async focusDom(selector: Selector): Promise<boolean> {
+    return this.evaluate<boolean>(buildDomFocusScript(selector));
   }
 
   async scrollIntoView(selector: Selector): Promise<DomElementMatch | null> {
-    const res = await this.call<DomElementMatch | null>("scrollIntoView", { selector });
+    if (canUseNativeBridgeSelector(selector)) {
+      const res = await this.call<DomElementMatch | null>("scrollIntoView", { selector });
+      return res ?? null;
+    }
+    const res = await this.evaluate<DomElementMatch | null>(buildDomScrollIntoViewScript(selector));
     return res ?? null;
+  }
+
+  async waitForSelector(
+    selector: Selector,
+    options?: DomWaitForSelectorOptions,
+  ): Promise<DomElementMatch[]> {
+    const res = await this.evaluate<DomElementMatch[]>(
+      buildDomWaitForSelectorScript(selector, options),
+    );
+    return Array.isArray(res) ? res : [];
+  }
+
+  async waitForHidden(selector: Selector, options?: DomWaitForHiddenOptions): Promise<boolean> {
+    return this.evaluate<boolean>(buildDomWaitForHiddenScript(selector, options));
+  }
+
+  async waitForMatch(
+    selector: Selector,
+    options: DomWaitForMatchOptions,
+  ): Promise<DomWaitForMatchResult> {
+    const res = await this.evaluate<DomWaitForMatchResult>(
+      buildDomWaitForMatchScript(selector, options),
+    );
+    return res && typeof res === "object" ? res : { matched: false };
   }
 
   async dispatch(selector: Selector, eventType: string, eventInit?: object): Promise<boolean> {
@@ -506,6 +603,36 @@ export function createCompositeDomChannel(channels: DomChannel[]): DomChannel {
       if (ch?.waitForIdle) {
         await ch.waitForIdle(opts);
       }
+    },
+    waitForSelector: async (selector, opts) => {
+      const ch = await ensureOneConnected(
+        channels.filter((c) => typeof c.waitForSelector === "function"),
+        "No DOM channel supporting waitForSelector() is connected",
+      );
+      if (!ch.waitForSelector) {
+        throw new Error(`DOM channel "${ch.kind}" does not support waitForSelector()`);
+      }
+      return ch.waitForSelector(selector, opts);
+    },
+    waitForHidden: async (selector, opts) => {
+      const ch = await ensureOneConnected(
+        channels.filter((c) => typeof c.waitForHidden === "function"),
+        "No DOM channel supporting waitForHidden() is connected",
+      );
+      if (!ch.waitForHidden) {
+        throw new Error(`DOM channel "${ch.kind}" does not support waitForHidden()`);
+      }
+      return ch.waitForHidden(selector, opts);
+    },
+    waitForMatch: async (selector, opts) => {
+      const ch = await ensureOneConnected(
+        channels.filter((c) => typeof c.waitForMatch === "function"),
+        "No DOM channel supporting waitForMatch() is connected",
+      );
+      if (!ch.waitForMatch) {
+        throw new Error(`DOM channel "${ch.kind}" does not support waitForMatch()`);
+      }
+      return ch.waitForMatch(selector, opts);
     },
     setStorage: async (entries) => {
       const ch = await ensureOneConnected();

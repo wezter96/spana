@@ -30,6 +30,7 @@ export interface BridgeElementMatch {
   enabled: boolean;
   clickable: boolean;
   focused?: boolean;
+  checked?: boolean;
   attributes?: Record<string, string>;
   inShadowDom?: boolean;
   inIframe?: boolean;

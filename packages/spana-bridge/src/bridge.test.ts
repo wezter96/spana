@@ -9,6 +9,8 @@ interface FakeDomElement {
   readonly textContent?: string;
   readonly innerText?: string;
   readonly value?: string;
+  readonly type?: string;
+  readonly checked?: boolean;
   readonly childNodes?: ReadonlyArray<{ readonly nodeType: number; readonly textContent: string }>;
   readonly attributes?: ReadonlyArray<{ readonly name: string; readonly value: string }>;
   readonly shadowRoot?: { querySelectorAll(selector: string): ReadonlyArray<FakeDomElement> };
@@ -400,6 +402,60 @@ describe("Capacitor & Electron spana-bridge wrappers", () => {
     expect(iframeMatches[0]?.inIframe).toBe(true);
     // Accumulated iframe offset: (20+10=30, 300+15=315)
     expect(iframeMatches[0]?.rect).toEqual({ x: 30, y: 315, width: 180, height: 36 });
+
+    bridge.destroy();
+  });
+
+  test("text selectors match button-like input values but not ordinary field values", () => {
+    const env = createFakeEnv();
+    const textInput: FakeDomElement = {
+      tagName: "INPUT",
+      value: "user@example.com",
+      childNodes: [],
+      getAttribute: (name: string) => (name === "type" ? "text" : null),
+    };
+    const submitInput: FakeDomElement = {
+      tagName: "INPUT",
+      value: "Send form",
+      childNodes: [],
+      getAttribute: (name: string) => (name === "type" ? "submit" : null),
+    };
+    env.fakeDoc.querySelectorAll = (sel: string) => (sel === "*" ? [textInput, submitInput] : []);
+
+    const bridge = initSpanaBridge({
+      reconnectDelayMs: 0,
+      env: { window: env.fakeWin, document: env.fakeDoc },
+    });
+
+    expect(bridge.query("user@example.com")).toHaveLength(0);
+    expect(bridge.query("Send form")).toHaveLength(1);
+
+    bridge.destroy();
+  });
+
+  test("query exposes live checkbox and radio checked state", () => {
+    const env = createFakeEnv();
+    const checkbox: FakeDomElement = {
+      tagName: "INPUT",
+      type: "checkbox",
+      checked: true,
+      childNodes: [],
+      attributes: [{ name: "data-testid", value: "terms" }],
+      getAttribute: (name: string) => {
+        if (name === "data-testid") return "terms";
+        if (name === "type") return "checkbox";
+        return null;
+      },
+      getBoundingClientRect: () => ({ x: 0, y: 0, left: 0, top: 0, width: 20, height: 20 }),
+    };
+    env.fakeDoc.querySelectorAll = (sel: string) => (sel.includes("terms") ? [checkbox] : []);
+
+    const bridge = initSpanaBridge({
+      reconnectDelayMs: 0,
+      env: { window: env.fakeWin, document: env.fakeDoc },
+    });
+
+    expect(bridge.query({ testID: "terms" })[0]?.checked).toBe(true);
 
     bridge.destroy();
   });

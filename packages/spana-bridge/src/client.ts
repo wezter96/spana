@@ -113,6 +113,8 @@ interface BridgeDomElementLike extends BridgeDomRootLike {
   readonly innerText?: string;
   readonly textContent?: string | null;
   readonly value?: BridgeScalarValue;
+  readonly type?: BridgeScalarValue;
+  readonly checked?: BridgeScalarValue;
   readonly onclick?: unknown;
   readonly attributes?: ArrayLike<BridgeAttrLike>;
   readonly childNodes?: ArrayLike<BridgeChildNodeLike>;
@@ -577,7 +579,9 @@ function extractDirectText(node: BridgeDomElementLike): string {
 function matchesTextNode(node: BridgeDomElementLike, needle: string): boolean {
   const trimmed = extractDirectText(node);
   if (trimmed && trimmed.includes(needle)) return true;
-  if (node.tagName !== "INPUT" && node.tagName !== "BUTTON") return false;
+  if (node.tagName !== "INPUT") return false;
+  const type = (node.getAttribute?.("type") ?? "").toLowerCase();
+  if (type !== "button" && type !== "submit" && type !== "reset") return false;
   const inputVal = toBridgeString(node.value).toLowerCase();
   return Boolean(inputVal && inputVal.includes(needle));
 }
@@ -766,6 +770,20 @@ function readElementValue(el: BridgeDomElementLike, tag: string | undefined): st
   return tag && VALUE_TAGS.has(tag) ? toBridgeString(el.value) : undefined;
 }
 
+function readElementChecked(
+  el: BridgeDomElementLike,
+  tag: string | undefined,
+): boolean | undefined {
+  if (tag === "input") {
+    const type = toBridgeString(el.type ?? el.getAttribute?.("type") ?? "text").toLowerCase();
+    if (type === "checkbox" || type === "radio") return el.checked === true;
+  }
+  const ariaChecked = readElementAttr(el, "aria-checked");
+  if (ariaChecked === "true") return true;
+  if (ariaChecked === "false") return false;
+  return undefined;
+}
+
 function isElementEnabled(el: BridgeDomElementLike): boolean {
   const hasDisabled = typeof el.hasAttribute === "function" && el.hasAttribute("disabled");
   return !hasDisabled && readElementAttr(el, "aria-disabled") !== "true";
@@ -806,6 +824,7 @@ function hitToMatch(
   const ariaLabel = readElementAttr(el, "aria-label") || undefined;
   const text = (el.innerText ?? el.textContent ?? "").trim() || undefined;
   const value = readElementValue(el, tag);
+  const checked = readElementChecked(el, tag);
   const attributes = readElementAttributes(el);
   const match: BridgeElementMatch = {
     ...(testId ? { id: testId } : {}),
@@ -820,6 +839,7 @@ function hitToMatch(
     enabled: isElementEnabled(el),
     clickable: isElementClickable(el, tag, role, style),
     focused: doc?.activeElement === el,
+    ...(checked !== undefined ? { checked } : {}),
     ...(attributes ? { attributes } : {}),
   };
   if (hit.inShadow) match.inShadowDom = true;

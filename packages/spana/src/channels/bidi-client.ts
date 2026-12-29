@@ -5,6 +5,7 @@ import { uncheckedCast } from "../core/unchecked-generic.js";
 import type { Selector } from "../schemas/selector.js";
 import {
   buildDomFillScript,
+  buildDomFocusScript,
   buildDomQueryScript,
   buildDomScrollIntoViewScript,
   buildDomTapScript,
@@ -805,6 +806,18 @@ export class BidiDomChannel implements DomChannel {
       );
     }
     return this.client.evaluate<boolean>(buildDomTapScript(selector), false);
+  }
+
+  async focusDom(selector: Selector): Promise<boolean> {
+    const xFrame = await this.resolveCrossOriginFrame(selector);
+    if (xFrame) {
+      return this.client.evaluateInContext<boolean>(
+        xFrame.contextId,
+        buildDomFocusScript(xFrame.innerSelector),
+        false,
+      );
+    }
+    return this.client.evaluate<boolean>(buildDomFocusScript(selector), false);
   }
 
   async fillDom(selector: Selector, value: string, options?: DomFillOptions): Promise<boolean> {
