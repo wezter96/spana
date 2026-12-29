@@ -67,21 +67,30 @@ timeout by accident.
 
 ## In one flow
 
-Call `app.clock.install()` first. You do not need `--virtual-clock`.
+Call `app.clock.install()` before the action that starts the timer. You do not need `--virtual-clock`.
 
 ```ts
 import { flow } from "spana-test";
 
 export default flow("the user is signed out after 15 minutes", async ({ app, expect }) => {
   await app.clock.install();
+  await app.tap({ testID: "sign-in" }); // starts the 15 minute timer
   await app.clock.flushTimers(); // runs timers up to one hour ahead
   await expect({ testID: "session" }).toHaveText("Signed out");
 });
 ```
 
-If the page starts its timers while it loads, install the clock before the page opens. Turn on
-`defaults.virtualClock`, or set `execution.web.autoLaunch: false` and call `app.openLink()` after
-`install()`. The clock stays installed when the page navigates.
+A timer that started before `install()` stays on real time, and the clock cannot jump over it. If the
+page starts its timers while it loads, install the clock before the page opens. Turn on
+`defaults.virtualClock`, or set `execution.web.autoLaunch: false` and open the page yourself:
+
+```ts
+await app.clock.install();
+await app.openLink("/"); // timers from page load now use the clock
+await app.clock.flushTimers();
+```
+
+The clock stays installed when the page navigates.
 
 | Method                                                             | What it does                                                                                  |
 | ------------------------------------------------------------------ | --------------------------------------------------------------------------------------------- |

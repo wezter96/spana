@@ -61,8 +61,9 @@ BENCH_WORKERS=16 BENCH_ROUNDS=3 bun benchmarks/enterprise-repro/run.ts --suite=s
 
 This loads every CPU core for many minutes. Without `BENCH_WORKERS` it runs with 16 and with 32
 workers. The Blood Browser version in the output comes from the browser itself (`unknown` if it is not
-installed). The Playwright and Chromium versions in that file are still fixed labels, so check them
-against what you installed.
+installed). The Playwright and Chromium versions in that file are fixed labels. They are right for the
+commands above (Playwright 1.66.1 installs headless shell 161.0.8219.4). Spana takes the newest headless
+shell it finds. If a newer one is installed, the two tools run different browsers.
 
 ### Cross-platform
 
@@ -92,7 +93,7 @@ BENCH_ANDROID_ENGINE=uiautomator2 bun ../../packages/spana/dist/cli.js test \
 ```
 
 The test app is not in this repository. Get `apksim-testapp-0.101.0.apk` from the
-[apksim](https://github.com/aglose/apksim) project and save it as
+[apksim 0.101.0 release](https://github.com/aglose/apksim/releases/tag/v0.101.0) and save it as
 `benchmarks/cross-platform-suite/app/apksim-testapp.apk`. `node run.mjs --platform android-apksim`
 always uses the `apksim` simulator, so it does not reproduce the emulator rows.
 

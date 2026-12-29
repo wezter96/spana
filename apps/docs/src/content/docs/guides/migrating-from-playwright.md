@@ -54,8 +54,7 @@ that import `@playwright/test`. It ignores `node_modules`, `dist`, `build`, `cov
 
 ### Example
 
-```ts
-// e2e/login.spec.ts
+```ts title="e2e/login.spec.ts"
 import { test, expect } from "@playwright/test";
 
 test("user can sign in", async ({ page }) => {
@@ -66,19 +65,18 @@ test("user can sign in", async ({ page }) => {
 });
 ```
 
-```ts
-// spana/e2e/login.flow.ts
+```ts title="spana/e2e/login.flow.ts"
 import { flow, byLabel, byRole } from "spana-test";
 
-const migrated1 = flow("user can sign in", async ({ app, expect }) => {
+export default flow("user can sign in", async ({ app, expect }) => {
   await app.openLink("/login");
   await app.fill(byLabel("Email"), "user@example.com");
   await app.tap(byRole("button", { name: "Sign in" }));
   await expect({ testID: "home" }).toBeVisible();
 });
-
-export default [migrated1];
 ```
+
+A file with several tests exports a list of flows.
 
 ### Common calls
 

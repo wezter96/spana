@@ -49,7 +49,8 @@ process start and no shader compilation. You cannot get these times through the 
 
 - **Rust depends on the diff.** It skips 64-byte blocks that are equal, so 50% changed pixels takes
   about 3 times as long as 1%.
-- **The Metal kernel does not.** It reads every pixel, so 1% and 50% take the same time.
+- **The Metal kernel does not.** It reads every pixel. In this run 1% and 50% took the same time. Its
+  times vary more when the machine is busy.
 
 ## Compared with earlier numbers
 

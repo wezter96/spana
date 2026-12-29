@@ -81,7 +81,7 @@ Spana now has more capability than the top-level README and demo suite communica
 - [x] Add a visual-regression example flow that uses `toMatchScreenshot()` and `--update-baselines`, not just ad hoc screenshot capture
 - [x] Add a relative-selector showcase flow so `below`, `rightOf`, and `childOf` show up in runnable example suites instead of docs only
 - [x] Add accessibility showcase coverage: `toPassAccessibilityAudit()` on web plus cross-platform element-level accessibility assertions
-- [x] Add a multi-device showcase run for the framework app that explicitly demonstrates `--parallel`, `--device`, and `--devices` (documented in the [CLI commands](apps/docs/src/content/docs/cli/commands.md))
+- [x] Add a multi-device showcase run for the framework app that explicitly demonstrates `--parallel`, `--device`, and `--devices` (documented in the [CLI commands](apps/docs/src/content/docs/cli/commands.md); no recorded run)
 - [x] Expand Studio coverage further into artifact drill-in and deeper inspector interactions (failure details, trace player and DOM time travel, 0.43)
 - Moved to [Next priorities](#next-priorities): one provider-backed smoke with the example BrowserStack/Sauce capabilities
 

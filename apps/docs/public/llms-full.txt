@@ -1007,21 +1007,30 @@ timeout by accident.
 
 ## In one flow
 
-Call `app.clock.install()` first. You do not need `--virtual-clock`.
+Call `app.clock.install()` before the action that starts the timer. You do not need `--virtual-clock`.
 
 ```ts
 import { flow } from "spana-test";
 
 export default flow("the user is signed out after 15 minutes", async ({ app, expect }) => {
   await app.clock.install();
+  await app.tap({ testID: "sign-in" }); // starts the 15 minute timer
   await app.clock.flushTimers(); // runs timers up to one hour ahead
   await expect({ testID: "session" }).toHaveText("Signed out");
 });
 ```
 
-If the page starts its timers while it loads, install the clock before the page opens. Turn on
-`defaults.virtualClock`, or set `execution.web.autoLaunch: false` and call `app.openLink()` after
-`install()`. The clock stays installed when the page navigates.
+A timer that started before `install()` stays on real time, and the clock cannot jump over it. If the
+page starts its timers while it loads, install the clock before the page opens. Turn on
+`defaults.virtualClock`, or set `execution.web.autoLaunch: false` and open the page yourself:
+
+```ts
+await app.clock.install();
+await app.openLink("/"); // timers from page load now use the clock
+await app.clock.flushTimers();
+```
+
+The clock stays installed when the page navigates.
 
 | Method                                                             | What it does                                                                                  |
 | ------------------------------------------------------------------ | --------------------------------------------------------------------------------------------- |
@@ -6872,8 +6881,7 @@ that import `@playwright/test`. It ignores `node_modules`, `dist`, `build`, `cov
 
 ### Example
 
-```ts
-// e2e/login.spec.ts
+```ts title="e2e/login.spec.ts"
 import { test, expect } from "@playwright/test";
 
 test("user can sign in", async ({ page }) => {
@@ -6884,19 +6892,18 @@ test("user can sign in", async ({ page }) => {
 });
 ```
 
-```ts
-// spana/e2e/login.flow.ts
+```ts title="spana/e2e/login.flow.ts"
 import { flow, byLabel, byRole } from "spana-test";
 
-const migrated1 = flow("user can sign in", async ({ app, expect }) => {
+export default flow("user can sign in", async ({ app, expect }) => {
   await app.openLink("/login");
   await app.fill(byLabel("Email"), "user@example.com");
   await app.tap(byRole("button", { name: "Sign in" }));
   await expect({ testID: "home" }).toBeVisible();
 });
-
-export default [migrated1];
 ```
+
+A file with several tests exports a list of flows.
 
 ### Common calls
 
