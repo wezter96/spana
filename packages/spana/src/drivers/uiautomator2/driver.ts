@@ -1,7 +1,9 @@
+import { launchWithAdb, launchInForeground, type LaunchUI } from "../android-agent/launch.js";
 import { Effect, Option, Schedule, Schema } from "effect";
 import { DriverError, formatError } from "../../errors.js";
 import {
   adbAppState,
+  adbForegroundPackage,
   adbKeyboardShown,
   adbLaunchApp,
   adbForceStop,
@@ -13,7 +15,6 @@ import {
   adbResetNetwork,
   adbSetWifi,
   adbSetData,
-  ADB_TIMEOUT_MS,
 } from "../../device/android.js";
 import { hasLaunchDeviceState } from "../launch-options.js";
 import { resolveAndroidKeyCode } from "../native-keys.js";
@@ -277,36 +278,11 @@ function warnUnsupportedAndroidLaunchOptions(opts?: LaunchOptions): void {
   }
 }
 
-async function launchAndroidActivity(
-  serial: string,
-  bundleId: string,
-  opts?: LaunchOptions,
-): Promise<void> {
-  const launchArgs = opts?.launchArguments;
-  if (!launchArgs || Object.keys(launchArgs).length === 0) {
-    adbLaunchApp(serial, bundleId);
-    return;
-  }
-  const { execFileSync } = await import("node:child_process");
-  const { findADB } = await import("../../device/android.js");
-  const adb = findADB();
-  if (!adb) throw new Error("adb not found");
-  const startArgs = [
-    "-s",
-    serial,
-    "shell",
-    "am",
-    "start",
-    "-a",
-    "android.intent.action.MAIN",
-    "-c",
-    "android.intent.category.LAUNCHER",
-    bundleId,
-  ];
-  for (const [k, v] of Object.entries(launchArgs)) {
-    startArgs.push("--es", k, String(v));
-  }
-  execFileSync(adb, startArgs, { stdio: "ignore", timeout: ADB_TIMEOUT_MS });
+function launchUI(client: UiAutomator2Client): LaunchUI {
+  return {
+    hierarchy: async () => parseAndroidHierarchy(await client.getSource()),
+    tap: (x, y) => client.performTap(x, y),
+  };
 }
 
 function launchUi2AppEffect(
@@ -324,20 +300,9 @@ function launchUi2AppEffect(
     }
 
     yield* ui2Effect("Launch app failed", async () => {
-      if (opts?.clearState) {
-        await domChannel?.disconnect().catch(() => {});
-        adbClearApp(state.serial, bundleId);
-      }
       warnUnsupportedAndroidLaunchOptions(opts);
-      if (opts?.deepLink) {
-        adbOpenLink(state.serial, opts.deepLink, bundleId);
-        return;
-      }
-      // Disconnect old WebView CDP forward before force-stopping so dead
-      // `adb forward` entries don't leak across relaunches.
-      await domChannel?.disconnect().catch(() => {});
-      adbForceStop(state.serial, bundleId);
-      await launchAndroidActivity(state.serial, bundleId, opts);
+      if (opts?.clearState || !opts?.deepLink) await domChannel?.disconnect().catch(() => {});
+      await launchWithAdb(state.serial, bundleId, opts, launchUI(state.client));
     });
 
     yield* waitForAndroidReady(state.client, opts?.deepLink ? 500 : 800);
@@ -588,11 +553,18 @@ function buildUiAutomator2Service(state: UiAutomator2State): RawDriverService {
       ui2Effect("Activate app failed", async () => {
         const pkg = targetPackage ?? packageName;
         if (!pkg) return;
-        try {
-          await client.activateApp(pkg);
-        } catch {
-          adbLaunchApp(serial, pkg);
-        }
+        await launchInForeground(pkg, false, {
+          ...launchUI(client),
+          foreground: async () => adbForegroundPackage(serial),
+          start: async () => {
+            try {
+              await client.activateApp(pkg);
+            } catch {
+              adbLaunchApp(serial, pkg);
+            }
+          },
+        });
+        state.appStopped = false;
       }),
 
     getAppState: (targetPackage) =>

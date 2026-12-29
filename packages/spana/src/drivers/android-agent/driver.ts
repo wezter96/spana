@@ -1,9 +1,11 @@
+import { launchWithAdb, launchInForeground, type LaunchUI } from "./launch.js";
 import { Effect, Option, Schedule, Schema } from "effect";
 import { DriverError, formatError } from "../../errors.js";
 import { Bounds, type Element } from "../../schemas/element.js";
 import type { Selector, SelectorModifiers, SystemUIElementType } from "../../schemas/selector.js";
 import {
   adbAppState,
+  adbForegroundPackage,
   adbKeyboardShown,
   adbClearApp,
   adbForceStop,
@@ -15,7 +17,6 @@ import {
   adbSetData,
   adbSetNetworkProfile,
   adbSetWifi,
-  ADB_TIMEOUT_MS,
 } from "../../device/android.js";
 import { hasLaunchDeviceState } from "../launch-options.js";
 import { resolveAndroidKeyCode } from "../native-keys.js";
@@ -262,36 +263,11 @@ function tryFastResetWebView(
   });
 }
 
-async function launchAndroidActivity(
-  serial: string,
-  bundleId: string,
-  opts?: LaunchOptions,
-): Promise<void> {
-  const launchArgs = opts?.launchArguments;
-  if (!launchArgs || Object.keys(launchArgs).length === 0) {
-    adbLaunchApp(serial, bundleId);
-    return;
-  }
-  const { execFileSync } = await import("node:child_process");
-  const { findADB } = await import("../../device/android.js");
-  const adb = findADB();
-  if (!adb) throw new Error("adb not found");
-  const startArgs = [
-    "-s",
-    serial,
-    "shell",
-    "am",
-    "start",
-    "-a",
-    "android.intent.action.MAIN",
-    "-c",
-    "android.intent.category.LAUNCHER",
-    bundleId,
-  ];
-  for (const [k, v] of Object.entries(launchArgs)) {
-    startArgs.push("--es", k, String(v));
-  }
-  execFileSync(adb, startArgs, { stdio: "ignore", timeout: ADB_TIMEOUT_MS });
+function launchUI(client: AndroidAgentClient): LaunchUI {
+  return {
+    hierarchy: () => client.dumpHierarchy(),
+    tap: (x, y) => client.tap(x, y, true),
+  };
 }
 
 function launchAndroidAppEffect(
@@ -307,17 +283,8 @@ function launchAndroidAppEffect(
     }
 
     yield* agentEffect("Launch app failed", async () => {
-      if (opts?.clearState) {
-        await state.domChannel?.disconnect().catch(() => {});
-        adbClearApp(state.serial, bundleId);
-      }
-      if (opts?.deepLink) {
-        adbOpenLink(state.serial, opts.deepLink, bundleId);
-        return;
-      }
-      await state.domChannel?.disconnect().catch(() => {});
-      adbForceStop(state.serial, bundleId);
-      await launchAndroidActivity(state.serial, bundleId, opts);
+      if (opts?.clearState || !opts?.deepLink) await domChannel?.disconnect().catch(() => {});
+      await launchWithAdb(state.serial, bundleId, opts, launchUI(state.client));
     });
 
     yield* waitForAndroidReady(state.client, opts?.deepLink ? 500 : 800);
@@ -528,7 +495,14 @@ function buildAndroidAgentService(state: AndroidAgentState): RawDriverService {
       agentEffect("Activate app failed", async () => {
         const pkg = targetPackage ?? packageName;
         if (!pkg) return;
-        adbLaunchApp(serial, pkg);
+        await launchInForeground(pkg, false, {
+          ...launchUI(client),
+          foreground: async () => adbForegroundPackage(serial),
+          start: async () => {
+            adbLaunchApp(serial, pkg);
+          },
+        });
+        state.appStopped = false;
       }),
 
     getAppState: (targetPackage) =>

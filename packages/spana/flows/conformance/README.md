@@ -50,8 +50,16 @@ spana test --driver appium --appium-auto-start --platform android \
 ## CI
 
 `.github/workflows/driver-conformance.yml` runs on relevant pushes to main,
-manual dispatches and opted-in PRs. Android agent and iOS Appium each use two
-shards. Android Appium and direct WDA each run the whole platform suite once.
+manual dispatches and opted-in PRs. New pushes cancel in-flight PR runs only.
+The Android agent runs in two shards. Android Appium runs all ten flows.
+Direct WDA and Appium each run all seven iOS flows on the same macOS runner,
+with separate time limits and reports. Both modes run even if the first fails.
+
+For a failed flow, open the conformance artifact and check the hierarchy and
+screenshot. The diagnostics directory includes Android logcat and window focus
+or WDA and simulator logs. An iOS job with no steps and a runner capacity
+annotation never reached the simulator. Rerun that job when capacity returns.
+
 Rebuild the tracked Android agent after Java edits with
 `bun run --cwd packages/spana build:android-agent`.
 

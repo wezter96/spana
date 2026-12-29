@@ -1,7 +1,9 @@
 import { ifDefined } from "../../core/compact.js";
+import { WDAClient } from "./client.js";
 import { startIproxy } from "../../device/ios.js";
 import { execFileSync, spawn, type ChildProcess } from "node:child_process";
-import { existsSync, readdirSync } from "node:fs";
+import { once } from "node:events";
+import { closeSync, existsSync, openSync, readdirSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { allocateFreePort, releasePort } from "../../core/port-allocator.js";
@@ -204,10 +206,20 @@ export function startWDA(
     xctestrunPath,
   });
 
-  const child = spawn("xcodebuild", args, { env, stdio: "ignore", detached: true });
-
-  child.unref();
-  return child;
+  // A detached runner must not hold the CLI's stdout pipe open after a failed session.
+  const logPath = process.env["SPANA_WDA_XCODE_LOG"];
+  const log = logPath ? openSync(logPath, "a") : undefined;
+  try {
+    const child = spawn("xcodebuild", args, {
+      env,
+      stdio: log === undefined ? "ignore" : ["ignore", log, log],
+      detached: true,
+    });
+    child.unref();
+    return child;
+  } finally {
+    if (log !== undefined) closeSync(log);
+  }
 }
 
 /** Stop a specific WDA process spawned by startWDA/startWDAOnDevice. */
@@ -301,18 +313,30 @@ async function tryReuseWarmWda(
   };
 }
 
-async function pollWdaStatusReady(
+export async function pollWdaStatusReady(
   port: number,
   deadline: number,
   intervalMs: number,
+  runner?: Pick<ChildProcess, "exitCode" | "signalCode">,
 ): Promise<boolean> {
-  const ok = await fetch(`http://localhost:${port}/status`)
-    .then((res) => res.ok)
-    .catch(() => false);
-  if (ok) return true;
-  if (Date.now() >= deadline) return false;
-  await new Promise((r) => setTimeout(r, intervalMs));
-  return pollWdaStatusReady(port, deadline, intervalMs);
+  if (runner && (runner.exitCode !== null || runner.signalCode !== null)) {
+    throw new Error(
+      `xcodebuild exited before WebDriverAgent became ready (${runner.signalCode ?? runner.exitCode})`,
+    );
+  }
+  const remaining = deadline - Date.now();
+  if (remaining <= 0) return false;
+  const probe = new WDAClient("127.0.0.1", port, { requestTimeoutMs: Math.min(3000, remaining) });
+  const status = await probe.getStatus().catch(() => undefined);
+  if (
+    status?.["ready"] === true ||
+    (status?.["ready"] === undefined && status?.["state"] === "success")
+  )
+    return true;
+  const wait = Math.min(intervalMs, deadline - Date.now());
+  if (wait <= 0) return false;
+  await new Promise((resume) => setTimeout(resume, wait));
+  return pollWdaStatusReady(port, deadline, Math.min(2000, intervalMs * 2), runner);
 }
 
 function registerWarmWdaIfRequested(params: {
@@ -393,10 +417,16 @@ export async function setupWDAForDevice(
     }
 
     wdaProcess = startWDAOnDevice(deviceUDID, 8100, derivedDataPath);
+    await once(wdaProcess, "spawn");
     tunnel = startIproxy(deviceUDID, port, 8100);
 
     const maxRetries = 45;
-    const ready = await pollWdaStatusReady(tunnel.port, Date.now() + maxRetries * 1000, 1000);
+    const ready = await pollWdaStatusReady(
+      tunnel.port,
+      Date.now() + maxRetries * 1000,
+      1000,
+      wdaProcess,
+    );
     if (!ready) {
       throw new Error(`WebDriverAgent did not start on device within ${maxRetries} seconds`);
     }
@@ -446,31 +476,27 @@ export async function setupWDA(
   }
 
   const actualPort = port ?? (await allocateFreePort(8100));
-  const wdaPath = findWDAProject();
-  if (!wdaPath) {
-    throw new Error("WebDriverAgent project not found");
-  }
+  let runner: ChildProcess | undefined;
+  try {
+    const wdaPath = findWDAProject();
+    if (!wdaPath) throw new Error("WebDriverAgent project not found");
+    const derivedDataPath = resolve(wdaPath, "../../.wda-builds", simulatorUDID);
+    if (!findXctestrunFile(derivedDataPath)) buildWDA(simulatorUDID);
 
-  const derivedDataPath = resolve(wdaPath, "../../.wda-builds", simulatorUDID);
-  const buildProductsDir = resolve(derivedDataPath, "Build", "Products");
+    terminateStaleSimulatorWda(simulatorUDID);
+    runner = startWDA(simulatorUDID, actualPort, derivedDataPath);
+    await once(runner, "spawn");
+    const timeoutSec = resolveSimulatorWdaTimeoutSec();
+    const ready = await pollWdaStatusReady(actualPort, Date.now() + timeoutSec * 1000, 250, runner);
+    if (!ready) throw new Error(`WebDriverAgent did not start within ${timeoutSec} seconds`);
 
-  if (!existsSync(buildProductsDir)) {
-    buildWDA(simulatorUDID);
-  }
-
-  terminateStaleSimulatorWda(simulatorUDID);
-  const wdaProcess = startWDA(simulatorUDID, actualPort, derivedDataPath);
-  const timeoutSec = resolveSimulatorWdaTimeoutSec();
-  const ready = await pollWdaStatusReady(actualPort, Date.now() + timeoutSec * 1000, 250);
-
-  if (ready) {
     console.log(`WebDriverAgent ready on port ${actualPort}`);
     registerWarmWdaIfRequested({
       warm,
       deviceId: simulatorUDID,
       host: "localhost",
       port: actualPort,
-      pid: wdaProcess.pid,
+      pid: runner.pid,
       derivedDataPath,
       daemonStateFile: options.daemonStateFile,
     });
@@ -480,13 +506,13 @@ export async function setupWDA(
       reusedWarmDaemon: false,
       cleanup: () => {
         if (warm) return;
-        stopWDA(wdaProcess);
+        stopWDA(runner);
         releasePort(actualPort);
       },
     };
+  } catch (error) {
+    stopWDA(runner);
+    releasePort(actualPort);
+    throw error;
   }
-
-  stopWDA(wdaProcess);
-  releasePort(actualPort);
-  throw new Error(`WebDriverAgent did not start within ${timeoutSec} seconds`);
 }

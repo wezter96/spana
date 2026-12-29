@@ -1,6 +1,9 @@
 import { Predicate } from "effect";
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from "bun:test";
 import { createServer, type IncomingMessage, type Server } from "node:http";
+import { fileURLToPath } from "node:url";
+import { loadConfig } from "../../cli/config-loader.js";
+import { resolveCapabilities } from "../../runtime/capabilities.js";
 import { runEffectPromise } from "../../effect/runtime.js";
 import { rejectionOf } from "../../testing/rejection-of.js";
 import { createAppiumAndroidDriver } from "./android.js";
@@ -155,6 +158,92 @@ describe("Appium client", () => {
     expect(JSON.parse(calls[2]?.body ?? "{}")).toEqual({
       offset: { x: 100, y: 200 },
     });
+  });
+
+  test("conformance sessions allow the UiAutomator2 server APK more than the default 20 seconds", async () => {
+    const { config } = await loadConfig({
+      configPath: fileURLToPath(new URL("../../../conformance.config.ts", import.meta.url)),
+    });
+    const caps = await resolveCapabilities(config.execution?.appium ?? {}, { platform: "android" });
+    queue.push({ body: { value: { sessionId: "install" } } });
+    const client = new AppiumClient(baseUrl);
+    await client.createSession({ platformName: "Android", ...caps });
+    expect(JSON.parse(calls[0]?.body ?? "{}")).toMatchObject({
+      capabilities: {
+        alwaysMatch: {
+          "appium:uiautomator2ServerInstallTimeout": 120_000,
+          "appium:uiautomator2ServerLaunchTimeout": 120_000,
+        },
+      },
+    });
+  });
+
+  test("Android retries a dropped cold deep link after clearing exactly once", async () => {
+    const pkg = "dev.spana.test";
+    const home = "com.google.android.apps.nexuslauncher";
+    const ok = { body: { value: null } };
+    queue.push(
+      { body: { value: { sessionId: "cold" } } },
+      ok,
+      ok,
+      ok,
+      { body: { value: home } },
+      { body: { value: home } },
+      ok,
+      ok,
+      { body: { value: pkg } },
+      { body: { value: `<hierarchy><node package="${pkg}"/></hierarchy>` } },
+    );
+    const client = new AppiumClient(baseUrl);
+    await client.createSession({ platformName: "Android" });
+    const driver = await runEffectPromise(createAppiumAndroidDriver(client));
+    await runEffectPromise(
+      driver.launchApp(pkg, { clearState: true, deepLink: "spana://playground" }),
+    );
+    expect(calls.map((call) => call.path.split("/").pop())).toEqual([
+      "session",
+      "terminate_app",
+      "sync",
+      "sync",
+      "current_package",
+      "current_package",
+      "terminate_app",
+      "sync",
+      "current_package",
+      "source",
+    ]);
+    expect(calls[2]?.body).toContain("mobile: clearApp");
+    expect(calls[3]?.body).toContain("spana://playground");
+    expect(calls[7]?.body).toBe(calls[3]?.body);
+  });
+
+  test("Android activation checks the window over a stale current package", async () => {
+    const pkg = "dev.spana.test";
+    const dialog =
+      '<hierarchy><node package="android" resource-id="android:id/aerr_wait" clickable="true" bounds="[10,20][50,80]" /></hierarchy>';
+    const ok = { body: { value: null } };
+    queue.push(
+      { body: { value: { sessionId: "anr" } } },
+      ok,
+      ok,
+      ok,
+      { body: { value: pkg } },
+      { body: { value: dialog } },
+      { body: { value: dialog } },
+      ok,
+      { body: { value: pkg } },
+      { body: { value: `<hierarchy><node package="${pkg}"/></hierarchy>` } },
+    );
+    const client = new AppiumClient(baseUrl);
+    await client.createSession({ platformName: "Android" });
+    const driver = await runEffectPromise(createAppiumAndroidDriver(client));
+    await runEffectPromise(driver.launchApp(pkg, { clearState: true }));
+    expect(calls[3]?.path).toEndWith("/activate_app");
+    expect(JSON.parse(calls[7]?.body ?? "{}")).toEqual({
+      script: "mobile: clickGesture",
+      args: [{ x: 30, y: 50 }],
+    });
+    expect(calls.at(-1)?.path).toEndWith("/source");
   });
 
   test("Android keyboard visibility uses the dedicated Appium endpoint", async () => {
