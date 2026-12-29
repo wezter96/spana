@@ -150,4 +150,28 @@ describe("tokenizeXML edge cases", () => {
       { tagName: "c", attrs: {}, children: [] },
     ]);
   });
+
+  test("constructor, prototype and __proto__ attribute names stay ordinary data", () => {
+    const parsed = one(`<a __proto__="x" constructor="y" prototype="z"/>`)[0];
+    expect(Object.entries(parsed?.attrs ?? {})).toEqual([
+      ["__proto__", "x"],
+      ["constructor", "y"],
+      ["prototype", "z"],
+    ]);
+    expect(Object.getPrototypeOf(parsed?.attrs)).toBeNull();
+  });
+
+  test("deep nesting parses without exhausting the call stack", () => {
+    const depth = 20_000;
+    const xml = `<hierarchy>${"<a>".repeat(depth)}${"</a>".repeat(depth)}</hierarchy>`;
+    const roots = tokenizeXML(xml, "hierarchy");
+    expect(roots).toHaveLength(1);
+    let current = roots[0];
+    let counted = 0;
+    while (current) {
+      counted++;
+      current = current.children[0];
+    }
+    expect(counted).toBe(depth);
+  });
 });

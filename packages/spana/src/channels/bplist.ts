@@ -164,8 +164,18 @@ function decodeSizedBufferOrString(
   offset: number,
   type: number,
   info: number,
+  objectTableOffset: number,
 ): PlistValue {
   const { length, nextOffset } = readLength(buf, offset + 1, info);
+  const byteLength = type === 0x60 ? length * 2 : length;
+  if (
+    !Number.isSafeInteger(length) ||
+    length < 0 ||
+    !Number.isSafeInteger(byteLength) ||
+    byteLength > objectTableOffset - nextOffset
+  ) {
+    throw new Error(`bplist: object payload at offset ${offset} exceeds the object table`);
+  }
   if (type === 0x40) return Buffer.from(buf.subarray(nextOffset, nextOffset + length));
   if (type === 0x50) return buf.subarray(nextOffset, nextOffset + length).toString("latin1");
   if (type === 0x60) return decodeUtf16BE(buf, nextOffset, length);
@@ -178,6 +188,7 @@ function decodeScalarObject(
   type: number,
   info: number,
   marker: number,
+  objectTableOffset: number,
 ): PlistValue {
   switch (type) {
     case 0x00:
@@ -192,7 +203,7 @@ function decodeScalarObject(
     case 0x50:
     case 0x60:
     case 0x70:
-      return decodeSizedBufferOrString(buf, offset, type, info);
+      return decodeSizedBufferOrString(buf, offset, type, info, objectTableOffset);
     case 0x80:
       return readUIntBE(buf, offset + 1, info + 1);
     default:
@@ -285,7 +296,14 @@ function parseObject(ctx: BplistDecodeContext, objRef: number, depth: number): P
     return decodeDictObject(ctx, objRef, offset, info, depth);
   }
 
-  const result = decodeScalarObject(ctx.buf, offset, type, info, marker);
+  const result = decodeScalarObject(
+    ctx.buf,
+    offset,
+    type,
+    info,
+    marker,
+    ctx.trailer.offsetTableOffset,
+  );
   ctx.cache.set(objRef, result);
   return result;
 }

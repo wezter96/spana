@@ -383,6 +383,7 @@ describe("formatSelector", () => {
     expect(formatSelector({ role: "button", name: "Go" })).toBe('role: "button", name: "Go"');
     expect(formatSelector({ css: ".x" })).toBe('css: ".x"');
     expect(formatSelector({ anyOf: [{ testID: "a" }, "b"] })).toBe('or(testID: "a", "b")');
+    expect(formatSelector({ allOf: [{ testID: "a" }, "b"] })).toBe('and(testID: "a", "b")');
     expect(
       formatSelector({
         testID: "a",

@@ -180,22 +180,12 @@ function scanOpeningTagBody(c: XmlCursor): OpeningTagScan {
   return { bodyEnd: len, selfClosing: false };
 }
 
-function parseChildren(c: XmlCursor, children: RawNode[]): void {
-  while (c.pos < c.len) {
-    skipWhitespace(c);
-    if (c.pos >= c.len) break;
-    if (isClosingTagAt(c.xml, c.len, c.pos)) {
-      skipPastClose(c);
-      break;
-    }
-    const child = parseNode(c);
-    if (child !== null) {
-      children.push(child);
-    }
-  }
+interface NodeStart {
+  readonly node: RawNode;
+  readonly selfClosing: boolean;
 }
 
-function parseNode(c: XmlCursor): RawNode | null {
+function scanNodeStart(c: XmlCursor): NodeStart | null {
   skipWhitespace(c);
   if (c.pos >= c.len) return null;
 
@@ -222,11 +212,34 @@ function parseNode(c: XmlCursor): RawNode | null {
       ? parseAttributes(c.xml.slice(tagBodyStart, bodyEnd))
       : createNullProtoAttrs();
 
-  const node: RawNode = { tagName, attrs, children: [] };
-  if (!selfClosing) {
-    parseChildren(c, node.children);
+  return { node: { tagName, attrs, children: [] }, selfClosing };
+}
+
+function parseNode(c: XmlCursor): RawNode | null {
+  const start = scanNodeStart(c);
+  if (start === null) return null;
+  const root = start.node;
+  if (start.selfClosing) return root;
+
+  // Keep parent nodes on an explicit stack: mobile page sources can nest deeply
+  // enough to exhaust the JS call stack if each child recurses into parseNode.
+  const stack: RawNode[] = [root];
+  while (c.pos < c.len) {
+    skipWhitespace(c);
+    if (c.pos >= c.len) break;
+    if (isClosingTagAt(c.xml, c.len, c.pos)) {
+      skipPastClose(c);
+      stack.pop();
+      if (stack.length === 0) return root;
+      continue;
+    }
+    const child = scanNodeStart(c);
+    if (child !== null) {
+      stack.at(-1)?.children.push(child.node);
+      if (!child.selfClosing) stack.push(child.node);
+    }
   }
-  return node;
+  return root;
 }
 
 function peekTopLevelTagName(c: XmlCursor): string {

@@ -53,6 +53,11 @@ const SYSTEM_UI_ELEMENT_TYPES: ReadonlyMap<string, ReadonlySet<string>> = new Ma
 
 type RoleSelector = Extract<ObjectSelector, { role: string }>;
 type NonPointObjectSelector = Exclude<ObjectSelector, { point: { x: number; y: number } }>;
+type RuntimeObjectSelector = Exclude<Selector, string>;
+
+function isObjectSelector(selector: Selector): selector is RuntimeObjectSelector {
+  return typeof selector === "object" && selector !== null;
+}
 
 function pushChildrenReversed(stack: Element[], children: readonly Element[] | undefined): void {
   if (!children) return;
@@ -93,15 +98,18 @@ interface CompiledTextSpec {
   readonly regex?: RegExp;
   readonly needle?: string;
   readonly exact: boolean;
+  readonly never?: boolean;
 }
 
-function compileTextSpec(spec: string | RegExp, exact?: boolean): CompiledTextSpec {
+function compileTextSpec(spec: unknown, exact?: boolean): CompiledTextSpec {
   if (Predicate.isRegExp(spec)) return { regex: spec, exact: Boolean(exact) };
+  if (typeof spec !== "string") return { exact: Boolean(exact), never: true };
   const norm = normalizeWs(spec);
   return { needle: exact ? norm : norm.toLowerCase(), exact: Boolean(exact) };
 }
 
 function matchCompiledTextSpec(actual: string, compiled: CompiledTextSpec): boolean {
+  if (compiled.never) return false;
   const normActual = normalizeWs(actual);
   if (compiled.regex) {
     return compiled.regex.test(actual) || compiled.regex.test(normActual);
@@ -207,19 +215,29 @@ function compileIdentityMatcher(
   return undefined;
 }
 
-function compileBaseMatcher(selector: NonPointObjectSelector): (element: Element) => boolean {
+function compileBaseMatcher(
+  selector: NonPointObjectSelector,
+  visiting: Set<object>,
+): (element: Element) => boolean {
   const identityMatcher = compileIdentityMatcher(selector);
   if (identityMatcher) return identityMatcher;
-  if ("role" in selector) return compileRoleMatcher(selector);
+  if ("role" in selector && typeof selector.role === "string") return compileRoleMatcher(selector);
   if ("css" in selector) return () => false;
   if ("anyOf" in selector && Array.isArray(selector.anyOf)) {
-    const branches = selector.anyOf.map(compileSelectorMatcher);
+    const branches = selector.anyOf.map((branch) => compileSelectorMatcher(branch, visiting));
     return (el) => branches.some((branch) => branch(el));
+  }
+  if ("allOf" in selector && Array.isArray(selector.allOf) && selector.allOf.length > 0) {
+    const branches = selector.allOf.map((branch) => compileSelectorMatcher(branch, visiting));
+    return (el) => branches.every((branch) => branch(el));
   }
   return () => false;
 }
 
-function compileModifierChecks(selector: SelectorModifiers): Array<(element: Element) => boolean> {
+function compileModifierChecks(
+  selector: SelectorModifiers,
+  visiting: Set<object>,
+): Array<(element: Element) => boolean> {
   const checks: Array<(element: Element) => boolean> = [];
   if (selector.hasText !== undefined) {
     const compiled = compileTextSpec(selector.hasText, false);
@@ -230,33 +248,52 @@ function compileModifierChecks(selector: SelectorModifiers): Array<(element: Ele
     checks.push((el) => !matchCompiledTextSpec(el.text ?? el.accessibilityLabel ?? "", compiled));
   }
   if (selector.has !== undefined) {
-    const desc = compileSelectorMatcher(selector.has);
+    const desc = compileSelectorMatcher(selector.has, visiting);
     checks.push((el) => hasMatchingDescendant(el, desc));
   }
   if (selector.hasNot !== undefined) {
-    const desc = compileSelectorMatcher(selector.hasNot);
+    const desc = compileSelectorMatcher(selector.hasNot, visiting);
     checks.push((el) => !hasMatchingDescendant(el, desc));
   }
   return checks;
 }
 
 /** Compile a selector into a reusable per-element predicate so specs are normalized once per search. */
-function compileSelectorMatcher(selector: Selector): (element: Element) => boolean {
+function compileSelectorMatcher(
+  selector: Selector,
+  visiting: Set<object> = new Set(),
+): (element: Element) => boolean {
   if (typeof selector === "string") {
     const compiled = compileTextSpec(selector, false);
     return (el) => el.text !== undefined && matchCompiledTextSpec(el.text, compiled);
   }
-  if ("point" in selector) {
-    const { x, y } = selector.point;
-    return (el) => {
-      const b = el.bounds;
-      return x >= b.x && x <= b.x + b.width && y >= b.y && y <= b.y + b.height;
-    };
+  if (!isObjectSelector(selector) || visiting.has(selector)) return () => false;
+  visiting.add(selector);
+  try {
+    if ("point" in selector) {
+      const point: unknown = selector.point;
+      const x = isRecord(point) ? point["x"] : undefined;
+      const y = isRecord(point) ? point["y"] : undefined;
+      if (
+        typeof x !== "number" ||
+        typeof y !== "number" ||
+        !Number.isFinite(x) ||
+        !Number.isFinite(y)
+      ) {
+        return () => false;
+      }
+      return (el) => {
+        const b = el.bounds;
+        return x >= b.x && x <= b.x + b.width && y >= b.y && y <= b.y + b.height;
+      };
+    }
+    const baseMatcher = compileBaseMatcher(selector, visiting);
+    const modifierChecks = compileModifierChecks(selector, visiting);
+    if (modifierChecks.length === 0) return baseMatcher;
+    return (el) => baseMatcher(el) && modifierChecks.every((check) => check(el));
+  } finally {
+    visiting.delete(selector);
   }
-  const baseMatcher = compileBaseMatcher(selector);
-  const modifierChecks = compileModifierChecks(selector);
-  if (modifierChecks.length === 0) return baseMatcher;
-  return (el) => baseMatcher(el) && modifierChecks.every((check) => check(el));
 }
 
 /** Check if an element matches a selector */
@@ -269,7 +306,7 @@ function pickSingleMatch(item: Element | undefined): Element[] {
 }
 
 function sliceMatchedElements(matched: Element[], selector: Selector): Element[] {
-  if (typeof selector !== "object" || "point" in selector) return matched;
+  if (!isObjectSelector(selector) || "point" in selector) return matched;
   if (selector.first) return pickSingleMatch(matched[0]);
   if (selector.last) return pickSingleMatch(matched.at(-1));
   if (selector.nth !== undefined) {
@@ -280,11 +317,11 @@ function sliceMatchedElements(matched: Element[], selector: Selector): Element[]
 }
 
 function shouldSkipAriaHidden(selector: Selector): boolean {
-  return typeof selector === "object" && "role" in selector && !selector.includeHidden;
+  return isObjectSelector(selector) && "role" in selector && !selector.includeHidden;
 }
 
 function isFirstOnlySelector(selector: Selector): boolean {
-  return typeof selector === "object" && !("point" in selector) && Boolean(selector.first);
+  return isObjectSelector(selector) && !("point" in selector) && Boolean(selector.first);
 }
 
 /** Find all elements matching a selector */
@@ -425,6 +462,7 @@ function formatSelectorBase(sel: NonPointObjectSelector): string | undefined {
   if ("role" in sel) return formatRoleSelector(sel);
   if ("css" in sel) return `css: "${sel.css}"`;
   if ("anyOf" in sel) return `or(${sel.anyOf.map(formatSimpleSelector).join(", ")})`;
+  if ("allOf" in sel) return `and(${sel.allOf.map(formatSimpleSelector).join(", ")})`;
   return undefined;
 }
 

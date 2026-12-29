@@ -384,4 +384,33 @@ describe("parseBinaryPlist edge cases", () => {
     );
     expect(v).toEqual([[1], "same", ["same"]]);
   });
+
+  test("constructor, prototype and __proto__ dictionary keys stay ordinary data", () => {
+    const input: Record<string, Plist> = { constructor: { prototype: 1 }, prototype: 2 };
+    Object.defineProperty(input, "__proto__", {
+      value: 3,
+      enumerable: true,
+      writable: true,
+      configurable: true,
+    });
+    const v = parseBinaryPlist(encode(input));
+    if (!isRecord(v)) throw new Error("expected object");
+    expect(v["constructor"]).toEqual({ prototype: 1 });
+    expect(v["prototype"]).toBe(2);
+    expect(v["__proto__"]).toBe(3);
+    expect(Object.prototype.constructor).toBe(Object);
+  });
+
+  test("oversized data and string payloads cannot consume the offset table", () => {
+    for (const obj of [
+      [0x4f, 0x10, 100],
+      [0x5f, 0x10, 100],
+      [0x6f, 0x10, 100],
+      [0x7f, 0x10, 100],
+    ]) {
+      expect(() => parseBinaryPlist(single(obj))).toThrow(
+        "bplist: object payload at offset 8 exceeds the object table",
+      );
+    }
+  });
 });

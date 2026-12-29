@@ -29,4 +29,17 @@ describe("splitGraphemes", () => {
       }),
     );
   });
+
+  test("arbitrary UTF-16 input, including lone surrogates, round-trips into nonempty parts", () => {
+    const utf16Text = fc
+      .array(fc.integer({ min: 0, max: 0xffff }), { maxLength: 40 })
+      .map((units) => String.fromCharCode(...units));
+    fc.assert(
+      fc.property(utf16Text, (text) => {
+        const parts = splitGraphemes(text);
+        expect(parts.join("")).toBe(text);
+        expect(parts.every((part) => part.length > 0)).toBe(true);
+      }),
+    );
+  });
 });

@@ -2,6 +2,7 @@ import { optionalItems } from "../core/compact.js";
 import { describe, expect, test } from "bun:test";
 import * as fc from "fast-check";
 import type { Element } from "../schemas/element.js";
+import type { Selector } from "../schemas/selector.js";
 import {
   findElement,
   findElementExtended,
@@ -40,6 +41,13 @@ const element: fc.Arbitrary<Element> = fc.letrec<{ el: Element }>((tie) => ({
 })).el;
 
 const flatten = (e: Element): Element[] => [e, ...optionalItems(e.children).flatMap(flatten)];
+
+/** Feed bytes corrupted outside the type system into the runtime matcher. */
+function corruptRuntimeType(value: unknown): Selector {
+  const box: [Selector] = ["corrupt"];
+  Reflect.set(box, 0, value);
+  return box[0];
+}
 
 const selector = fc.oneof(
   fc.record({ testID: fc.constantFrom("a", "b", "c") }),
@@ -84,6 +92,46 @@ describe("element matcher laws", () => {
         expect(matchesSelector(el, { text: t })).toBe(true);
       }),
     );
+  });
+
+  test("allOf matches exactly the intersection of its branches", () => {
+    fc.assert(
+      fc.property(element, selector, selector, (el, left, right) => {
+        expect(matchesSelector(el, { allOf: [left, right] })).toBe(
+          matchesSelector(el, left) && matchesSelector(el, right),
+        );
+      }),
+    );
+  });
+
+  test("malformed and cyclic selectors fail to match without throwing", () => {
+    const el: Element = { bounds: { x: 0, y: 0, width: 10, height: 10 }, children: [] };
+    const cyclicAnyOf: { anyOf?: unknown[] } = {};
+    cyclicAnyOf.anyOf = [cyclicAnyOf];
+    const cyclicHas: { testID: string; has?: unknown } = { testID: "x" };
+    cyclicHas.has = cyclicHas;
+    const malformed: unknown[] = [
+      null,
+      undefined,
+      42,
+      true,
+      {},
+      [],
+      { allOf: null },
+      { anyOf: null },
+      { anyOf: [null] },
+      { point: null },
+      { point: {} },
+      { role: null },
+      { text: null },
+      cyclicAnyOf,
+      cyclicHas,
+    ];
+    for (const value of malformed) {
+      const sel = corruptRuntimeType(value);
+      expect(matchesSelector(el, sel)).toBe(false);
+      expect(findElements(el, sel)).toEqual([]);
+    }
   });
 });
 
