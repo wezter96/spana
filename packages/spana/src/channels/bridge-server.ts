@@ -605,14 +605,20 @@ export function createCompositeDomChannel(channels: DomChannel[]): DomChannel {
       }
     },
     waitForSelector: async (selector, opts) => {
-      const ch = await ensureOneConnected();
+      const ch = await ensureOneConnected(
+        channels.filter((c) => typeof c.waitForSelector === "function"),
+        "No DOM channel supporting waitForSelector() is connected",
+      );
       if (!ch.waitForSelector) {
         throw new Error(`DOM channel "${ch.kind}" does not support waitForSelector()`);
       }
       return ch.waitForSelector(selector, opts);
     },
     waitForHidden: async (selector, opts) => {
-      const ch = await ensureOneConnected();
+      const ch = await ensureOneConnected(
+        channels.filter((c) => typeof c.waitForHidden === "function"),
+        "No DOM channel supporting waitForHidden() is connected",
+      );
       if (!ch.waitForHidden) {
         throw new Error(`DOM channel "${ch.kind}" does not support waitForHidden()`);
       }

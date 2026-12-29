@@ -19,7 +19,7 @@ import {
   parseWebKitTargetListing,
   selectWebKitTarget,
 } from "./webkit-inspector.js";
-import { createSpanaBridgeChannel } from "./bridge-server.js";
+import { createCompositeDomChannel, createSpanaBridgeChannel } from "./bridge-server.js";
 import { rejectionOf } from "../testing/rejection-of.js";
 
 type WsListener = Parameters<MinimalWebSocket["addEventListener"]>[1];
@@ -666,5 +666,46 @@ describe("SpanaBridgeChannel real RFC 6455 WebSocket server round-trip", () => {
       sessionId: "sess-1",
     });
     await cdp.disconnect();
+  });
+
+  test("createCompositeDomChannel selects a connected channel supporting reactive waits", async () => {
+    const match = {
+      id: "ready",
+      tag: "div",
+      rect: { x: 0, y: 0, width: 10, height: 10 },
+      scrollX: 0,
+      scrollY: 0,
+      devicePixelRatio: 1,
+      viewportWidth: 800,
+      viewportHeight: 600,
+      visible: true,
+      enabled: true,
+      clickable: true,
+    };
+    const basic = {
+      kind: "bridge" as const,
+      isConnected: () => true,
+      connect: async () => {},
+      disconnect: async () => {},
+      evaluate: async () => {
+        throw new Error("not used");
+      },
+      query: async () => [],
+      tapDom: async () => false,
+    };
+    const reactive = {
+      ...basic,
+      kind: "cdp" as const,
+      waitForSelector: async () => [match],
+      waitForHidden: async () => true,
+      waitForMatch: async () => ({ matched: true, actual: "ok" }),
+    };
+
+    const composite = createCompositeDomChannel([basic, reactive]);
+    expect(await composite.waitForSelector?.({ testID: "ready" })).toEqual([match]);
+    expect(await composite.waitForHidden?.({ testID: "spinner" })).toBe(true);
+    expect(
+      await composite.waitForMatch?.({ testID: "ready" }, { kind: "containsText", expected: "ok" }),
+    ).toEqual({ matched: true, actual: "ok" });
   });
 });
