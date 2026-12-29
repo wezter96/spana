@@ -333,7 +333,7 @@ export interface RedactorConfig {
   disabled?: boolean;
 }
 
-export interface RedactOptions {
+interface RedactOptions {
   /** Argument count of a browser console call when `input` is its flattened text. */
   consoleArgumentCount?: number;
 }
