@@ -1,0 +1,93 @@
+{
+  "schema": 1,
+  "package": "spana-test",
+  "version": "0.46.0",
+  "gitSha": "2462ab57202a62947e5a0bfde11e623b0b0775f3",
+  "sourceDigest": "650b58357c019995134cb5e396d1d392516f7f380315598e15a20401f4535c95",
+  "cleanTree": true,
+  "tarball": {
+    "file": "spana-test-0.46.0.tgz",
+    "sha512": "sha512-3mzR1XR21/Qu48LQyjbliW2B9uUuX+1lAy8fuEQUXOf56N/p9UeA+OU/zcP9vv0xVDEOySQqo6Vhnaep8ZcS6Q=="
+  },
+  "host": "minipc",
+  "startedAt": "2026-12-29T18:56:58.849Z",
+  "finishedAt": "2026-12-29T19:07:49.286Z",
+  "durationMs": 650437,
+  "status": "pass",
+  "clients": [
+    {
+      "name": "bolagy",
+      "repo": "/home/minipc/repos/monotirith",
+      "ref": "5aebbd486a0c0595d924caed434d3c581a744450",
+      "sha": "5aebbd486a0c0595d924caed434d3c581a744450",
+      "status": "pass",
+      "exitCode": 0,
+      "timedOut": false,
+      "durationMs": 176024,
+      "covers": [
+        "role names",
+        "modal dialogs",
+        "popovers",
+        "uploads",
+        "chat streams",
+        "drag-and-drop"
+      ],
+      "summary": "49/50 passed, 0 failed, 1 skipped (156.3s)"
+    },
+    {
+      "name": "wez-outreach-studio",
+      "repo": "/home/minipc/repos/wez-outreach",
+      "ref": "origin/main",
+      "sha": "d7430f6626010af8bee5fa9c72c25263e2a152fb",
+      "status": "pass",
+      "exitCode": 0,
+      "timedOut": false,
+      "durationMs": 323957,
+      "covers": [
+        "role names",
+        "native dialogs",
+        "iframes (OOPIF)",
+        "screencast",
+        "forms"
+      ],
+      "summary": "6/6 passed, 0 failed (100.3s)"
+    },
+    {
+      "name": "lingo-web",
+      "repo": "/home/minipc/repos/lingo",
+      "ref": "origin/master",
+      "sha": "13d32ae74576b23095cf5240290829217d2159af",
+      "status": "pass",
+      "exitCode": 0,
+      "timedOut": false,
+      "durationMs": 645433,
+      "covers": [
+        "role names",
+        "dialogs",
+        "uploads",
+        "a11y (axe)",
+        "storage state",
+        "projects"
+      ],
+      "summary": "200/200 passed, 0 failed (179.8s)"
+    },
+    {
+      "name": "wez",
+      "repo": "/home/minipc/repos/wez",
+      "ref": "origin/main",
+      "sha": "7877eb73745d7852447041b371cf2da8b20ba0b2",
+      "status": "pass",
+      "exitCode": 0,
+      "timedOut": false,
+      "durationMs": 461504,
+      "covers": [
+        "low-level CDP API (CdpDomChannel, multiplexer)",
+        "uploads",
+        "role names",
+        "modals",
+        "native dialogs"
+      ],
+      "summary": "297/297 checks passed"
+    }
+  ]
+}
