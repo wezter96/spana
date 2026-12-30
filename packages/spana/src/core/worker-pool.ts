@@ -593,6 +593,22 @@ export async function writeWorkerProcessReport(
   return reportPath;
 }
 
+const REPORT_PLATFORMS = new Set([
+  "android",
+  "ios",
+  "harmonyos",
+  "web",
+  "electron",
+  "electrobun",
+  "macos",
+  "windows",
+  "linux",
+  "wasm",
+  "tvos",
+  "android-tv",
+]);
+const REPORT_STATUSES = new Set(["passed", "failed", "skipped"]);
+
 export async function defaultReadJsonReport(reportJsonPath: string): Promise<TestResult[]> {
   let content: string | undefined;
   try {
@@ -616,8 +632,12 @@ export async function defaultReadJsonReport(reportJsonPath: string): Promise<Tes
       isRecord(entry) &&
       typeof entry["name"] === "string" &&
       typeof entry["platform"] === "string" &&
+      REPORT_PLATFORMS.has(entry["platform"]) &&
       typeof entry["status"] === "string" &&
-      typeof entry["durationMs"] === "number",
+      REPORT_STATUSES.has(entry["status"]) &&
+      typeof entry["durationMs"] === "number" &&
+      Number.isFinite(entry["durationMs"]) &&
+      entry["durationMs"] >= 0,
   );
 }
 
