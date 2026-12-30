@@ -1,6 +1,8 @@
 import { Option, Schema } from "effect";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
-import { readFileSync, unlinkSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { optionalItems } from "../core/compact.js";
 import { allocateFreePort, releasePort } from "../core/port-allocator.js";
 import type { BatteryOptions, StatusBarOptions } from "../drivers/device-controls.js";
@@ -437,41 +439,69 @@ const SystemProfilerUsbJsonSchema = Schema.fromJsonString(
   }),
 );
 
-function readAndRemoveTempFile(tmpFile: string): string | null {
-  let content: string | null = null;
+export interface SecureTempJsonFile {
+  readonly directory: string;
+  readonly path: string;
+  readonly cleanup: () => void;
+}
+
+/** Unique private output file for devicectl; fixed `/tmp` names are collision- and symlink-prone. */
+export function createSecureTempJsonFile(prefix: string): SecureTempJsonFile {
+  const directory = mkdtempSync(join(tmpdir(), prefix));
+  return {
+    directory,
+    path: join(directory, "output.json"),
+    cleanup: () => rmSync(directory, { recursive: true, force: true }),
+  };
+}
+
+function readJsonFile(file: SecureTempJsonFile): string | null {
   try {
-    content = readFileSync(tmpFile, "utf-8");
+    return readFileSync(file.path, "utf-8");
   } catch {
-    // devicectl did not produce an output file
-  } finally {
-    try {
-      unlinkSync(tmpFile);
-    } catch {
-      /* cleanup */
-    }
+    return null;
   }
-  return content;
+}
+
+const DevicectlAppsJsonSchema = Schema.fromJsonString(
+  Schema.Struct({
+    result: Schema.optional(
+      Schema.Struct({
+        apps: Schema.optional(
+          Schema.Array(Schema.Struct({ bundleIdentifier: Schema.optional(Schema.String) })),
+        ),
+      }),
+    ),
+  }),
+);
+
+/** Exact bundle-id membership in `devicectl device info apps --json-output` output. */
+export function devicectlAppListIncludes(output: string, bundleId: string): boolean {
+  const decoded = Schema.decodeOption(DevicectlAppsJsonSchema)(output);
+  if (Option.isNone(decoded)) return false;
+  return (decoded.value.result?.apps ?? []).some((app) => app.bundleIdentifier === bundleId);
 }
 
 function listPhysicalDevicesViaDevicectl(): IOSPhysicalDevice[] | null {
-  const tmpFile = `/tmp/spana-devicectl-${Date.now()}.json`;
-  const res = spawnSync("xcrun", ["devicectl", "list", "devices", "--json-output", tmpFile], {
-    timeout: 10_000,
-    stdio: "ignore",
-  });
-  if (res.error || res.status !== 0) {
-    try {
-      unlinkSync(tmpFile);
-    } catch {
-      /* cleanup */
-    }
-    return null;
+  const tmpFile = createSecureTempJsonFile("spana-devicectl-");
+  try {
+    const res = spawnSync(
+      "xcrun",
+      ["devicectl", "list", "devices", "--json-output", tmpFile.path],
+      {
+        timeout: 10_000,
+        stdio: "ignore",
+      },
+    );
+    if (res.error || res.status !== 0) return null;
+    const output = readJsonFile(tmpFile);
+    if (output === null) return null;
+    const decoded = Schema.decodeOption(DevicectlListJsonSchema)(output);
+    if (Option.isNone(decoded)) return null;
+    return parseDevicectlPhysicalDevices(decoded.value);
+  } finally {
+    tmpFile.cleanup();
   }
-  const output = readAndRemoveTempFile(tmpFile);
-  if (output === null) return null;
-  const decoded = Schema.decodeOption(DevicectlListJsonSchema)(output);
-  if (Option.isNone(decoded)) return null;
-  return parseDevicectlPhysicalDevices(decoded.value);
 }
 
 function collectUsbIOSDevices(items: readonly UsbDeviceNode[], devices: IOSPhysicalDevice[]): void {
@@ -608,22 +638,19 @@ function installOnPhysicalDevice(udid: string, appPath: string): void {
  */
 function hasAppOnPhysicalDevice(udid: string, bundleId: string): boolean {
   if (!bundleId) return false;
-  const tmpFile = `/tmp/spana-applist-${Date.now()}.json`;
-  const res = spawnSync(
-    "xcrun",
-    ["devicectl", "device", "info", "apps", "--device", udid, "--json-output", tmpFile],
-    { timeout: 15_000, stdio: "ignore" },
-  );
-  if (res.error || res.status !== 0) {
-    try {
-      unlinkSync(tmpFile);
-    } catch {
-      /* cleanup */
-    }
-    return false;
+  const tmpFile = createSecureTempJsonFile("spana-applist-");
+  try {
+    const res = spawnSync(
+      "xcrun",
+      ["devicectl", "device", "info", "apps", "--device", udid, "--json-output", tmpFile.path],
+      { timeout: 15_000, stdio: "ignore" },
+    );
+    if (res.error || res.status !== 0) return false;
+    const output = readJsonFile(tmpFile);
+    return output !== null && devicectlAppListIncludes(output, bundleId);
+  } finally {
+    tmpFile.cleanup();
   }
-  const output = readAndRemoveTempFile(tmpFile);
-  return output !== null && output.includes(bundleId);
 }
 
 // Network control helpers (pfctl / dnctl)
