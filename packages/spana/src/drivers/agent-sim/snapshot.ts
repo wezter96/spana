@@ -66,15 +66,15 @@ interface SnapshotTextFields {
 
 function roundFrameCoord(frame: readonly unknown[], index: number): number {
   const val = frame[index];
-  return Math.round(typeof val === "number" ? val : 0);
+  return typeof val === "number" && Number.isFinite(val) ? Math.round(val) : 0;
 }
 
 function parseFrameBounds(frame: readonly unknown[]): Element["bounds"] {
   return {
     x: roundFrameCoord(frame, 0),
     y: roundFrameCoord(frame, 1),
-    width: roundFrameCoord(frame, 2),
-    height: roundFrameCoord(frame, 3),
+    width: Math.max(0, roundFrameCoord(frame, 2)),
+    height: Math.max(0, roundFrameCoord(frame, 3)),
   };
 }
 
@@ -167,8 +167,10 @@ export function parseAgentSimHierarchy(raw: string): Element {
   let maxX = 0;
   let maxY = 0;
   for (const child of children) {
-    maxX = Math.max(maxX, child.bounds.x + child.bounds.width);
-    maxY = Math.max(maxY, child.bounds.y + child.bounds.height);
+    const extentX = child.bounds.x + child.bounds.width;
+    const extentY = child.bounds.y + child.bounds.height;
+    maxX = Math.max(maxX, Number.isFinite(extentX) ? extentX : Number.MAX_VALUE);
+    maxY = Math.max(maxY, Number.isFinite(extentY) ? extentY : Number.MAX_VALUE);
   }
   return {
     elementType: "XCUIElementTypeApplication",
