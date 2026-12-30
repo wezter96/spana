@@ -194,8 +194,10 @@ async function persistSingleProcessArtifacts(params: {
 function registerSignalCleanup(
   cleanupScope: ReturnType<typeof createFinalizerScope>,
   runtimes: RuntimeHandle[],
-): () => void {
+): { interrupted: () => boolean; unregister: () => void } {
+  let interrupted = false;
   const handleSignal = () => {
+    interrupted = true;
     // Do not exit synchronously: later signal listeners still have to signal their children.
     const runtimeCleanups = runtimes.map((rt) => {
       try {
@@ -212,9 +214,12 @@ function registerSignalCleanup(
   };
   process.on("SIGINT", handleSignal);
   process.on("SIGTERM", handleSignal);
-  return () => {
-    process.removeListener("SIGINT", handleSignal);
-    process.removeListener("SIGTERM", handleSignal);
+  return {
+    interrupted: () => interrupted,
+    unregister: () => {
+      process.removeListener("SIGINT", handleSignal);
+      process.removeListener("SIGTERM", handleSignal);
+    },
   };
 }
 
@@ -785,7 +790,7 @@ async function executeSingleProcessRun(
 
   const runtimes: RuntimeHandle[] = [];
   const cleanupScope = createFinalizerScope();
-  const unregisterSignals = registerSignalCleanup(cleanupScope, runtimes);
+  const signalCleanup = registerSignalCleanup(cleanupScope, runtimes);
 
   let platformConfigsBuilt = false;
   try {
@@ -832,6 +837,14 @@ async function executeSingleProcessRun(
       durationHintsMs: params.durationHintsMs,
     });
 
+    if (signalCleanup.interrupted()) {
+      return {
+        success: false,
+        watchRoots: params.watchRoots,
+        summary: emptyTestCommandResult(false, Date.now() - params.runStartedAt),
+      };
+    }
+
     storePassedCacheResults(resultCache, cacheKeys, result.results);
     const allResults =
       cachedResults.length > 0 ? [...cachedResults, ...result.results] : result.results;
@@ -860,7 +873,8 @@ async function executeSingleProcessRun(
       await reportToCloudProvider(runtimes, appiumUrl, result, platforms);
     }
 
-    const overallSuccess = result.failed === 0 && !webPerfOutcome.budgetFailed;
+    const overallSuccess =
+      result.failed === 0 && !webPerfOutcome.budgetFailed && !signalCleanup.interrupted();
     return {
       success: overallSuccess,
       watchRoots: params.watchRoots,
@@ -870,7 +884,7 @@ async function executeSingleProcessRun(
     if (!platformConfigsBuilt) await closePrelaunchedWeb(params.prelaunchedWeb);
     await Promise.allSettled(runtimes.map((rt) => rt.cleanup()));
     await cleanupScope.close();
-    unregisterSignals();
+    signalCleanup.unregister();
   }
 }
 
