@@ -170,6 +170,9 @@ describe("HarmonyOS hdc & uitest layout", () => {
     expect(
       await rejectionOf(runEffectPromise(driver.longPressAtCoordinate(Number.NaN, 20, 100))),
     ).toContain("finite");
+    expect(
+      await rejectionOf(runEffectPromise(driver.longPressAtCoordinate(10, 20, Infinity))),
+    ).toContain("finite");
     expect(await rejectionOf(runEffectPromise(driver.swipe(0, 0, Infinity, 20, 100)))).toContain(
       "finite",
     );

@@ -299,10 +299,11 @@ function buildHarmonyService(state: HarmonyDriverState): RawDriverService {
     doubleTapAtCoordinate: (x, y) =>
       runUiInput("doubleTap", () => `doubleClick ${finiteRound(x)} ${finiteRound(y)}`),
 
-    longPressAtCoordinate: (x, y, durationMs) => {
-      finiteGestureValue(durationMs);
-      return runUiInput("longPress", () => `longClick ${finiteRound(x)} ${finiteRound(y)}`);
-    },
+    longPressAtCoordinate: (x, y, durationMs) =>
+      runUiInput("longPress", () => {
+        finiteGestureValue(durationMs);
+        return `longClick ${finiteRound(x)} ${finiteRound(y)}`;
+      }),
 
     swipe: (sx, sy, ex, ey, durationMs) =>
       runUiInput("swipe", () => {
