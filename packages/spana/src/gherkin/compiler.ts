@@ -94,8 +94,21 @@ function expandExampleTable(
     const expandedSteps: GherkinStep[] = scenario.steps.map((s) => ({
       keyword: s.keyword,
       text: replaceOutlinePlaceholders(s.text, replacements),
-      ...ifDefined(s.dataTable, (defined) => ({ dataTable: defined })),
-      ...ifDefined(s.docString, (defined) => ({ docString: defined })),
+      ...ifDefined(s.dataTable, (defined) => ({
+        dataTable: {
+          rows: defined.rows.map((dataRow) => ({
+            cells: dataRow.cells.map((cell) => ({
+              value: replaceOutlinePlaceholders(cell.value, replacements),
+            })),
+          })),
+        },
+      })),
+      ...ifDefined(s.docString, (defined) => ({
+        docString: {
+          content: replaceOutlinePlaceholders(defined.content, replacements),
+          ...ifDefined(defined.mediaType, (mediaType) => ({ mediaType })),
+        },
+      })),
     }));
 
     flows.push(
@@ -368,7 +381,15 @@ function extractFlowTags(tags: string[]): ExtractedFlowTags {
     // @timeout:90000 sets the flow-level timeout in milliseconds
     const timeoutMatch = /^@timeout:(\d+)$/i.exec(tag);
     if (timeoutMatch) {
-      timeout = Number(timeoutMatch[1]);
+      const parsedTimeout = Number(timeoutMatch[1]);
+      if (
+        !Number.isSafeInteger(parsedTimeout) ||
+        parsedTimeout < 1 ||
+        parsedTimeout > 2_147_483_647
+      ) {
+        throw new RangeError(`@timeout must be between 1 and 2147483647 milliseconds`);
+      }
+      timeout = parsedTimeout;
       continue;
     }
     filteredTags.push(tag);
@@ -422,30 +443,52 @@ function buildStepArgs(match: MatchResult, step: GherkinStep): unknown[] {
   return args;
 }
 
-/** Simple tag expression matching — supports single tags and "and"/"not" */
+/** Cucumber-style tag expressions: tags, parentheses, and `not`/`and`/`or` precedence. */
 function tagsMatch(scenarioTags: string[], expression: string): boolean {
-  const parts = expression.split(/\s+/);
-  let result = true;
-  let negate = false;
+  const tokens = expression.match(/\(|\)|[^\s()]+/g) ?? [];
+  if (tokens.length === 0) return false;
+  let position = 0;
 
-  for (const part of parts) {
-    if (part === "and") continue;
-    if (part === "not") {
-      negate = true;
-      continue;
+  const peek = () => tokens[position];
+  const parseNot = (): boolean | null => {
+    if (peek() === "not") {
+      position++;
+      const value = parseNot();
+      return value === null ? null : !value;
     }
-    if (part === "or") {
-      // Simple OR: if we already matched, we're done
-      if (result) return true;
-      result = true;
-      continue;
+    if (peek() === "(") {
+      position++;
+      const value = parseOr();
+      if (peek() !== ")") return null;
+      position++;
+      return value;
     }
+    const token = peek();
+    if (token === undefined || token === "and" || token === "or" || token === ")") return null;
+    position++;
+    return scenarioTags.includes(token);
+  };
+  const parseAnd = (): boolean | null => {
+    let left = parseNot();
+    while (left !== null && peek() === "and") {
+      position++;
+      const right = parseNot();
+      if (right === null) return null;
+      left = left && right;
+    }
+    return left;
+  };
+  const parseOr = (): boolean | null => {
+    let left = parseAnd();
+    while (left !== null && peek() === "or") {
+      position++;
+      const right = parseAnd();
+      if (right === null) return null;
+      left = left || right;
+    }
+    return left;
+  };
 
-    const hasTag = scenarioTags.includes(part);
-    const matches = negate ? !hasTag : hasTag;
-    result = result && matches;
-    negate = false;
-  }
-
-  return result;
+  const result = parseOr();
+  return result !== null && position === tokens.length && result;
 }
