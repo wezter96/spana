@@ -13,6 +13,13 @@ import type { BrowserCallbackReturn } from "./app-types.js";
 export const describeMatcher = (matcher: BrowserRouteMatcher) =>
   typeof matcher === "string" ? matcher : matcher.toString();
 
+function nonnegativeFiniteOption(name: string, value: number): number {
+  if (!Number.isFinite(value) || value < 0) {
+    throw new RangeError(`${name} must be a non-negative finite number, got ${String(value)}`);
+  }
+  return value;
+}
+
 /**
  * In-page: the URLs of images still loading. A `loading="lazy"` image that is not rendered or lies
  * outside the viewport is skipped (unless `includeLazy`): the browser does not load it until it is
@@ -35,6 +42,7 @@ export function pendingImagesScript(includeLazy: boolean): string {
 }
 
 export function decodeImagesScript(maxMs: number): string {
+  nonnegativeFiniteOption("maxMs", maxMs);
   return `(() => {
     const vw = window.innerWidth, vh = window.innerHeight;
     const imgs = Array.from(document.images).filter((img) => {
@@ -180,11 +188,14 @@ export function resolveCanvasStableConfig(opts?: {
   threshold?: number;
 }): CanvasStableConfig {
   return {
-    quietMs: opts?.quietMs ?? 200,
-    timeout: opts?.timeout ?? 5000,
-    intervalMs: opts?.intervalMs ?? 50,
-    maxDiffPixelRatio: opts?.maxDiffPixelRatio ?? 0.001,
-    threshold: opts?.threshold ?? 0.05,
+    quietMs: nonnegativeFiniteOption("quietMs", opts?.quietMs ?? 200),
+    timeout: nonnegativeFiniteOption("timeout", opts?.timeout ?? 5000),
+    intervalMs: nonnegativeFiniteOption("intervalMs", opts?.intervalMs ?? 50),
+    maxDiffPixelRatio: nonnegativeFiniteOption(
+      "maxDiffPixelRatio",
+      opts?.maxDiffPixelRatio ?? 0.001,
+    ),
+    threshold: nonnegativeFiniteOption("threshold", opts?.threshold ?? 0.05),
   };
 }
 
