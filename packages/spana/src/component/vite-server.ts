@@ -256,7 +256,13 @@ function send(res: http.ServerResponse, status: number, type: string, body: stri
 
 /** A file under `rootDir`, or `undefined` for anything outside it or missing. */
 async function readRootFile(rootDir: string, pathname: string): Promise<Buffer | undefined> {
-  const path = resolve(rootDir, `.${decodeURIComponent(pathname)}`);
+  let decodedPathname: string;
+  try {
+    decodedPathname = decodeURIComponent(pathname);
+  } catch {
+    return undefined;
+  }
+  const path = resolve(rootDir, `.${decodedPathname}`);
   const rel = relative(rootDir, path);
   if (rel.startsWith("..") || isAbsolute(rel)) return undefined;
   const info = await stat(path).catch(() => undefined);
