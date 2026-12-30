@@ -89,16 +89,21 @@ function parseRectString(raw: string): Element["bounds"] | undefined {
   };
 }
 
+function roundedFinite(raw: unknown): number {
+  const value = asOptNumber(raw);
+  return value !== undefined && Number.isFinite(value) ? Math.round(value) : 0;
+}
+
 function parseUIABounds(raw: unknown): Element["bounds"] {
   if (typeof raw === "string") {
     return parseRectString(raw) ?? { ...EMPTY_BOUNDS };
   }
   if (isRecord(raw)) {
     return {
-      x: Math.round(asOptNumber(raw["x"] ?? raw["X"] ?? raw["left"] ?? raw["Left"]) ?? 0),
-      y: Math.round(asOptNumber(raw["y"] ?? raw["Y"] ?? raw["top"] ?? raw["Top"]) ?? 0),
-      width: Math.max(0, Math.round(asOptNumber(raw["width"] ?? raw["Width"]) ?? 0)),
-      height: Math.max(0, Math.round(asOptNumber(raw["height"] ?? raw["Height"]) ?? 0)),
+      x: roundedFinite(raw["x"] ?? raw["X"] ?? raw["left"] ?? raw["Left"]),
+      y: roundedFinite(raw["y"] ?? raw["Y"] ?? raw["top"] ?? raw["Top"]),
+      width: Math.max(0, roundedFinite(raw["width"] ?? raw["Width"])),
+      height: Math.max(0, roundedFinite(raw["height"] ?? raw["Height"])),
     };
   }
   return { ...EMPTY_BOUNDS };
@@ -118,7 +123,49 @@ function buildUIAAttributes(
   return attrs;
 }
 
-function convertUIANode(raw: unknown): Element {
+interface TreeFrame<T> {
+  readonly element: Element;
+  readonly rawChildren: readonly T[];
+  readonly children: Element[];
+  index: number;
+}
+
+function convertTree<T>(
+  rootValue: T,
+  childValues: (value: T) => readonly T[],
+  shallow: (value: T) => Element,
+): Element {
+  const frameOf = (value: T): TreeFrame<T> => ({
+    element: shallow(value),
+    rawChildren: childValues(value),
+    children: [],
+    index: 0,
+  });
+  const root = frameOf(rootValue);
+  const stack: Array<TreeFrame<T>> = [root];
+  while (stack.length > 0) {
+    const frame = stack[stack.length - 1];
+    if (!frame) break;
+    if (frame.index < frame.rawChildren.length) {
+      const childNode = frame.rawChildren[frame.index];
+      frame.index++;
+      if (childNode === undefined) continue;
+      const child = frameOf(childNode);
+      if (child.rawChildren.length > 0) stack.push(child);
+      else frame.children.push(child.element);
+      continue;
+    }
+    const completed =
+      frame.children.length > 0 ? { ...frame.element, children: frame.children } : frame.element;
+    stack.pop();
+    const parent = stack[stack.length - 1];
+    if (parent) parent.children.push(completed);
+    else return completed;
+  }
+  return root.element;
+}
+
+function convertUIANodeShallow(raw: unknown): Element {
   if (!isRecord(raw)) {
     return { elementType: "Unknown", bounds: { ...EMPTY_BOUNDS }, visible: false };
   }
@@ -136,8 +183,6 @@ function convertUIANode(raw: unknown): Element {
   const editable = controlType ? UIA_EDITABLE_TYPES.has(controlType) : undefined;
   const role = normalizedType ? UIA_ROLE_MAP.get(normalizedType.toLowerCase()) : undefined;
   const text = name ?? value;
-  const rawChildren = raw["Children"] ?? raw["children"];
-  const children = Array.isArray(rawChildren) ? rawChildren.map(convertUIANode) : undefined;
   const attributes = buildUIAAttributes(automationId, controlType, name, value);
 
   return {
@@ -154,11 +199,22 @@ function convertUIANode(raw: unknown): Element {
     ...ifDefined(focused, (v) => ({ focused: v })),
     ...ifDefined(editable, (v) => ({ editable: v })),
     ...whenObj(Object.keys(attributes).length > 0, { attributes }),
-    ...whenObj(children && children.length > 0, { children }),
   };
 }
 
-function convertXmlNode(node: RawNode): Element {
+function convertUIANode(raw: unknown): Element {
+  return convertTree(
+    raw,
+    (value) => {
+      if (!isRecord(value)) return [];
+      const children = value["Children"] ?? value["children"];
+      return Array.isArray(children) ? children : [];
+    },
+    convertUIANodeShallow,
+  );
+}
+
+function convertXmlNodeShallow(node: RawNode): Element {
   const a = node.attrs;
   const bounds = parseUIABounds({
     x: Number.parseFloat(a["x"] ?? "0"),
@@ -173,7 +229,6 @@ function convertXmlNode(node: RawNode): Element {
   const enabled = a["IsEnabled"] !== undefined ? a["IsEnabled"] === "true" : undefined;
   const focused =
     a["HasKeyboardFocus"] !== undefined ? a["HasKeyboardFocus"] === "true" : undefined;
-  const children = node.children.length > 0 ? node.children.map(convertXmlNode) : undefined;
   return {
     ...ifDefined(automationId, (v) => ({ id: v })),
     ...ifDefined(name, (v) => ({ text: v, accessibilityLabel: v })),
@@ -183,8 +238,11 @@ function convertXmlNode(node: RawNode): Element {
     visible: isOffscreen !== undefined ? !isOffscreen : bounds.width > 0 && bounds.height > 0,
     ...ifDefined(focused, (v) => ({ focused: v })),
     ...whenObj(Object.keys(a).length > 0, { attributes: { ...a } }),
-    ...ifDefined(children, (v) => ({ children: v })),
   };
+}
+
+function convertXmlNode(node: RawNode): Element {
+  return convertTree(node, (value) => value.children, convertXmlNodeShallow);
 }
 
 /**
