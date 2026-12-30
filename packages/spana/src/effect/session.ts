@@ -78,6 +78,17 @@ export function validateMaxConcurrentActions(value: number | undefined): number 
   return permits;
 }
 
+/** Validate a scoped close timeout: a non-negative finite millisecond value supported by timers. */
+export function validateReleaseTimeoutMs(value: number | undefined): number {
+  const timeoutMs = value ?? RELEASE_TIMEOUT_MS;
+  if (!Number.isFinite(timeoutMs) || timeoutMs < 0 || timeoutMs > 2_147_483_647) {
+    throw new RangeError(
+      `releaseTimeoutMs must be between 0 and 2147483647 milliseconds, got ${String(value)}`,
+    );
+  }
+  return timeoutMs;
+}
+
 /** A driver plus how to close it, for scoped acquisition. */
 export interface DriverResource {
   readonly driver: RawDriverService;
@@ -133,13 +144,16 @@ export const scopedAppSession = Effect.fn("Spana.scopedAppSession")(function* <E
   acquire: Effect.Effect<DriverResource, E, R>,
   options: AppSessionOptions,
 ): Effect.fn.Return<AppSessionShape, E, R | Scope.Scope> {
+  const releaseTimeoutMs = yield* Effect.sync(() =>
+    validateReleaseTimeoutMs(options.releaseTimeoutMs),
+  );
   const state = { open: true };
   const resource = yield* Effect.acquireRelease(acquire, (res) =>
     Effect.suspend(() => {
       state.open = false;
       // Finalizers run uninterruptibly; the close must be interruptible for the timeout to bite.
       return Effect.interruptible(res.close).pipe(
-        Effect.timeout(options.releaseTimeoutMs ?? RELEASE_TIMEOUT_MS),
+        Effect.timeout(releaseTimeoutMs),
         Effect.catchCause((cause) =>
           Effect.logWarning("spana-test/effect: closing a session failed", cause),
         ),
