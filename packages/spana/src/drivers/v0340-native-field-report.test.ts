@@ -450,7 +450,7 @@ describe("v0.34 native iOS & Android field report fixes", () => {
             : "0000: 00000002 00000000 00010000 0001 01 12345 @chrome_devtools_remote\n" +
                 "0000: 00000002 00000000 00010000 0001 01 12346 @webview_devtools_remote_7777\n";
         }
-        if (args.includes("pidof com.acme.app")) return "7777\n";
+        if (args.includes("pidof 'com.acme.app'")) return "7777\n";
         return "";
       },
       fetchFn: Object.assign(
