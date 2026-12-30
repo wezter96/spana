@@ -298,4 +298,33 @@ describe("runParallel", () => {
     });
     expect(startOrder).toEqual(["slow", "medium", "fast", "unknown"]);
   });
+  test("orderFlowsLongestFirst treats invalid negative duration hints as unknown", async () => {
+    const { orderFlowsLongestFirst } = await import("./parallel.js");
+    const flows = [createFlow("corrupt-negative"), createFlow("unknown")];
+    const ordered = orderFlowsLongestFirst(flows, { "corrupt-negative": -1000 });
+    expect(ordered.map((f) => f.name)).toEqual(["corrupt-negative", "unknown"]);
+
+    const startOrder: string[] = [];
+    await runParallel({
+      workers: [
+        {
+          id: "worker-a",
+          name: "Single",
+          driver: createDriver("worker-a"),
+          engineConfig: {
+            appId: "com.example.app",
+            platform: "android",
+            autoLaunch: false,
+            coordinatorConfig: {
+              parse: () => ({ bounds: { x: 0, y: 0, width: 1, height: 1 }, children: [] }),
+            },
+          },
+        },
+      ],
+      flows,
+      durationHintsMs: { "corrupt-negative": -1000 },
+      onFlowStart: (name) => startOrder.push(name),
+    });
+    expect(startOrder).toEqual(["corrupt-negative", "unknown"]);
+  });
 });
