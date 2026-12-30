@@ -58,8 +58,15 @@ function parsePair(raw: unknown): [number, number] | undefined {
   if (!Array.isArray(raw) || raw.length < 2) return undefined;
   const a = asOptNumber(raw[0]);
   const b = asOptNumber(raw[1]);
-  if (a === undefined || b === undefined) return undefined;
+  if (a === undefined || b === undefined || !Number.isFinite(a) || !Number.isFinite(b)) {
+    return undefined;
+  }
   return [Math.round(a), Math.round(b)];
+}
+
+function roundedFinite(raw: unknown): number {
+  const value = asOptNumber(raw);
+  return value !== undefined && Number.isFinite(value) ? Math.round(value) : 0;
 }
 
 function parseBounds(node: Record<string, unknown>): Element["bounds"] {
@@ -76,10 +83,10 @@ function parseBounds(node: Record<string, unknown>): Element["bounds"] {
   const directBounds = node["bounds"];
   if (isRecord(directBounds)) {
     return {
-      x: Math.round(asOptNumber(directBounds["x"]) ?? 0),
-      y: Math.round(asOptNumber(directBounds["y"]) ?? 0),
-      width: Math.max(0, Math.round(asOptNumber(directBounds["width"]) ?? 0)),
-      height: Math.max(0, Math.round(asOptNumber(directBounds["height"]) ?? 0)),
+      x: roundedFinite(directBounds["x"]),
+      y: roundedFinite(directBounds["y"]),
+      width: Math.max(0, roundedFinite(directBounds["width"])),
+      height: Math.max(0, roundedFinite(directBounds["height"])),
     };
   }
   return { ...EMPTY_BOUNDS };
@@ -107,7 +114,14 @@ function buildAXAttributes(
   return attrs;
 }
 
-function convertAXNode(raw: unknown): Element {
+interface AXFrame {
+  readonly element: Element;
+  readonly rawChildren: readonly unknown[];
+  readonly children: Element[];
+  index: number;
+}
+
+function convertAXNodeShallow(raw: unknown): Element {
   if (!isRecord(raw)) {
     return { elementType: "AXUnknown", bounds: { ...EMPTY_BOUNDS }, visible: false };
   }
@@ -125,8 +139,6 @@ function convertAXNode(raw: unknown): Element {
   const editable = rawRole ? AX_EDITABLE_ROLES.has(rawRole) : undefined;
   const mappedRole = rawRole ? AX_ROLE_MAP.get(rawRole) : undefined;
   const visible = asOptBoolean(raw["visible"]) ?? (bounds.width > 0 && bounds.height > 0);
-  const rawChildren = Array.isArray(raw["children"]) ? raw["children"] : undefined;
-  const children = rawChildren ? rawChildren.map(convertAXNode) : undefined;
   const attributes = buildAXAttributes(rawRole, identifier, title, description, value);
 
   return {
@@ -144,8 +156,41 @@ function convertAXNode(raw: unknown): Element {
     ...ifDefined(focused, (v) => ({ focused: v })),
     ...ifDefined(editable, (v) => ({ editable: v })),
     ...whenObj(Object.keys(attributes).length > 0, { attributes }),
-    ...whenObj(children && children.length > 0, { children }),
   };
+}
+
+function axFrame(raw: unknown): AXFrame {
+  const rawChildrenValue = isRecord(raw) ? raw["children"] : undefined;
+  return {
+    element: convertAXNodeShallow(raw),
+    rawChildren: Array.isArray(rawChildrenValue) ? rawChildrenValue : [],
+    children: [],
+    index: 0,
+  };
+}
+
+function convertAXNode(raw: unknown): Element {
+  const root = axFrame(raw);
+  const stack: AXFrame[] = [root];
+  while (stack.length > 0) {
+    const frame = stack[stack.length - 1];
+    if (!frame) break;
+    if (frame.index < frame.rawChildren.length) {
+      const childNode = frame.rawChildren[frame.index];
+      frame.index++;
+      const child = axFrame(childNode);
+      if (child.rawChildren.length > 0) stack.push(child);
+      else frame.children.push(child.element);
+      continue;
+    }
+    const completed =
+      frame.children.length > 0 ? { ...frame.element, children: frame.children } : frame.element;
+    stack.pop();
+    const parent = stack[stack.length - 1];
+    if (parent) parent.children.push(completed);
+    else return completed;
+  }
+  return root.element;
 }
 
 /**
