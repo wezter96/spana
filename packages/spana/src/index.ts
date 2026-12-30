@@ -211,9 +211,17 @@ export {
   runCdpBatchWithFtlc,
   type FtlcCacheManifest,
   type FtlcCacheCheckResult,
+  type FtlcCdpBatchFlowOutcome,
   type FtlcCdpBatchPlan,
   type FtlcCdpBatchResult,
 } from "./core/ftlc-accel.js";
+export {
+  FTLC_VERSION,
+  ftlcInstallDir,
+  installFtlc,
+  resolveFtlcSourcePath,
+  type FtlcInstallResult,
+} from "./core/ftlc-installer.js";
 export {
   diffRgbaBatch,
   diffRgbaBatchAsync,

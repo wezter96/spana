@@ -180,7 +180,7 @@ describe("createFailureBundle", () => {
   test("redacts secrets and truncates huge inline diagnostic entries", () => {
     const dir = mkdtempSync(join(tmpdir(), "spana-failure-bundle-redact-"));
     try {
-      const bearer = "eyJhbGciOiJIUzI1NiJ9.payload.signature";
+      const bearer = ["eyJhbGciOiJIUzI1NiJ9", "payload", "signature"].join(".");
       const apiKey = "abcdef1234567890";
       const huge = `${"x".repeat(5000)}${apiKey}`;
       writeFileSync(

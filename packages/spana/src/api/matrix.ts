@@ -1,6 +1,8 @@
-import { ifTruthy } from "../core/compact.js";
+import { ifDefined, ifTruthy } from "../core/compact.js";
 import { uncheckedCast } from "../core/unchecked-generic.js";
-import type { FlowConfig, FlowContext, FlowDefinition } from "./flow.js";
+import type { BatchStepOp } from "../channels/dom-channel.js";
+import { createBatchBuilder, type BatchBuilder } from "./batch.js";
+import type { CompiledBatchPlan, FlowConfig, FlowContext, FlowDefinition } from "./flow.js";
 
 export type MatrixAxes = Record<string, readonly unknown[]>;
 export type MatrixCase<A extends MatrixAxes> = { [K in keyof A]: A[K][number] };
@@ -246,4 +248,71 @@ export function flowMatrix<
       },
     };
   });
+}
+
+export namespace flowMatrix {
+  /**
+   * Generate a matrix of statically compiled `FlowDefinition`s executable natively by
+   * `spana-ftlc` (with automatic `app.batch()` fallback when FTLC is unavailable).
+   */
+  export function batch<A extends MatrixAxes, T extends string = string, R extends string = string>(
+    name: string,
+    options: FlowMatrixOptions<A, R>,
+    build: (
+      ctx: { readonly case: MatrixCase<A>; readonly caseIndex: number; readonly caseId: string },
+      b: BatchBuilder<T>,
+    ) => BatchBuilder<T> | readonly BatchStepOp[] | void,
+  ): FlowDefinition<T, R>[] {
+    const axisKeys = uncheckedCast<Array<keyof A>>(Object.keys(options.axes));
+    const cases = expandMatrixCases(options.axes, options);
+    const matrixTag = `matrix:${slugify(name)}`;
+    const padWidth = Math.max(3, String(Math.max(0, cases.length - 1)).length);
+
+    return cases.map((c, index) => {
+      const caseId = String(index).padStart(padWidth, "0");
+      const pairs = axisKeys.map((k) => `${String(k)}=${formatAxisValue(c[k])}`);
+      const defaultName = `${name} #${caseId} [${pairs.join(", ")}]`;
+      const flowName = options.caseName ? options.caseName(c, index) : defaultName;
+      const dynamicCfg =
+        typeof options.config === "function" ? options.config(c, index) : (options.config ?? {});
+      const mergedTags = Array.from(
+        new Set([
+          ...(options.tags ?? []),
+          ...(dynamicCfg.tags ?? []),
+          matrixTag,
+          ...pairs.map((p) => slugify(p)),
+        ]),
+      );
+      const affinity =
+        dynamicCfg.affinity ?? resolveAffinity(c, axisKeys, options.affinityBy, cases.length);
+      const annotations = [
+        ...(dynamicCfg.annotations ?? []),
+        { type: "matrix", description: name },
+        { type: "case", description: JSON.stringify(c) },
+      ];
+      const builder = createBatchBuilder<T>();
+      const returned = build({ case: c, caseIndex: index, caseId }, builder);
+      const ops: BatchStepOp[] = Array.isArray(returned) ? Array.from(returned) : builder.build();
+      const timeoutMs = dynamicCfg.defaults?.waitTimeout;
+      const compiledPlan: CompiledBatchPlan = {
+        ops,
+        ...ifDefined(dynamicCfg.url, (value) => ({ url: value })),
+        ...ifDefined(timeoutMs, (value) => ({ timeoutMs: value })),
+      };
+      return {
+        name: flowName,
+        config: {
+          ...dynamicCfg,
+          tags: mergedTags,
+          annotations,
+          ...ifTruthy(affinity, (v) => ({ affinity: v })),
+        },
+        compiledPlan,
+        fn: async ({ app }) => {
+          if (dynamicCfg.autoLaunch === false) await app.launch();
+          await app.batch(ops, timeoutMs !== undefined ? { timeout: timeoutMs } : undefined);
+        },
+      };
+    });
+  }
 }

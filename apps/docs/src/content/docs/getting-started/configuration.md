@@ -317,6 +317,11 @@ execution?: {
     reuseSession?: boolean;
     stateFile?: string;
   };
+  ftlc?: {
+    enabled?: boolean | "auto"; // default "auto" (uses spana-ftlc when installed)
+    binaryPath?: string;        // explicit path to spana-ftlc binary
+    browsers?: number;          // browser processes spawned by spana-ftlc (default 1)
+  };
   appium?: {
     serverUrl?: string;
     capabilities?: Record<string, unknown>;
@@ -429,6 +434,7 @@ For `spana test`, CLI flags win over config values.
 | `--update-baselines`                           | CLI-only screenshot and ARIA baseline control        |
 | `--js-coverage`                                | `artifacts.jsCoverage`                               |
 | `--max-contexts-per-browser`                   | `execution.web.maxContextsPerBrowser`                |
+| `--ftlc` / `--no-ftlc`                         | `execution.ftlc.enabled`                             |
 | `--virtual-clock`                              | `defaults.virtualClock`                              |
 | `--shard` / `--bail`                           | CLI-only execution controls                          |
 | `--debug-on-failure` / `--verbose` / `--quiet` | CLI-only output and debugging controls               |

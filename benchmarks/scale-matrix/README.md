@@ -29,6 +29,26 @@ Bit-exact parity verified (`20,271` diff pixels, FNV-1a `2e15c97cd1e54c25`, dHas
 
 **Conclusion:** Switching native image kernels from Rust to Blood v0.0.22 ties Rust on serial FNV-1a hashing (`0.2%` difference, 39× faster than JS) but is slower on bulk `memcmp`/`memcpy`/diff where Rust uses SIMD vectorization and skips bounds checks. The real 83×–208× win came from bypassing PNG encode/decode (`raw RGBA`) and the 4.7×–6.2× flow speedup came from in-page compiled `app.batch()`.
 
+## FTLC-Native `flowMatrix.batch()` Results (2026-12-30, FTLC `0.5.6`)
+
+`scale-matrix-compiled.flow.ts` now uses `flowMatrix.batch()`, executing natively through
+`spana-ftlc cdp-batch` (stdin JSON, zero temp files) when `spana-ftlc` is installed and falling
+back to `app.batch()` on JS/TS otherwise. `800 / 800` passed in every run (`hydrated`, `14,640` ops;
+raw runs in [`../ftlc-ceiling/results.json`](../ftlc-ceiling/results.json)):
+
+| Machine & Browser                                 | Mode / Config                             |  Median Wall |  Best Wall |   Speedup |
+| ------------------------------------------------- | ----------------------------------------- | -----------: | ---------: | --------: |
+| Apple M4 Pro (12c), Chromium `headless-shell 159` | `spana test --no-ftlc` (`12w, b=1`)       |     1,685 ms |   1,624 ms |     1.00× |
+| Apple M4 Pro (12c), Chromium `headless-shell 159` | **`spana test --ftlc` (`12w, b=1`)**      | **1,310 ms** |   1,236 ms | **1.29×** |
+| Apple M4 Pro (12c), Chromium `headless-shell 159` | `spana test --ftlc --result-cache` (warm) |   **150 ms** |     150 ms |     9.05× |
+| Ryzen 7 255 (16T), Blood Browser `0.1.12`         | `spana test --no-ftlc` (`8w, b=1`)        |     1,721 ms |   1,663 ms |     1.00× |
+| Ryzen 7 255 (16T), Blood Browser `0.1.12`         | **`spana test --ftlc` (`8w, b=1`)**       | **1,303 ms** |   1,140 ms | **1.32×** |
+| Ryzen 7 255 (16T), Blood Browser `0.1.12`         | `spana test --no-ftlc` (`16w, b=1`)       |     1,339 ms |   1,255 ms |     1.00× |
+| Ryzen 7 255 (16T), Blood Browser `0.1.12`         | **`spana test --ftlc` (`16w, b=1`)**      | **1,069 ms** |   1,049 ms | **1.25×** |
+| Ryzen 7 255 (16T), Blood Browser `0.1.12`         | **`spana test --ftlc` (`16w, b=2`)**      |   **955 ms** | **927 ms** | **1.40×** |
+| Ryzen 7 255 (16T), Blood Browser `0.1.12`         | Raw `spana-ftlc cdp-batch` (`16w, b=2`)   |   **794 ms** |     794 ms |     1.69× |
+| Ryzen 7 255 (16T), Blood Browser `0.1.12`         | `spana test --ftlc --result-cache` (warm) |   **199 ms** |     199 ms |     6.22× |
+
 ## Prior Modes & Video Recording
 
 - Demo recording: generate `spana-ceiling-demo.mp4` locally with `bun benchmarks/scale-matrix/record-demo.ts` (uses `exportRawRgbaVideo`; output is gitignored).

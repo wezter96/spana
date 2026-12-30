@@ -22,6 +22,7 @@ export type { TestCommandOptions, TestCommandResult };
 /** Start the browser before the runner loads, when it is already certain that this process uses it. */
 async function prelaunchEarly(opts: TestCommandOptions, config: ProvConfig, executionMode: string) {
   if (opts.listOnly || opts.shard?.planOnly || opts.device) return undefined;
+  if (config.execution?.ftlc?.browsers && config.execution.ftlc.browsers > 1) return undefined;
   if (resolveProcessPool(opts, config)) return undefined;
   const platforms = resolveEffectivePlatforms(opts.platforms, config.platforms);
   if (!willPrelaunchLocalWeb(config, executionMode, platforms)) return undefined;

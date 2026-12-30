@@ -44,18 +44,20 @@ spana test [path] [options]
 
 ### Iteration helpers
 
-| Flag                    | Description                                                                                                                                           |
-| ----------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `--watch`               | Re-run when flows or config change                                                                                                                    |
-| `--changed`             | Run only changed flow files from git                                                                                                                  |
-| `--changed-since <ref>` | Run the `filters` from `spana.config.ts` against the git diff from `<ref>`. Without `filters`, it warns and runs all flows                            |
-| `--last-failed`         | Re-run only flows that failed in the last run                                                                                                         |
-| `--update-baselines`    | Rewrite screenshot and file-based ARIA snapshot baselines                                                                                             |
-| `--strict-cache`        | Replay `agent.act()` steps from the cache only: fail on a missing or stale recording, never call the model (see [Replay Cache](/cli/agent-commands/)) |
-| `--no-cache`            | Ignore replay recordings and run `agent.act()` steps live; they are recorded again once verified                                                      |
-| `--cache-dir <path>`    | Replay cache directory (default `.spana/cache`)                                                                                                       |
-| `--result-cache`        | Replay unchanged passing flows from the fail-closed content-addressed result cache (skips browser launch when every flow hits)                        |
-| `--no-result-cache`     | Bypass the content-addressed flow result cache for this run                                                                                           |
+| Flag                    | Description                                                                                                                                                                |
+| ----------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `--watch`               | Re-run when flows or config change                                                                                                                                         |
+| `--changed`             | Run only changed flow files from git                                                                                                                                       |
+| `--changed-since <ref>` | Run the `filters` from `spana.config.ts` against the git diff from `<ref>`. Without `filters`, it warns and runs all flows                                                 |
+| `--last-failed`         | Re-run only flows that failed in the last run                                                                                                                              |
+| `--update-baselines`    | Rewrite screenshot and file-based ARIA snapshot baselines                                                                                                                  |
+| `--strict-cache`        | Replay `agent.act()` steps from the cache only: fail on a missing or stale recording, never call the model (see [Replay Cache](/cli/agent-commands/))                      |
+| `--no-cache`            | Ignore replay recordings and run `agent.act()` steps live; they are recorded again once verified                                                                           |
+| `--cache-dir <path>`    | Replay cache directory (default `.spana/cache`)                                                                                                                            |
+| `--result-cache`        | Replay unchanged passing flows from the fail-closed content-addressed result cache (skips browser launch when every flow hits; accelerated by `spana-ftlc` when installed) |
+| `--no-result-cache`     | Bypass the content-addressed flow result cache for this run                                                                                                                |
+| `--ftlc`                | Require the native FTLC/C++23 runner (`spana-ftlc`) for statically compiled `flow.batch()` / `flowMatrix.batch()` suites                                                   |
+| `--no-ftlc`             | Disable the native FTLC runner and force the JS/TS runner fallback                                                                                                         |
 
 ### Output and configuration
 
@@ -275,6 +277,37 @@ flow fails when you run it. `TODO`s do not change the exit code; a file that can
 `1`. See [Migrating from Playwright](/guides/migrating-from-playwright/) for the config mapping and a
 rollout plan.
 
+## `spana fuzz`
+
+Run zero-LLM property-based UI fuzzing with isolated state extractors, 3-valued LTL temporal
+properties (`always`, `never`, `eventually().within()`, `next`, `until`), novelty-weighted actions,
+and `ddmin` trace shrinking straight to a runnable `.flow.ts` regression test.
+
+```bash
+spana fuzz [spec.fuzz.ts] [options]
+```
+
+| Flag                                        | Description                                                          |
+| ------------------------------------------- | -------------------------------------------------------------------- |
+| `--url <url>`                               | Web start URL (default: `apps.web.url`)                              |
+| `--platform <web\|android\|ios>`            | Target platform (default: `web`)                                     |
+| `--device <id>`                             | Target device, simulator, or emulator ID                             |
+| `--steps <n>`                               | Maximum actions to execute (default: `100`)                          |
+| `--duration <ms>`                           | Wall-clock budget in milliseconds (default: `30000`)                 |
+| `--seed <n>`                                | Deterministic 32-bit PRNG seed                                       |
+| `--shrink` / `--no-shrink`                  | Shrink failing traces with `ddmin` (default: `--shrink`)             |
+| `--shrink-timeout <ms>`                     | Wall-clock budget for shrinking (default: `30000`)                   |
+| `--allow-origin <origin>`                   | Repeatable navigation boundary (defaults to the start URL origin)    |
+| `--allow-console-errors`                    | Do not fail on `console.error` entries                               |
+| `--export-flow <file>`                      | Write shrunk counterexample as a runnable `.flow.ts` regression test |
+| `--output-dir <dir>`                        | Write `report.json` and optional `regression.flow.ts`                |
+| `--engine <cdp\|blood-browser\|playwright>` | Web browser engine override                                          |
+| `--headed`                                  | Show the browser window                                              |
+| `--json`                                    | Emit a versioned `schemaVersion: 1` JSON envelope on stdout          |
+
+Exits `0` when no property is violated and `1` on any violation or error. See the
+[Property Fuzzing guide](/guides/property-fuzzing/) for custom specs and examples.
+
 ## `spana devices`
 
 List connected devices and simulators.
@@ -288,11 +321,12 @@ Spana checks web, Android, iOS, Electron, and Electrobun targets. Output include
 ## `spana install`
 
 Download Chrome for Testing (`headless-shell`, `chrome`, or `all`), the pinned `obscura` light
-engine, or the pinned **Blood Browser** binary (`v0.1.12`, ~26 MB MIT-licensed browser written from
-scratch in Blood, verified by SHA-256 checksum):
+engine, the pinned **Blood Browser** binary (`v0.1.12`, ~26 MB MIT-licensed browser written from
+scratch in Blood, verified by SHA-256 checksum), or compile and verify **`spana-ftlc`** with
+pinned FTLC `0.5.6` (with `clang++`/`g++` C++23 fallback):
 
 ```bash
-spana install [headless-shell|chrome|all|obscura|blood-browser] [--with-deps]
+spana install [headless-shell|chrome|all|obscura|blood-browser|ftlc] [--with-deps]
 ```
 
 ## `spana daemon`

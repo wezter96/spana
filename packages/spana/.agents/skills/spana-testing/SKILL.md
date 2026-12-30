@@ -84,7 +84,15 @@ spana test --last-failed
 spana test --result-cache   # SHA-256 skip for unchanged flows
 spana test --strict-cache   # 0-LLM verified replay cache in CI
 
-# 6. Manage persistent warm daemons (Chromium / WDA / UiAutomator2)
+# 6. Native FTLC acceleration for compiled batch suites (auto-used when installed)
+spana install ftlc
+spana test --ftlc           # force native spana-ftlc runner for flow.batch() / flowMatrix.batch()
+spana test --no-ftlc        # bypass spana-ftlc and run JS/TS fallback
+
+# 7. Zero-LLM property-based UI fuzzing (auto-shrinks failures to .flow.ts)
+spana fuzz --url http://127.0.0.1:3000 --steps 200 --export-flow flows/fuzz-repro.flow.ts
+
+# 8. Manage persistent warm daemons (Chromium / WDA / UiAutomator2)
 spana daemon status
 spana daemon stop
 ```
@@ -140,6 +148,38 @@ export default testFlow(
 );
 ```
 
+### Compiled Batch Flows (`flow.batch` & `flowMatrix.batch`)
+
+For deterministic DOM flows and combinatorial matrices, declare a static `BatchStepOp[]` plan with `flow.batch()` or `flowMatrix.batch()` so Spana hands the entire run directly to the native `spana-ftlc` binary (`spana install ftlc`, FTLC `0.5.6`) over stdin JSON and falls back transparently to JS/TS Direct CDP (`--no-ftlc`) when absent or incompatible:
+
+```ts
+import { flow, flowMatrix } from "spana-test";
+
+export const single = flow.batch("smoke checkout", { url: "/" }, [
+  { op: "expectVisible", selector: { testID: "cm-title" } },
+  { op: "tap", selector: { testID: "btn-add-context" } },
+  { op: "fill", selector: { testID: "input-ctx-title" }, text: "Spec #1" },
+  { op: "tap", selector: { testID: "btn-save-context" } },
+  { op: "expectText", selector: { testID: "toast" }, text: "Spec #1", exact: false },
+]);
+
+export default flowMatrix.batch(
+  "Context Manager",
+  {
+    axes: {
+      workspace: ["weyland", "tyrell"] as const,
+      role: ["admin", "viewer"] as const,
+    },
+    affinityBy: "workspace",
+  },
+  ({ case: c }) => [
+    { op: "evaluate", label: "bootCase", expr: `window.__spanaBoot(${JSON.stringify(c)})` },
+    { op: "expectVisible", selector: { testID: "cm-title" } },
+    { op: "expectText", selector: { testID: "role-badge" }, text: c.role, exact: true },
+  ],
+);
+```
+
 ---
 
 ## Selector Priority & Dual-Channel Rules
@@ -180,6 +220,10 @@ export default defineConfig({
     ios: { bundleId: "com.example.app", appPath: "./builds/MyApp.app" },
   },
   execution: {
+    ftlc: {
+      enabled: true, // auto-handoff flow.batch() / flowMatrix.batch() to spana-ftlc (0.5.6)
+      browsers: 1, // use 2 for Blood Browser at 16+ workers
+    },
     web: {
       browser: "chromium", // or engine: "cdp" | "lightpanda" with cdpUrl, or wsEndpoint for BrowserStack Automate Web
       headless: true,
@@ -220,6 +264,42 @@ When a flow fails, decide first whether the bug is in the **test** or in the **a
 3. **Fix hydration / overlay races in the app** when taps wait on obscured overlays or fire before client state boots — set `window.__SPANA_APP_READY__ = true` once hydration/auth settles (Spana automatically awaits it) and guard async tab/filter fetches with `AbortController` or a request sequence counter so stale responses cannot overwrite newer UI state.
 4. **Fix accessibility violations in the app** when `spana_assert_accessible` / `toPassAccessibilityAudit()` reports WCAG failures — repair missing `aria-label`s, `<label htmlFor>`, button semantics, and color contrast in the component source rather than excluding rules.
 5. **Eliminate flaky test setup** — use `app.fill()` (atomic 1-RTT clear+type), `definePersona()` / `PersonaAuthCache` / `createApiFixture()` instead of repeated UI login, `execution.web.engine: "auto"` (Direct CDP with automatic OOPIF iframe support), `artifacts.video: "retain-on-failure"` + `artifacts.playback: true` for visual debugging, and always run `spana validate` before `spana test`.
+
+---
+
+## Property Fuzzing (`spana fuzz`)
+
+Run zero-LLM property-based UI exploration without authoring a script first. `spana fuzz` checks four built-in invariants (no uncaught page errors, no `console.error`, no HTTP 5xx, no broken images), picks novelty-weighted actions inside the start origin, and shrinks violations with delta debugging (`ddmin`) into a runnable `.flow.ts` regression file:
+
+```bash
+spana fuzz --url http://127.0.0.1:3000 --steps 200 --duration 30000 --export-flow flows/fuzz-repro.flow.ts
+```
+
+For domain rules and temporal liveness checks (`always`, `never`, `eventually().within()`, `next`, `until`), author a `.fuzz.ts` spec using `spana-test/fuzz`:
+
+```ts
+import { always, defineFuzzSpec, eventually, extract, now, weighted } from "spana-test/fuzz";
+
+const total = extract("total", (s) => Number(s.custom["total"] ?? 0));
+const status = extract("status", (s) => String(s.custom["status"] ?? "idle"));
+
+export default defineFuzzSpec({
+  name: "shop-invariants",
+  extractors: [total, status],
+  properties: {
+    "cart-total-non-negative": always(() => total.current >= 0),
+    "checkout-settles": always(() =>
+      now(() => status.current === "submitting").implies(
+        eventually(() => status.current === "idle").within(1, "seconds"),
+      ),
+    ),
+  },
+  actions: weighted([
+    [5, { kind: "tap", selector: { testID: "add" } }],
+    [2, { kind: "tap", selector: { testID: "checkout" } }],
+  ]),
+});
+```
 
 ---
 

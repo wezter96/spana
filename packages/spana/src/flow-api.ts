@@ -15,6 +15,7 @@ export {
   flow,
   FlowSkippedError,
   isFlowSkippedError,
+  type CompiledBatchPlan,
   type FlowConfig,
   type FlowSkipCondition,
   type FlowContext,

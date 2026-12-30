@@ -1,9 +1,11 @@
 import { ifDefined } from "../core/compact.js";
 import { Data, Predicate } from "effect";
+import type { BatchStepOp } from "../channels/dom-channel.js";
 import type { Platform } from "../schemas/selector.js";
 import type { ArtifactConfig, WebViewportConfig } from "../schemas/config.js";
 import type { LaunchOptions } from "../drivers/raw-driver.js";
 import type { PromiseApp } from "./app.js";
+import { resolveBatchOps, type BatchInput } from "./batch.js";
 import type { PromiseExpectFn } from "./expect.js";
 import type { FlowAgent } from "./agent-fixture.js";
 import type { Sessions } from "../core/session-manager.js";
@@ -144,11 +146,20 @@ export type FlowFn<T extends string = string, R extends string = string> = (
   ctx: FlowContext<T, R>,
 ) => Promise<void>;
 
+/** Static compiled plan executed natively by `spana-ftlc` (or via `app.batch()` fallback). */
+export interface CompiledBatchPlan {
+  readonly ops: readonly BatchStepOp[];
+  readonly url?: string;
+  readonly timeoutMs?: number;
+  readonly readyExpression?: string;
+}
+
 export interface FlowDefinition<T extends string = string, R extends string = string> {
   name: string;
   fn: FlowFn<T, R>;
   config: FlowConfig<R>;
   sourcePath?: string;
+  compiledPlan?: CompiledBatchPlan;
 }
 
 // Overloads: flow(name, fn) and flow(name, config, fn)
@@ -254,4 +265,47 @@ export namespace flow {
   export const fixme = modifyFlow("fixme");
   export const only = modifyFlow("only");
   export const fail = modifyFlow("fail");
+
+  function isBatchInput<T extends string, R extends string>(
+    value: FlowConfig<R> | BatchInput<T>,
+  ): value is BatchInput<T> {
+    return typeof value === "function" || Array.isArray(value);
+  }
+
+  export function batch<T extends string = string, R extends string = string>(
+    name: string,
+    ops: BatchInput<T>,
+  ): FlowDefinition<T, R>;
+  export function batch<T extends string = string, R extends string = string>(
+    name: string,
+    config: FlowConfig<R>,
+    ops: BatchInput<T>,
+  ): FlowDefinition<T, R>;
+  export function batch<T extends string = string, R extends string = string>(
+    name: string,
+    configOrOps: FlowConfig<R> | BatchInput<T>,
+    maybeOps?: BatchInput<T>,
+  ): FlowDefinition<T, R> {
+    const config: FlowConfig<R> = isBatchInput(configOrOps) ? {} : configOrOps;
+    const input: BatchInput<T> | undefined = isBatchInput(configOrOps) ? configOrOps : maybeOps;
+    if (!input) {
+      throw new Error(`flow.batch("${name}") requires batch steps`);
+    }
+    const ops = resolveBatchOps(input);
+    const timeoutMs = config.defaults?.waitTimeout;
+    const compiledPlan: CompiledBatchPlan = {
+      ops,
+      ...ifDefined(config.url, (value) => ({ url: value })),
+      ...ifDefined(timeoutMs, (value) => ({ timeoutMs: value })),
+    };
+    return {
+      name,
+      config,
+      compiledPlan,
+      fn: async ({ app }) => {
+        if (config.autoLaunch === false) await app.launch();
+        await app.batch(ops, timeoutMs !== undefined ? { timeout: timeoutMs } : undefined);
+      },
+    };
+  }
 }

@@ -455,5 +455,191 @@
       "maxFlowMs": 206.32,
       "firstError": ""
     }
-  ]
+  ],
+  "ftlc056NativeApi20261230": {
+    "recordedAt": "2026-12-30T11:26:32Z",
+    "ftlcVersion": "0.5.6",
+    "flowFile": "benchmarks/scale-matrix/scale-matrix-compiled.flow.ts (flowMatrix.batch)",
+    "linuxX64Minipc": {
+      "cpu": "AMD Ryzen 7 255",
+      "threads": 16,
+      "browser": "blood-browser 0.1.12",
+      "compileMs": { "spanaFtlc": 67, "mockServer": 32 },
+      "binarySizeBytes": { "spanaFtlc": "285K", "mockServer": "95K" },
+      "rgbaIters": 40,
+      "hasFtlSha256": true,
+      "hasAvx512": true,
+      "hasNeon": false,
+      "rgbaBenchmarks": [
+        { "name": "diff_1080p_identical_avx2", "medianMs": 0.216, "p95Ms": 0.237 },
+        { "name": "diff_1080p_identical_avx512", "medianMs": 0.086, "p95Ms": 0.104 },
+        { "name": "diff_1080p_1pct_scalar", "medianMs": 0.935, "p95Ms": 0.962 },
+        { "name": "diff_1080p_1pct_avx2", "medianMs": 0.3, "p95Ms": 0.347 },
+        { "name": "diff_1080p_1pct_avx512", "medianMs": 0.302, "p95Ms": 0.378 },
+        { "name": "fingerprint_1080p_fnv1a_dhash", "medianMs": 6.82, "p95Ms": 7.415 },
+        { "name": "fingerprint_1080p_fast4_avx2_dhash", "medianMs": 0.218, "p95Ms": 0.233 },
+        { "name": "fingerprint_1080p_sha256_dhash", "medianMs": 21.041, "p95Ms": 21.197 },
+        { "name": "annotate_1080p_rgba", "medianMs": 0.349, "p95Ms": 0.599 }
+      ],
+      "cliLoadRange": [6.03, 9.25],
+      "cliRows": [
+        {
+          "mode": "no-ftlc",
+          "workers": 8,
+          "browsers": 1,
+          "runsMs": [1739, 1663, 1721],
+          "medianMs": 1721,
+          "runnerMedianMs": 1526,
+          "passed": 800,
+          "steps": 15440
+        },
+        {
+          "mode": "ftlc",
+          "workers": 8,
+          "browsers": 1,
+          "runsMs": [1303, 1140, 1403],
+          "medianMs": 1303,
+          "runnerMedianMs": 1112,
+          "passed": 800,
+          "steps": 14640
+        },
+        {
+          "mode": "no-ftlc",
+          "workers": 16,
+          "browsers": 1,
+          "runsMs": [1688, 1339, 1255],
+          "medianMs": 1339,
+          "runnerMedianMs": 1157,
+          "passed": 800,
+          "steps": 15440
+        },
+        {
+          "mode": "ftlc",
+          "workers": 16,
+          "browsers": 1,
+          "runsMs": [1082, 1069, 1049],
+          "medianMs": 1069,
+          "runnerMedianMs": 907,
+          "passed": 800,
+          "steps": 14640
+        },
+        {
+          "mode": "ftlc",
+          "workers": 16,
+          "browsers": 2,
+          "runsMs": [982, 927],
+          "medianMs": 954.5,
+          "bestRunnerMs": 785,
+          "passed": 800,
+          "steps": 14640
+        }
+      ],
+      "resultCache": { "coldSeedMs": 1237, "warmFtlcMs": 199, "warmRunnerMs": 0, "hits": 800 },
+      "rungB": [
+        {
+          "browsers": 1,
+          "workers": 8,
+          "launchMs": 3.8,
+          "runMs": 869.12,
+          "wallMs": 893.16,
+          "flowsPerSec": 895.7,
+          "statesPerSec": 16391.2,
+          "passed": 800
+        },
+        {
+          "browsers": 1,
+          "workers": 16,
+          "launchMs": 3.84,
+          "runMs": 769.78,
+          "wallMs": 800.13,
+          "flowsPerSec": 999.8,
+          "statesPerSec": 18297.0,
+          "passed": 800
+        },
+        {
+          "browsers": 2,
+          "workers": 16,
+          "launchMs": 4.14,
+          "runMs": 762.89,
+          "wallMs": 794.35,
+          "flowsPerSec": 1007.1,
+          "statesPerSec": 18430.1,
+          "passed": 800
+        }
+      ],
+      "rungC": [
+        {
+          "browsers": 1,
+          "workers": 8,
+          "launchMs": 4.82,
+          "runMs": 1030.37,
+          "wallMs": 1053.01,
+          "flowsPerSec": 759.7,
+          "statesPerSec": 13903.0,
+          "passed": 800
+        },
+        {
+          "browsers": 1,
+          "workers": 16,
+          "launchMs": 4.39,
+          "runMs": 1084.0,
+          "wallMs": 1105.58,
+          "flowsPerSec": 723.6,
+          "statesPerSec": 13242.0,
+          "passed": 800
+        }
+      ]
+    },
+    "macosArm64M4Pro": {
+      "cpu": "Apple M4 Pro",
+      "cores": 12,
+      "os": "macOS 27.3",
+      "browser": "chrome-headless-shell 159.0.8154.59",
+      "hasFtlSha256": true,
+      "hasAvx512": false,
+      "hasNeon": false,
+      "note": "FTLC 0.5.6 macOS arm64 lacks <arm_neon.h>, so SIMD diff/hash paths use scalar fallback while retaining native ftl::sha256_hex.",
+      "rgbaIters": 40,
+      "rgbaBenchmarks": [
+        { "name": "diff_1080p_identical_scalar", "medianMs": 1.61, "p95Ms": 1.669 },
+        { "name": "diff_1080p_1pct_scalar", "medianMs": 1.651, "p95Ms": 1.694 },
+        { "name": "fingerprint_1080p_fnv1a_dhash", "medianMs": 12.883, "p95Ms": 13.142 },
+        { "name": "fingerprint_1080p_sha256_dhash", "medianMs": 33.498, "p95Ms": 35.37 },
+        { "name": "annotate_1080p_rgba", "medianMs": 0.187, "p95Ms": 0.206 }
+      ],
+      "cliLoadRange": [4.46, 7.86],
+      "cliRows": [
+        {
+          "mode": "no-ftlc",
+          "workers": 12,
+          "browsers": 1,
+          "runsMs": [1685, 1624, 1729],
+          "medianMs": 1685,
+          "runnerMedianMs": 1380,
+          "passed": 800,
+          "steps": 15440
+        },
+        {
+          "mode": "ftlc",
+          "workers": 12,
+          "browsers": 1,
+          "runsMs": [1236, 1450, 1310],
+          "medianMs": 1310,
+          "runnerMedianMs": 1081,
+          "passed": 800,
+          "steps": 14640
+        },
+        {
+          "mode": "ftlc",
+          "workers": 12,
+          "browsers": 2,
+          "runsMs": [1485, 1293],
+          "medianMs": 1389,
+          "passed": 800,
+          "steps": 14640
+        }
+      ],
+      "resultCache": { "coldSeedMs": 1358, "warmFtlcMs": 150, "warmRunnerMs": 0, "hits": 800 }
+    }
+  }
 }

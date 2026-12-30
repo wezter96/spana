@@ -209,8 +209,8 @@
           .map(
             (n, i) => `<section class="${i ? "spana" : "playwright"}"><h2>${n}</h2>
               <div class="top"><div class="time"></div><div class="count"></div></div>
-              <div class="view"><img></div><div class="cap"></div>
-              <div class="tiles">${"<div><img></div>".repeat(D.workers)}</div>
+              <div class="view"><img alt=""></div><div class="cap"></div>
+              <div class="tiles">${'<div><img alt=""></div>'.repeat(D.workers)}</div>
               <div class="bar"><i></i></div></section>`,
           )
           .join("");
