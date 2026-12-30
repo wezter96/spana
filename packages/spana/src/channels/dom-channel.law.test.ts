@@ -276,7 +276,7 @@ describe("DOM channel serialization laws", () => {
   test("selector serialization contains cycles and preserves hostile proto keys as data", () => {
     const cyclic: Record<string, unknown> = { text: "ready" };
     cyclic["within"] = cyclic;
-    expect(serializeSelectorForDom(cyclic)).toEqual({ text: "ready", within: null });
+    expect(() => serializeSelectorForDom(cyclic)).toThrow("cyclic selector composition");
 
     const hostile: Record<string, unknown> = {};
     Object.defineProperty(hostile, "__proto__", {

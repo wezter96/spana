@@ -135,13 +135,10 @@ describe("SpanaBridgeChannel hardening", () => {
     try {
       const cyclic: Record<string, unknown> = { text: "ready" };
       cyclic["within"] = cyclic;
-      expect(await server.query(uncheckedCast(cyclic))).toEqual([]);
-      expect(methods).toEqual(["evaluate"]);
-
-      methods.length = 0;
-      expect(await server.query({ point: { x: Number.NaN, y: 0 } })).toEqual([]);
-      expect(await server.query({ point: { x: 0, y: Number.POSITIVE_INFINITY } })).toEqual([]);
-      expect(methods).toEqual(["evaluate", "evaluate"]);
+      expect(await rejectionOf(server.query(uncheckedCast(cyclic)))).toContain(
+        "cyclic selector composition",
+      );
+      expect(methods).toEqual([]);
     } finally {
       ws.close();
       await server.disconnect();

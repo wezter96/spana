@@ -337,8 +337,7 @@ function serializeObjectGraph(rootValue: object): SerializedDomValue {
       continue;
     }
     if (active.has(value)) {
-      task.assign(null);
-      continue;
+      throw new TypeError("cyclic selector composition is not supported");
     }
 
     active.add(value);
