@@ -1120,11 +1120,7 @@ async function writeFailureBundleBestEffort(
 ): Promise<void> {
   if (!rt.artifactConfig.captureOnFailure) return;
   try {
-    const safeName =
-      rt.flow.name
-        .replaceAll(/[^a-zA-Z0-9-_]/g, "_")
-        .replaceAll(/_+/g, "_")
-        .slice(0, 80) || "artifact";
+    const safeName = safeArtifactName(rt.flow.name);
     const artDir = join(
       rt.artifactConfig.outputDir,
       `${safeName}-${safeArtifactName(rt.platform)}`,
