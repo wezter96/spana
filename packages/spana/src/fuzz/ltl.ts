@@ -236,7 +236,12 @@ type Obligation =
   | { readonly kind: "not"; readonly inner: Obligation }
   | { readonly kind: "and"; readonly left: Obligation; readonly right: Obligation }
   | { readonly kind: "or"; readonly left: Obligation; readonly right: Obligation }
-  | { readonly kind: "next"; readonly target: Formula; readonly label: string }
+  | {
+      readonly kind: "next";
+      readonly target: Formula;
+      readonly label: string;
+      readonly deferOnce: boolean;
+    }
   | {
       readonly kind: "always";
       readonly source: Formula;
@@ -255,9 +260,13 @@ type Obligation =
       readonly kind: "until";
       readonly leftSource: Formula;
       readonly rightSource: Formula;
-      readonly activeLeft: readonly Obligation[];
-      readonly activeRight: readonly Obligation[];
+      readonly states: readonly UntilState[];
     };
+
+type UntilState = {
+  readonly left: Obligation;
+  readonly right: Obligation;
+};
 
 function constTrue(): Obligation {
   return { kind: "const", value: true };
@@ -338,7 +347,7 @@ function stepAlways(node: Extract<Obligation, { kind: "always" }>, elapsedMs: nu
       remaining.push(nextChild);
     }
   }
-  return { ...node, startedAtMs, active: capPending(remaining) };
+  return { ...node, startedAtMs, active: remaining };
 }
 
 function stepEventually(
@@ -347,7 +356,19 @@ function stepEventually(
 ): Obligation {
   const startedAtMs = node.startedAtMs ?? elapsedMs;
   if (node.boundMs !== null && elapsedMs - startedAtMs > node.boundMs) {
-    return constFalse(`${node.source.toString()} did not hold within ${node.boundMs} ms`);
+    const remaining: Obligation[] = [];
+    for (const child of node.active) {
+      const nextChild = stepObligation(child, elapsedMs);
+      if (isConst(nextChild)) {
+        if (nextChild.value) return constTrue();
+      } else {
+        remaining.push(nextChild);
+      }
+    }
+    if (remaining.length === 0) {
+      return constFalse(`${node.source.toString()} did not hold within ${node.boundMs} ms`);
+    }
+    return { ...node, startedAtMs, active: remaining };
   }
   const remaining: Obligation[] = [];
   for (const child of [...node.active, compileFormula(node.source)]) {
@@ -358,44 +379,60 @@ function stepEventually(
       remaining.push(nextChild);
     }
   }
-  return { ...node, startedAtMs, active: capPending(remaining) };
+  return { ...node, startedAtMs, active: remaining };
+}
+
+function andTruth(left: TruthValue, right: TruthValue): TruthValue {
+  if (left === "false" || right === "false") return "false";
+  if (left === "true") return right;
+  if (right === "true") return left;
+  return "pending";
+}
+
+function orTruth(left: TruthValue, right: TruthValue): TruthValue {
+  if (left === "true" || right === "true") return "true";
+  if (left === "false") return right;
+  if (right === "false") return left;
+  return "pending";
+}
+
+function foldUntil(states: readonly UntilState[]): TruthValue {
+  let acc: TruthValue = "pending";
+  for (let i = states.length - 1; i >= 0; i--) {
+    const state = states[i];
+    if (!state) continue;
+    acc = orTruth(truthOf(state.right), andTruth(truthOf(state.left), acc));
+  }
+  return acc;
+}
+
+function isSettledNeutralUntilState(state: UntilState): boolean {
+  return isConst(state.left) && state.left.value && isConst(state.right) && !state.right.value;
 }
 
 function stepUntil(node: Extract<Obligation, { kind: "until" }>, elapsedMs: number): Obligation {
-  // Check right side first: `p U q` holds as soon as `q` holds.
-  const rightPending: Obligation[] = [];
-  for (const child of [...node.activeRight, compileFormula(node.rightSource)]) {
-    const nextChild = stepObligation(child, elapsedMs);
-    if (isConst(nextChild)) {
-      if (nextChild.value) return constTrue();
-    } else {
-      rightPending.push(nextChild);
-    }
-  }
-  // Otherwise left side must hold on the current state and all pending obligations.
-  const leftPending: Obligation[] = [];
-  for (const child of [...node.activeLeft, compileFormula(node.leftSource)]) {
-    const nextChild = stepObligation(child, elapsedMs);
-    if (isConst(nextChild)) {
-      if (!nextChild.value) return nextChild;
-    } else {
-      leftPending.push(nextChild);
-    }
-  }
-  return {
-    ...node,
-    activeLeft: capPending(leftPending),
-    activeRight: capPending(rightPending),
-  };
-}
+  const stepped = node.states.map((state) => ({
+    left: isConst(state.left) ? state.left : stepObligation(state.left, elapsedMs),
+    right: isConst(state.right) ? state.right : stepObligation(state.right, elapsedMs),
+  }));
+  const right = stepObligation(compileFormula(node.rightSource), elapsedMs);
+  const left = stepObligation(compileFormula(node.leftSource), elapsedMs);
+  stepped.push({ left, right });
+  const states = stepped.filter((state) => !isSettledNeutralUntilState(state));
 
-// Keep memory bounded on long traces (1000+ steps) while preserving the newest and oldest checks.
-const MAX_PENDING_OBLIGATIONS = 256;
-
-function capPending(list: Obligation[]): Obligation[] {
-  if (list.length <= MAX_PENDING_OBLIGATIONS) return list;
-  const first = list[0];
-  return first ? [first, ...list.slice(-(MAX_PENDING_OBLIGATIONS - 1))] : list;
+  const cutoff = states.findIndex(
+    (state) =>
+      (isConst(state.right) && state.right.value) || (isConst(state.left) && !state.left.value),
+  );
+  const active = cutoff < 0 ? states : states.slice(0, cutoff + 1);
+  const folded = foldUntil(active);
+  if (folded === "true") return constTrue();
+  if (folded === "false") {
+    const violation = active.find((state) => isConst(state.left) && !state.left.value);
+    if (violation) return violation.left;
+    return constFalse(`${node.rightSource.toString()} never held before the trace ended`);
+  }
+  return { ...node, states: active };
 }
 
 function compileFormula(formula: Formula): Obligation {
@@ -436,7 +473,7 @@ function compileFormula(formula: Formula): Obligation {
     };
   }
   if (formula instanceof NextFormula) {
-    return { kind: "next", target: formula.subformula, label: formula.toString() };
+    return { kind: "next", target: formula.subformula, label: formula.toString(), deferOnce: true };
   }
   if (formula instanceof AlwaysFormula) {
     return {
@@ -461,8 +498,7 @@ function compileFormula(formula: Formula): Obligation {
       kind: "until",
       leftSource: formula.left,
       rightSource: formula.right,
-      activeLeft: [],
-      activeRight: [],
+      states: [],
     };
   }
   return constFalse("unknown formula node");
@@ -479,7 +515,9 @@ function stepObligation(ob: Obligation, elapsedMs: number): Obligation {
     case "or":
       return stepOr(ob.left, ob.right, elapsedMs);
     case "next":
-      return compileFormula(ob.target);
+      return ob.deferOnce
+        ? { ...ob, deferOnce: false }
+        : stepObligation(compileFormula(ob.target), elapsedMs);
     case "always":
       return stepAlways(ob, elapsedMs);
     case "eventually":
@@ -523,19 +561,33 @@ function finalizeObligation(ob: Obligation): { value: boolean; reason?: string }
       }
       return { value: true };
     }
-    case "eventually":
-      return {
-        value: false,
-        reason: `${ob.source.toString()} never held before the trace ended`,
-      };
-    case "until": {
-      for (const child of ob.activeRight) {
+    case "eventually": {
+      for (const child of ob.active) {
         if (finalizeObligation(child).value) return { value: true };
       }
       return {
         value: false,
-        reason: `${ob.rightSource.toString()} never held before the trace ended`,
+        reason: `${ob.source.toString()} never held before the trace ended`,
       };
+    }
+    case "until": {
+      let leftFailure: { value: false; reason?: string } | null = null;
+      for (const state of ob.states) {
+        const right = finalizeObligation(state.right);
+        if (right.value) {
+          return leftFailure ?? { value: true };
+        }
+        const left = finalizeObligation(state.left);
+        if (!left.value && !leftFailure) {
+          leftFailure = { value: false, ...(left.reason ? { reason: left.reason } : {}) };
+        }
+      }
+      return (
+        leftFailure ?? {
+          value: false,
+          reason: `${ob.rightSource.toString()} never held before the trace ended`,
+        }
+      );
     }
     default:
       return { value: false, reason: "unknown obligation" };
@@ -570,10 +622,15 @@ export function createPropertyEvaluator(name: string, formula: Formula): Propert
     name,
     formula,
     step(elapsedMs: number): PropertyStepResult {
+      if (!Number.isFinite(elapsedMs) || elapsedMs < 0) {
+        throw new RangeError(
+          `elapsedMs must be a non-negative finite number, got ${String(elapsedMs)}`,
+        );
+      }
       if (obligation === null) {
         const initial = compileFormula(formula);
-        // Evaluate immediately for non-next root formulas (next defers one state).
-        obligation = initial.kind === "next" ? initial : stepObligation(initial, elapsedMs);
+        // The first step evaluates the current state while new next obligations defer once.
+        obligation = stepObligation(initial, elapsedMs);
       } else if (obligation.kind !== "const") {
         obligation = stepObligation(obligation, elapsedMs);
       }
