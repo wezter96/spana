@@ -10,7 +10,7 @@ import {
   startManagedProcess,
   uploadMultipartJson,
 } from "./common.js";
-import type { CloudProvider, CloudProviderHelper, ProviderRunResult } from "./provider.js";
+import type { CloudProvider, CloudProviderHelper, ProviderRunResult } from "./provider-types.js";
 
 type CloudCapabilities = Parameters<CloudProvider["extractMeta"]>[1];
 type CloudOptionRecord = ReturnType<typeof readOptionRecord>;

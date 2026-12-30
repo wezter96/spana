@@ -829,7 +829,7 @@ function buildAppScript(embedOrigin) {
 })();`;
 }
 
-const CALC_HTML = `<!doctype html><html><body style="font-family:system-ui;margin:8px;">
+const CALC_HTML = `<!doctype html><html lang="en"><body style="font-family:system-ui;margin:8px;">
   <label>Loan (kr): <input data-testid="calc-loan" id="calc-loan" type="number" value="3000000" /></label>
   <label>Rate (%): <input data-testid="calc-rate" id="calc-rate" type="number" step="0.1" value="3.6" /></label>
   <button type="button" data-testid="calc-btn" id="calc-btn">Calculate</button>

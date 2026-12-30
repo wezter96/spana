@@ -113,139 +113,176 @@ function parseFuzzEngine(raw: string | undefined): FuzzWebEngine | null {
   }
 }
 
+interface MutableFuzzArgs {
+  specPath?: string | undefined;
+  url?: string | undefined;
+  platform: Platform;
+  device?: string | undefined;
+  steps: number;
+  durationMs: number;
+  seed?: number | undefined;
+  shrink: boolean;
+  shrinkTimeoutMs: number;
+  allowedOrigins: string[];
+  allowConsoleErrors: boolean;
+  exportFlowPath?: string | undefined;
+  outputDir?: string | undefined;
+  engine?: FuzzWebEngine | undefined;
+  headed: boolean;
+  configPath?: string | undefined;
+  help: boolean;
+}
+
+type FuzzFlagHandler = (
+  state: MutableFuzzArgs,
+  next: () => string | undefined,
+) => string | undefined;
+
+function applyStringFlag(
+  error: string,
+  assign: (state: MutableFuzzArgs, value: string) => void,
+): FuzzFlagHandler {
+  return (state, next) => {
+    const value = next();
+    if (!value) return error;
+    assign(state, value);
+    return undefined;
+  };
+}
+
+function applyIntFlag(
+  flag: string,
+  parser: (raw: string | undefined, name: string) => number | { error: string },
+  assign: (state: MutableFuzzArgs, value: number) => void,
+): FuzzFlagHandler {
+  return (state, next) => {
+    const parsed = parser(next(), flag);
+    if (typeof parsed !== "number") return parsed.error;
+    assign(state, parsed);
+    return undefined;
+  };
+}
+
+const FUZZ_FLAG_HANDLERS: Record<string, FuzzFlagHandler> = {
+  "--help": (s) => {
+    s.help = true;
+    return undefined;
+  },
+  "-h": (s) => {
+    s.help = true;
+    return undefined;
+  },
+  "--json": () => undefined,
+  "--headed": (s) => {
+    s.headed = true;
+    return undefined;
+  },
+  "--shrink": (s) => {
+    s.shrink = true;
+    return undefined;
+  },
+  "--no-shrink": (s) => {
+    s.shrink = false;
+    return undefined;
+  },
+  "--allow-console-errors": (s) => {
+    s.allowConsoleErrors = true;
+    return undefined;
+  },
+  "--url": applyStringFlag("--url requires a URL", (s, v) => {
+    s.url = v;
+  }),
+  "--platform": (s, next) => {
+    const parsed = parseFuzzPlatform(next());
+    if (!parsed) return "--platform must be web, android, or ios";
+    s.platform = parsed;
+    return undefined;
+  },
+  "--device": applyStringFlag("--device requires an ID", (s, v) => {
+    s.device = v;
+  }),
+  "--steps": applyIntFlag("--steps", parsePositiveInt, (s, v) => {
+    s.steps = v;
+  }),
+  "--duration": applyIntFlag("--duration", parsePositiveInt, (s, v) => {
+    s.durationMs = v;
+  }),
+  "--seed": applyIntFlag("--seed", parseNonNegInt, (s, v) => {
+    s.seed = v;
+  }),
+  "--shrink-timeout": applyIntFlag("--shrink-timeout", parsePositiveInt, (s, v) => {
+    s.shrinkTimeoutMs = v;
+  }),
+  "--allow-origin": applyStringFlag("--allow-origin requires an origin", (s, v) => {
+    s.allowedOrigins.push(v);
+  }),
+  "--export-flow": applyStringFlag("--export-flow requires a file path", (s, v) => {
+    s.exportFlowPath = v;
+  }),
+  "--output-dir": applyStringFlag("--output-dir requires a directory path", (s, v) => {
+    s.outputDir = v;
+  }),
+  "--engine": (s, next) => {
+    const parsed = parseFuzzEngine(next());
+    if (!parsed) return "--engine must be cdp, blood-browser, or playwright";
+    s.engine = parsed;
+    return undefined;
+  },
+  "--config": applyStringFlag("--config requires a path", (s, v) => {
+    s.configPath = v;
+  }),
+};
+
 /** Parse CLI arguments for `spana fuzz`. */
 export function parseFuzzArgs(
   args: readonly string[],
 ): FuzzArgs | { error: string; json: boolean } {
   const json = args.includes("--json");
-  let specPath: string | undefined;
-  let url: string | undefined;
-  let platform: Platform = "web";
-  let device: string | undefined;
-  let steps = 100;
-  let durationMs = 30_000;
-  let seed: number | undefined;
-  let shrink = true;
-  let shrinkTimeoutMs = 30_000;
-  const allowedOrigins: string[] = [];
-  let allowConsoleErrors = false;
-  let exportFlowPath: string | undefined;
-  let outputDir: string | undefined;
-  let engine: FuzzWebEngine | undefined;
-  let headed = false;
-  let configPath: string | undefined;
-  let help = false;
+  const state: MutableFuzzArgs = {
+    platform: "web",
+    steps: 100,
+    durationMs: 30_000,
+    shrink: true,
+    shrinkTimeoutMs: 30_000,
+    allowedOrigins: [],
+    allowConsoleErrors: false,
+    headed: false,
+    help: false,
+  };
 
   for (let i = 0; i < args.length; i++) {
     const arg = args[i];
     if (arg === undefined) continue;
-    switch (arg) {
-      case "--help":
-      case "-h":
-        help = true;
-        break;
-      case "--json":
-        break;
-      case "--headed":
-        headed = true;
-        break;
-      case "--shrink":
-        shrink = true;
-        break;
-      case "--no-shrink":
-        shrink = false;
-        break;
-      case "--allow-console-errors":
-        allowConsoleErrors = true;
-        break;
-      case "--url":
-        url = args[++i];
-        if (!url) return { error: "--url requires a URL", json };
-        break;
-      case "--platform": {
-        const parsed = parseFuzzPlatform(args[++i]);
-        if (!parsed) return { error: "--platform must be web, android, or ios", json };
-        platform = parsed;
-        break;
-      }
-      case "--device":
-        device = args[++i];
-        if (!device) return { error: "--device requires an ID", json };
-        break;
-      case "--steps": {
-        const parsed = parsePositiveInt(args[++i], "--steps");
-        if (typeof parsed !== "number") return { error: parsed.error, json };
-        steps = parsed;
-        break;
-      }
-      case "--duration": {
-        const parsed = parsePositiveInt(args[++i], "--duration");
-        if (typeof parsed !== "number") return { error: parsed.error, json };
-        durationMs = parsed;
-        break;
-      }
-      case "--seed": {
-        const parsed = parseNonNegInt(args[++i], "--seed");
-        if (typeof parsed !== "number") return { error: parsed.error, json };
-        seed = parsed;
-        break;
-      }
-      case "--shrink-timeout": {
-        const parsed = parsePositiveInt(args[++i], "--shrink-timeout");
-        if (typeof parsed !== "number") return { error: parsed.error, json };
-        shrinkTimeoutMs = parsed;
-        break;
-      }
-      case "--allow-origin": {
-        const origin = args[++i];
-        if (!origin) return { error: "--allow-origin requires an origin", json };
-        allowedOrigins.push(origin);
-        break;
-      }
-      case "--export-flow":
-        exportFlowPath = args[++i];
-        if (!exportFlowPath) return { error: "--export-flow requires a file path", json };
-        break;
-      case "--output-dir":
-        outputDir = args[++i];
-        if (!outputDir) return { error: "--output-dir requires a directory path", json };
-        break;
-      case "--engine": {
-        const parsed = parseFuzzEngine(args[++i]);
-        if (!parsed) return { error: "--engine must be cdp, blood-browser, or playwright", json };
-        engine = parsed;
-        break;
-      }
-      case "--config":
-        configPath = args[++i];
-        if (!configPath) return { error: "--config requires a path", json };
-        break;
-      default:
-        if (arg.startsWith("--")) return { error: `Unknown option ${arg}`, json };
-        if (!specPath) specPath = arg;
-        else return { error: `Unexpected extra argument ${arg}`, json };
+    const handler = Object.hasOwn(FUZZ_FLAG_HANDLERS, arg) ? FUZZ_FLAG_HANDLERS[arg] : undefined;
+    if (handler) {
+      const error = handler(state, () => args[++i]);
+      if (error) return { error, json };
+      continue;
     }
+    if (arg.startsWith("--")) return { error: `Unknown option ${arg}`, json };
+    if (!state.specPath) state.specPath = arg;
+    else return { error: `Unexpected extra argument ${arg}`, json };
   }
 
   return {
-    ...(specPath ? { specPath } : {}),
-    ...(url ? { url } : {}),
-    platform,
-    ...(device ? { device } : {}),
-    steps,
-    durationMs,
-    ...(seed !== undefined ? { seed } : {}),
-    shrink,
-    shrinkTimeoutMs,
-    allowedOrigins,
-    allowConsoleErrors,
-    ...(exportFlowPath ? { exportFlowPath } : {}),
-    ...(outputDir ? { outputDir } : {}),
-    ...(engine ? { engine } : {}),
-    headed,
+    ...(state.specPath ? { specPath: state.specPath } : {}),
+    ...(state.url ? { url: state.url } : {}),
+    platform: state.platform,
+    ...(state.device ? { device: state.device } : {}),
+    steps: state.steps,
+    durationMs: state.durationMs,
+    ...(state.seed !== undefined ? { seed: state.seed } : {}),
+    shrink: state.shrink,
+    shrinkTimeoutMs: state.shrinkTimeoutMs,
+    allowedOrigins: state.allowedOrigins,
+    allowConsoleErrors: state.allowConsoleErrors,
+    ...(state.exportFlowPath ? { exportFlowPath: state.exportFlowPath } : {}),
+    ...(state.outputDir ? { outputDir: state.outputDir } : {}),
+    ...(state.engine ? { engine: state.engine } : {}),
+    headed: state.headed,
     json,
-    ...(configPath ? { configPath } : {}),
-    help,
+    ...(state.configPath ? { configPath: state.configPath } : {}),
+    help: state.help,
   };
 }
 

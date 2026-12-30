@@ -14,11 +14,8 @@ import {
 } from "lucide-react";
 import { studioTestId, toStudioTestIdSegment } from "@/lib/test-ids";
 
-export interface Attachment {
-  name: string;
-  contentType: string;
-  url: string;
-}
+import type { Attachment } from "./attachment-types";
+export type { Attachment };
 
 export interface FlowResult {
   name: string;

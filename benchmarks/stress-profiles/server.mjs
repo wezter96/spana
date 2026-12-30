@@ -394,7 +394,7 @@ function renderP4Iframes() {
           id="sandbox-scripts"
           data-testid="sandbox-scripts"
           sandbox="allow-scripts"
-          srcdoc="<!doctype html><html><body style='margin:8px;font-family:sans-serif'><button id='sb-btn' data-testid='sb-btn' onclick=&quot;document.getElementById('sb-out').textContent='sandbox-clicked'&quot;>Sandbox Script Button</button><div id='sb-out' data-testid='sb-out'>idle</div></body></html>"
+          srcdoc="<!doctype html><html lang='en'><body style='margin:8px;font-family:sans-serif'><button id='sb-btn' data-testid='sb-btn' onclick=&quot;document.getElementById('sb-out').textContent='sandbox-clicked'&quot;>Sandbox Script Button</button><div id='sb-out' data-testid='sb-out'>idle</div></body></html>"
           style="width:240px; height:110px; border:1px solid #6b7280;"
         ></iframe>
 

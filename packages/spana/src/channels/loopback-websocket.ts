@@ -5,7 +5,7 @@
 import { createHash, randomBytes } from "node:crypto";
 import { EventEmitter } from "node:events";
 import { connect } from "node:net";
-import type { MinimalWebSocket, MinimalWebSocketEvent } from "./cdp-client.js";
+import type { MinimalWebSocket, MinimalWebSocketEvent } from "./cdp-client-types.js";
 
 const ACCEPT_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
 const TEXT = 1;
