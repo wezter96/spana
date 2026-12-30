@@ -844,4 +844,16 @@ describe("promise app", () => {
       "evaluate",
     ]);
   });
+
+  test("invalid clock fast-forward bounds reject asynchronously instead of throwing synchronously", async () => {
+    const { driver } = createDriver(createElement());
+    const app = createPromiseApp(driver, "com.example.app", { parse });
+
+    expect(await rejectionOf(app.clock.fastForwardIdle({ maxAdvanceMs: Number.NaN }))).toContain(
+      "maxAdvanceMs must be a finite non-negative number",
+    );
+    expect(await rejectionOf(app.clock.flushTimers({ maxSteps: 0 }))).toContain(
+      "maxSteps must be a positive safe integer",
+    );
+  });
 });

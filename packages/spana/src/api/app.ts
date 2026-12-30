@@ -287,11 +287,11 @@ export function createPromiseApp<T extends string = string, R extends string = s
     pendingTimers: () =>
       runStep("clock.pendingTimers", () => callClock(driver, "pendingTimers", "pendingTimers()")),
     fastForwardIdle: (opts) =>
-      runStep("clock.fastForwardIdle", () =>
+      runStep("clock.fastForwardIdle", async () =>
         callClock(driver, "fastForwardIdle", advanceIdleCall(opts, DEFAULT_IDLE_ADVANCE_MS)),
       ),
     flushTimers: (opts) =>
-      runStep("clock.flushTimers", () =>
+      runStep("clock.flushTimers", async () =>
         callClock(driver, "flushTimers", advanceIdleCall(opts, FLUSH_ADVANCE_MS)),
       ),
     resume: () => runStep("clock.resume", () => resumeClock(driver)),

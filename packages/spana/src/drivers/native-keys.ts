@@ -49,11 +49,13 @@ const ANDROID_KEYCODE_MAP: Record<string, number> = {
 /** Resolve a key name to an iOS WDA button or text keystroke, or throw if unsupported. */
 export function resolveIOSKey(key: string): IOSKeyAction {
   const normalized = key.trim().toLowerCase();
-  const button = IOS_BUTTON_MAP[normalized];
+  const button = Object.hasOwn(IOS_BUTTON_MAP, normalized) ? IOS_BUTTON_MAP[normalized] : undefined;
   if (button) {
     return { kind: "button", button };
   }
-  const text = IOS_TEXT_KEY_MAP[normalized];
+  const text = Object.hasOwn(IOS_TEXT_KEY_MAP, normalized)
+    ? IOS_TEXT_KEY_MAP[normalized]
+    : undefined;
   if (text !== undefined) {
     return { kind: "text", text };
   }
@@ -65,7 +67,10 @@ export function resolveIOSKey(key: string): IOSKeyAction {
 /** Resolve a key name or raw numeric keycode string to an Android KeyEvent keycode, or throw if unsupported. */
 export function resolveAndroidKeyCode(key: string): number {
   const trimmed = key.trim();
-  const mapped = ANDROID_KEYCODE_MAP[trimmed.toLowerCase()];
+  const normalized = trimmed.toLowerCase();
+  const mapped = Object.hasOwn(ANDROID_KEYCODE_MAP, normalized)
+    ? ANDROID_KEYCODE_MAP[normalized]
+    : undefined;
   if (mapped !== undefined) {
     return mapped;
   }
