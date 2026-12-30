@@ -194,18 +194,13 @@ async function persistSingleProcessArtifacts(params: {
 function registerSignalCleanup(
   cleanupScope: ReturnType<typeof createFinalizerScope>,
   runtimes: RuntimeHandle[],
+  cleanupRuntime: (runtime: RuntimeHandle) => Promise<void>,
 ): { interrupted: () => boolean; unregister: () => void } {
   let interrupted = false;
   const handleSignal = () => {
     interrupted = true;
     // Do not exit synchronously: later signal listeners still have to signal their children.
-    const runtimeCleanups = runtimes.map((rt) => {
-      try {
-        return rt.cleanup();
-      } catch {
-        return Promise.resolve();
-      }
-    });
+    const runtimeCleanups = runtimes.map(cleanupRuntime);
     void Promise.allSettled([
       cleanupScope.close(),
       ...runtimeCleanups,
@@ -789,8 +784,21 @@ async function executeSingleProcessRun(
   console.log(`Running ${flowsToRun.length} flow(s) on ${platforms.join(", ")}...\n`);
 
   const runtimes: RuntimeHandle[] = [];
+  const runtimeCleanups = new Map<RuntimeHandle, Promise<void>>();
+  const cleanupRuntime = (runtime: RuntimeHandle) => {
+    const existing = runtimeCleanups.get(runtime);
+    if (existing) return existing;
+    let cleanup: Promise<void>;
+    try {
+      cleanup = runtime.cleanup();
+    } catch {
+      cleanup = Promise.resolve();
+    }
+    runtimeCleanups.set(runtime, cleanup);
+    return cleanup;
+  };
   const cleanupScope = createFinalizerScope();
-  const signalCleanup = registerSignalCleanup(cleanupScope, runtimes);
+  const signalCleanup = registerSignalCleanup(cleanupScope, runtimes, cleanupRuntime);
 
   let platformConfigsBuilt = false;
   try {
@@ -837,15 +845,9 @@ async function executeSingleProcessRun(
       durationHintsMs: params.durationHintsMs,
     });
 
-    if (signalCleanup.interrupted()) {
-      return {
-        success: false,
-        watchRoots: params.watchRoots,
-        summary: emptyTestCommandResult(false, Date.now() - params.runStartedAt),
-      };
+    if (!signalCleanup.interrupted()) {
+      storePassedCacheResults(resultCache, cacheKeys, result.results);
     }
-
-    storePassedCacheResults(resultCache, cacheKeys, result.results);
     const allResults =
       cachedResults.length > 0 ? [...cachedResults, ...result.results] : result.results;
     const redactedResults = allResults.map(redactResult);
@@ -869,7 +871,7 @@ async function executeSingleProcessRun(
       resolvedWriteTimingsFile: params.resolvedWriteTimingsFile,
     });
 
-    if (shouldReportToProvider && appiumUrl) {
+    if (!signalCleanup.interrupted() && shouldReportToProvider && appiumUrl) {
       await reportToCloudProvider(runtimes, appiumUrl, result, platforms);
     }
 
@@ -882,7 +884,7 @@ async function executeSingleProcessRun(
     };
   } finally {
     if (!platformConfigsBuilt) await closePrelaunchedWeb(params.prelaunchedWeb);
-    await Promise.allSettled(runtimes.map((rt) => rt.cleanup()));
+    await Promise.allSettled(runtimes.map(cleanupRuntime));
     await cleanupScope.close();
     signalCleanup.unregister();
   }
