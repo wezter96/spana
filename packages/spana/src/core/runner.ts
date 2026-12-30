@@ -314,7 +314,16 @@ interface ShardJob {
 function buildShardJobs<T>(items: T[], options?: BalancedShardOptions<T>) {
   const hints = options?.durationHintsMs ?? {};
   const known = Object.values(hints).filter((value) => Number.isFinite(value) && value > 0);
-  const fallback = known.length ? known.reduce((a, b) => a + b, 0) / known.length : 1000;
+  let fallback = 1000;
+  if (known.length) {
+    let mean = 0;
+    let count = 0;
+    for (const value of known.toSorted((a, b) => a - b)) {
+      count++;
+      mean += (value - mean) / count;
+    }
+    fallback = mean;
+  }
   const groups = new Map<string, ShardJob>();
   const jobs: ShardJob[] = [];
   for (const [index, item] of items.entries()) {
@@ -327,8 +336,10 @@ function buildShardJobs<T>(items: T[], options?: BalancedShardOptions<T>) {
       if (group) groups.set(group, job);
     }
     job.indices.push(index);
+    // Costs are unitless multiples of the fallback duration: dividing before summing keeps
+    // extreme finite timings (and large serial groups) from overflowing into Infinity.
     job.cost +=
-      duration !== undefined && Number.isFinite(duration) && duration > 0 ? duration : fallback;
+      duration !== undefined && Number.isFinite(duration) && duration > 0 ? duration / fallback : 1;
   }
   return { jobs, timed: known.length > 0 && Boolean(options?.getName) };
 }

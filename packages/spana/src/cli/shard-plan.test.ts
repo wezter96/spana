@@ -3,6 +3,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { buildLastRunState, createLastRunStatePath, writeLastRunState } from "./iteration.js";
+import { planShards } from "../core/runner.js";
 import { selectShardFlows } from "./shard-plan.js";
 
 const flows = Array.from({ length: 424 }, (_, i) => ({
@@ -145,5 +146,17 @@ describe("heterogeneous shard machines", () => {
         ),
       ).toContain("positive");
     }
+  });
+
+  test("keeps unknown-flow fallback costs finite when timing hints are extreme", () => {
+    const partitions = planShards(
+      ["a", "b", "c", "d"],
+      { current: 1, total: 2 },
+      {
+        durationHintsMs: { x: Number.MAX_VALUE, y: Number.MAX_VALUE },
+        getName: (name) => name,
+      },
+    );
+    expect(partitions.map((part) => part.length)).toEqual([2, 2]);
   });
 });
