@@ -66,6 +66,21 @@ const DEFAULT_POLL_INTERVAL = 200;
 const DEFAULT_INITIAL_POLL_INTERVAL = 50;
 const DEFAULT_SETTLE_TIMEOUT = 0;
 
+function validateWaitTimingOptions(
+  command: string,
+  values: ReadonlyArray<readonly [name: string, value: number]>,
+): DriverError | undefined {
+  for (const [name, value] of values) {
+    if (!Number.isFinite(value) || value < 0) {
+      return new DriverError({
+        message: `${name} must be a non-negative finite number for ${command}, got ${String(value)}`,
+        command,
+      });
+    }
+  }
+  return undefined;
+}
+
 /** Parse a raw hierarchy string (JSON from web, XML from native — caller provides parser) */
 type HierarchyParser = (raw: string) => Element;
 
@@ -727,6 +742,13 @@ function waitForResolvedAcrossChannels<T extends string = string, R extends stri
   const pollInterval = opts?.pollInterval ?? DEFAULT_POLL_INTERVAL;
   const initialPollInterval = opts?.initialPollInterval ?? DEFAULT_INITIAL_POLL_INTERVAL;
   const settleTimeout = opts?.settleTimeout ?? DEFAULT_SETTLE_TIMEOUT;
+  const invalidTiming = validateWaitTimingOptions("waitForElement", [
+    ["timeout", timeout],
+    ["pollInterval", pollInterval],
+    ["initialPollInterval", initialPollInterval],
+    ["settleTimeout", settleTimeout],
+  ]);
+  if (invalidTiming) return Effect.fail(invalidTiming);
 
   return Effect.gen(function* () {
     const start = Date.now();
@@ -917,6 +939,12 @@ export function waitForNotVisible<T extends string = string, R extends string = 
   const timeout = opts?.timeout ?? DEFAULT_TIMEOUT;
   const pollInterval = opts?.pollInterval ?? DEFAULT_POLL_INTERVAL;
   const initialPollInterval = opts?.initialPollInterval ?? DEFAULT_INITIAL_POLL_INTERVAL;
+  const invalidTiming = validateWaitTimingOptions("waitForNotVisible", [
+    ["timeout", timeout],
+    ["pollInterval", pollInterval],
+    ["initialPollInterval", initialPollInterval],
+  ]);
+  if (invalidTiming) return Effect.fail(invalidTiming);
 
   return Effect.gen(function* () {
     const start = Date.now();
