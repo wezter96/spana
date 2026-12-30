@@ -8,6 +8,8 @@ import type { RawDriverService } from "../drivers/raw-driver.js";
 import type { Element } from "../schemas/element.js";
 import type { ExtendedSelector } from "../schemas/selector.js";
 import {
+  assertAttachedEffect,
+  assertCountEffect,
   countElementsEffect,
   formatAttributeMismatchError,
   hasFrameSelector,
@@ -16,6 +18,8 @@ import {
   isRelativeSelectorLike,
   isWebPlatform,
   pickLastPreferVisible,
+  pollUntilMatchEffect,
+  tryDomQuery,
   waitForDomMatch,
   waitForTitleEffect,
   waitForUrlEffect,
@@ -99,6 +103,88 @@ function titleWait(driver: RawDriverService, expected: string | RegExp, negate =
     configPlatform: "web",
     expected,
     opts: { timeout: 0, pollInterval: 10 },
+    negate,
+  });
+}
+const itemSelector: ExtendedSelector = { testID: "item" };
+function assertionBase(driver: RawDriverService) {
+  return {
+    driver,
+    parse,
+    cache: createHierarchyCache(),
+    defaults: undefined,
+    configPlatform: "web" as const,
+  };
+}
+function flipRun<A, E>(effect: Effect.Effect<A, E>): Promise<E> {
+  return runEffectPromise(Effect.flip(effect));
+}
+function reactiveHarness(
+  answer: (options: Record<string, unknown>) => unknown,
+  overrides: Record<string, unknown> = {},
+) {
+  const calls: Array<{ selector: unknown; options: Record<string, unknown> }> = [];
+  const domChannel = makeDomChannel({
+    waitForMatch: (selector: unknown, options: Record<string, unknown>) => {
+      calls.push({ selector, options });
+      return Promise.resolve().then(() => answer(options));
+    },
+    ...overrides,
+  });
+  return { calls, domChannel };
+}
+function pollWith(
+  driver: RawDriverService,
+  domMatchSpec: NonNullable<Parameters<typeof pollUntilMatchEffect>[0]["domMatchSpec"]>,
+  negate = false,
+) {
+  return pollUntilMatchEffect({
+    ...assertionBase(driver),
+    selector: itemSelector,
+    opts: { timeout: 0, pollInterval: 1 },
+    check: (el) => ({ matched: el.text === "Ready", actual: el.text }),
+    formatError: (actual, timeout) => ({
+      message: `mismatch ${actual ?? "none"} after ${timeout}ms`,
+      expected: "Ready",
+    }),
+    domMatchSpec,
+    negate,
+  });
+}
+function attachedWith(driver: RawDriverService, negate = false) {
+  return assertAttachedEffect({
+    ...assertionBase(driver),
+    selector: itemSelector,
+    opts: { timeout: 0, pollInterval: 1 },
+    negate,
+  });
+}
+function assertCountWith(
+  driver: RawDriverService,
+  expectedCount: number,
+  negate = false,
+  visible = false,
+) {
+  return assertCountEffect({
+    ...assertionBase(driver),
+    selector: itemSelector,
+    expectedCount,
+    opts: { timeout: 0, pollInterval: 1, ...(visible ? { visible: true } : {}) },
+    negate,
+  });
+}
+function urlWaitWith(
+  driver: RawDriverService,
+  expected: Parameters<typeof waitForUrlEffect>[0]["expected"],
+  timeout: number,
+  negate = false,
+) {
+  return waitForUrlEffect({
+    driver,
+    defaults: undefined,
+    configPlatform: "web",
+    expected,
+    opts: { timeout, pollInterval: 1 },
     negate,
   });
 }
@@ -329,5 +415,269 @@ describe("DOM match waiting laws", () => {
       }),
     );
     expect(result).toBe(second);
+  });
+});
+describe("DOM query error laws", () => {
+  test("ordinary query failures are retryable nulls while invalid selectors stay fatal", async () => {
+    const ordinary = makeDomChannel({ query: () => Promise.reject(new Error("socket reset")) });
+    const ordinaryResult = await runEffectPromise(tryDomQuery(ordinary, itemSelector));
+    expect(ordinaryResult).toBeNull();
+    const fatal = makeDomChannel({
+      query: () => Promise.reject(new Error("Invalid CSS selector: broken")),
+    });
+    const error = await flipRun(tryDomQuery(fatal, itemSelector));
+    expect(error.message).toBe("Invalid CSS selector: broken");
+  });
+});
+describe("reactive assertion wait laws", () => {
+  test("reactive polling passes exact spec, negation, and clamped first timeout", async () => {
+    const harness = reactiveHarness(() => ({ matched: true }));
+    const { driver } = { driver: makeDriver({ domChannel: harness.domChannel }) };
+    await runEffectPromise(pollWith(driver, { kind: "text", expected: "Ready" }, true));
+    expect(harness.calls).toHaveLength(1);
+    expect(harness.calls[0]).toMatchObject({
+      selector: itemSelector,
+      options: { kind: "text", expected: "Ready", negate: true, timeoutMs: 10 },
+    });
+  });
+  test("a reactive mismatch preserves its actual value in the final mismatch error", async () => {
+    const harness = reactiveHarness(() => ({ matched: false, actual: "almost" }));
+    const driver = makeDriver({ domChannel: harness.domChannel });
+    const error = await flipRun(pollWith(driver, { kind: "text", expected: "Ready" }));
+    expect(error.message).toBe("mismatch almost after 0ms");
+    expect(error).toMatchObject({ expected: "Ready", actual: "almost", selector: itemSelector });
+  });
+  test("a missing iframe is a definitive reactive failure with the frame detail", async () => {
+    const harness = reactiveHarness(() => {
+      throw new Error('Iframe matching "frame" not found');
+    });
+    const driver = makeDriver({ domChannel: harness.domChannel });
+    const error = await flipRun(pollWith(driver, { kind: "text", expected: "Ready" }));
+    expect(error.message).toBe('mismatch none after 0ms (Iframe matching "frame" not found)');
+  });
+  test("other reactive transport errors are included only when no actual value exists", async () => {
+    const harness = reactiveHarness(() => {
+      throw new Error("transport lost");
+    });
+    const driver = makeDriver({ domChannel: harness.domChannel });
+    const error = await flipRun(pollWith(driver, { kind: "text", expected: "Ready" }));
+    expect(error.message).toBe("mismatch none after 0ms (transport lost)");
+  });
+  test("blocked dynamic evaluation falls back to hidden DOM polling", async () => {
+    let queries = 0;
+    const harness = reactiveHarness(
+      () => {
+        throw new Error("EvalError: unsafe-eval is blocked");
+      },
+      {
+        query: () => {
+          queries += 1;
+          return Promise.resolve([domMatch({ text: "Ready", visible: false })]);
+        },
+      },
+    );
+    const driver = makeDriver({ domChannel: harness.domChannel });
+    await runEffectPromise(pollWith(driver, { kind: "text", expected: "Ready" }));
+    expect(queries).toBe(1);
+  });
+  test("non-hidden assertion kinds do not read invisible DOM matches during fallback polling", async () => {
+    let queries = 0;
+    const domChannel = makeDomChannel({
+      query: () => {
+        queries += 1;
+        return Promise.resolve([domMatch({ text: "Ready", visible: false })]);
+      },
+    });
+    const driver = makeDriver({ domChannel });
+    const error = await flipRun(
+      pollWith(driver, { kind: "css", cssProperty: "display", expected: "block" }),
+    );
+    expect(error.message).toBe("mismatch none after 0ms");
+    expect(queries).toBe(1);
+  });
+  test("waitForDomMatch fallback repolls until a later query finds the element", async () => {
+    const match = domMatch({ text: "Ready" });
+    let queries = 0;
+    const domChannel = makeDomChannel({
+      query: () => {
+        queries += 1;
+        return Promise.resolve(queries === 1 ? [] : [match]);
+      },
+    });
+    const result = await runEffectPromise(
+      waitForDomMatch({
+        domChannel,
+        effectiveSelector: { text: "Ready" },
+        originalSelector: { text: "Ready" },
+        timeout: 30,
+        pollInterval: 1,
+        includeHiddenInWait: false,
+        pickMatch: (matches) => matches[matches.length - 1],
+      }),
+    );
+    expect(result).toBe(match);
+    expect(queries).toBeGreaterThan(1);
+  });
+});
+describe("attached and count assertion laws", () => {
+  test("reactive attached waits pass exact kind, negation, and minimum timeout", async () => {
+    const harness = reactiveHarness(() => ({ matched: true }));
+    const driver = makeDriver({ domChannel: harness.domChannel });
+    await runEffectPromise(attachedWith(driver, true));
+    expect(harness.calls).toEqual([
+      { selector: itemSelector, options: { kind: "attached", negate: true, timeoutMs: 50 } },
+    ]);
+  });
+  test("attached fallback checks native presence and reports exact attached state", async () => {
+    const target = element({ id: "item" });
+    const root = element({ children: [target] });
+    const presentDriver = makeDriver({ dumpHierarchy: Effect.succeed(JSON.stringify(root)) });
+    await runEffectPromise(attachedWith(presentDriver));
+    const negated = await flipRun(attachedWith(presentDriver, true));
+    expect(negated.message).toBe(
+      'Expected element NOT to be attached after 0ms — selector: testID: "item"',
+    );
+    expect(negated).toMatchObject({ expected: "detached", actual: "attached" });
+    const missing = await flipRun(attachedWith(makeDriver()));
+    expect(missing.message).toBe(
+      'Expected element to be attached after 0ms — selector: testID: "item"',
+    );
+    expect(missing).toMatchObject({ expected: "attached", actual: "detached" });
+  });
+  test("reactive count waits pass count, visibility, negation, and minimum timeout", async () => {
+    const harness = reactiveHarness(() => ({ matched: true }));
+    const driver = makeDriver({ domChannel: harness.domChannel });
+    await runEffectPromise(assertCountWith(driver, 2, true, true));
+    expect(harness.calls).toHaveLength(1);
+    expect(harness.calls[0]).toMatchObject({
+      selector: itemSelector,
+      options: {
+        kind: "count",
+        expectedCount: 2,
+        visibleOnly: true,
+        negate: true,
+        timeoutMs: 50,
+      },
+    });
+  });
+  test("count fallback applies visibility filtering and exact mismatch details", async () => {
+    const root = element({
+      children: [element({ id: "item", visible: true }), element({ id: "item", visible: false })],
+    });
+    const driver = makeDriver({ dumpHierarchy: Effect.succeed(JSON.stringify(root)) });
+    await runEffectPromise(assertCountWith(driver, 2));
+    await runEffectPromise(assertCountWith(driver, 1, false, true));
+    const error = await flipRun(assertCountWith(driver, 2, false, true));
+    expect(error.message).toBe('Expected count 2 but got 1 after 0ms — selector: testID: "item"');
+    expect(error).toMatchObject({ expected: "2", actual: "1" });
+    const negated = await flipRun(assertCountWith(driver, 1, true, true));
+    expect(negated.message).toBe('Expected count NOT to be 1 after 0ms — selector: testID: "item"');
+    expect(negated).toMatchObject({ expected: "not 1", actual: "1" });
+  });
+  test("count fallback uses connected DOM query results before the native hierarchy", async () => {
+    const domChannel = makeDomChannel({
+      query: () => Promise.resolve([domMatch({ visible: true }), domMatch({ visible: false })]),
+    });
+    const driver = makeDriver({ domChannel });
+    await runEffectPromise(assertCountWith(driver, 2));
+    await runEffectPromise(assertCountWith(driver, 1, false, true));
+  });
+});
+describe("reactive title and URL assertion laws", () => {
+  test("reactive title waits serialize regexps exactly with negation", async () => {
+    const harness = reactiveHarness(() => ({ matched: true }));
+    const driver = makeDriver({ domChannel: harness.domChannel });
+    await runEffectPromise(titleWait(driver, /^Home$/gi, true));
+    expect(harness.calls).toHaveLength(1);
+    expect(harness.calls[0]).toMatchObject({
+      selector: "",
+      options: {
+        kind: "title",
+        patternSource: "^Home$",
+        patternFlags: "gi",
+        negate: true,
+        timeoutMs: 50,
+      },
+    });
+  });
+  test("reactive title actual values replace the document title in mismatch errors", async () => {
+    const harness = reactiveHarness(() => ({ matched: false, actual: "Reactive title" }));
+    const driver = makeDriver({
+      domChannel: harness.domChannel,
+      evaluate: () => Effect.succeed("Document title"),
+    });
+    const error = await flipRun(titleWait(driver, "Other"));
+    expect(error.message).toBe('Expected title "Other" but got "Reactive title" after 0ms');
+    expect(error).toMatchObject({ actual: "Reactive title", selector: "title" });
+  });
+  test("committed navigation URLs satisfy non-negated waits before reading the current URL", async () => {
+    const target = "https://app.test/target";
+    const preMark = makeDriver({
+      getNavigationUrls: () => [target],
+      getUrl: () => Effect.succeed("https://app.test/other"),
+    });
+    await runEffectPromise(urlWait(preMark, target));
+    let navigationCalls = 0;
+    const postMark = makeDriver({
+      getNavigationUrls: () => {
+        navigationCalls += 1;
+        return navigationCalls === 1 ? [] : [target];
+      },
+      getUrl: () => Effect.succeed("https://app.test/other"),
+    });
+    await runEffectPromise(urlWait(postMark, target));
+  });
+  test("reactive URL waits serialize regexps and use a bounded in-page timeout", async () => {
+    const harness = reactiveHarness(() => ({ matched: true }));
+    const driver = makeDriver({
+      domChannel: harness.domChannel,
+      getUrl: () => Effect.succeed("https://app.test/target"),
+    });
+    await runEffectPromise(urlWaitWith(driver, /target/g, 20, true));
+    expect(harness.calls).toHaveLength(1);
+    expect(harness.calls[0]?.selector).toBe("");
+    expect(harness.calls[0]?.options).toMatchObject({
+      kind: "url",
+      patternSource: "target",
+      patternFlags: "g",
+      negate: true,
+    });
+    expect(harness.calls[0]?.options["timeoutMs"]).toBeGreaterThan(0);
+    expect(harness.calls[0]?.options["timeoutMs"]).toBeLessThanOrEqual(50);
+  });
+  test("reactive URL actual values replace the last polled URL in timeout errors", async () => {
+    const harness = reactiveHarness(() => ({
+      matched: false,
+      actual: "https://app.test/reactive",
+    }));
+    const driver = makeDriver({
+      domChannel: harness.domChannel,
+      getUrl: () => Effect.succeed(""),
+    });
+    const error = await flipRun(urlWaitWith(driver, "missing", 10));
+    expect(error.message).toBe(
+      'Expected URL "missing" but got "https://app.test/reactive" after 10ms',
+    );
+    expect(error).toMatchObject({ actual: "https://app.test/reactive", selector: "url" });
+  });
+  test("predicate URL expectations never enter the reactive string/regexp channel", async () => {
+    const harness = reactiveHarness(() => ({ matched: true }));
+    const driver = makeDriver({
+      domChannel: harness.domChannel,
+      getUrl: () => Effect.succeed("https://app.test/other"),
+    });
+    const error = await flipRun(urlWaitWith(driver, () => false, 10));
+    expect(harness.calls).toEqual([]);
+    expect(error.message).toBe(
+      'Expected URL matching the predicate but got "https://app.test/other" after 10ms',
+    );
+    expect(error).toMatchObject({ expected: "matching the predicate" });
+  });
+  test("URL polling falls back to evaluating window.location when getUrl is unavailable", async () => {
+    const driver = makeDriver({
+      getUrl: undefined,
+      evaluate: () => Effect.succeed("https://app.test/from-location"),
+    });
+    await runEffectPromise(urlWait(driver, "from-location"));
   });
 });
