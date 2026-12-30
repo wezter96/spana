@@ -8,6 +8,10 @@ function toSafeName(flowName: string): string {
     .replaceAll(/^-|-$/g, "");
 }
 
+function toSafeScreenshotName(screenshotName: string): string {
+  return screenshotName.replaceAll(/[\\/]+/g, "-");
+}
+
 /**
  * Resolves the path for a baseline screenshot.
  *
@@ -22,13 +26,17 @@ export function resolveBaselinePath(
 ): string {
   const safeName = toSafeName(flowName);
   if (baselinesDir) {
-    return join(baselinesDir, `${safeName}-${platform}`, `${screenshotName}.png`);
+    return join(
+      baselinesDir,
+      `${safeName}-${platform}`,
+      `${toSafeScreenshotName(screenshotName)}.png`,
+    );
   }
   return join(
     dirname(flowFilePath),
     "__baselines__",
     `${safeName}-${platform}`,
-    `${screenshotName}.png`,
+    `${toSafeScreenshotName(screenshotName)}.png`,
   );
 }
 

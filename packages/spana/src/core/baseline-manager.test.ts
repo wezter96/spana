@@ -65,6 +65,21 @@ describe("resolveBaselinePath", () => {
     );
     expect(path).toBe("/tmp/custom-baselines/checkout-flow-android/summary.png");
   });
+
+  test("keeps traversal screenshot names inside the baseline directory", () => {
+    expect(resolveBaselinePath("/flows/login.flow.ts", "Login Flow", "ios", "../../escape")).toBe(
+      "/flows/__baselines__/login-flow-ios/..-..-escape.png",
+    );
+    expect(
+      resolveBaselinePath("/flows/login.flow.ts", "Login Flow", "ios", "..\\windows\\escape"),
+    ).toBe("/flows/__baselines__/login-flow-ios/..-windows-escape.png");
+  });
+
+  test("preserves ordinary spaces and case in screenshot names", () => {
+    expect(resolveBaselinePath("/flows/f.ts", "MyFlow", "web", "Home Screen")).toBe(
+      "/flows/__baselines__/myflow-web/Home Screen.png",
+    );
+  });
 });
 
 describe("baselineExists", () => {
