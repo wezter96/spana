@@ -3,7 +3,7 @@ import { ifDefined, ifTruthy, ifTruthyItems, whenObj } from "../core/compact.js"
 import { readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { Effect, Option, Predicate, Schema } from "effect";
+import { Effect, Option, Schema } from "effect";
 import {
   buildDomFillScript,
   buildDomFocusScript,
@@ -122,6 +122,7 @@ import {
   hasViewportMobileOptions,
   invokePwDom,
   matchPlaywrightResponse,
+  matchesPlaywrightUrl,
   normalizePlaywrightFiles,
   resolveNavTargetUrl,
   routeMatchersEqual,
@@ -2379,11 +2380,7 @@ export const makePlaywrightDriver: (
               };
             },
             (req) =>
-              typeof matcher === "function"
-                ? matcher(req)
-                : Predicate.isRegExp(matcher)
-                  ? matcher.test(req.url)
-                  : req.url.includes(matcher),
+              typeof matcher === "function" ? matcher(req) : matchesPlaywrightUrl(matcher, req.url),
           ).pipe(Effect.timeoutOption(timeout));
           if (Option.isNone(request)) {
             return yield* new DriverError({
