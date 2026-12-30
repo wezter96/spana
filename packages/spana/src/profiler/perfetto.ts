@@ -73,7 +73,9 @@ function parseFramestatsRows(output: string): FrameMetrics | undefined {
 function parseGfxSummary(output: string): FrameMetrics | undefined {
   const num = (re: RegExp) => {
     const m = re.exec(output);
-    return m ? Number(m[1]) : undefined;
+    if (!m) return undefined;
+    const value = Number(m[1]);
+    return Number.isFinite(value) ? value : undefined;
   };
   const total = num(/Total frames rendered:\s*(\d+)/);
   if (total === undefined) return undefined;
