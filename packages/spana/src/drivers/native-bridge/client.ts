@@ -114,7 +114,12 @@ export class NativeBridgeClient {
         resolve();
       });
     });
-    await this.request({ op: "hello", v: 1, token: this.token });
+    try {
+      await this.request({ op: "hello", v: 1, token: this.token });
+    } catch (err) {
+      this.close();
+      throw err;
+    }
   }
 
   async request<T extends Record<string, unknown>>(
