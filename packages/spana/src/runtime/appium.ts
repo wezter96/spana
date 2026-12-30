@@ -11,6 +11,19 @@ import { parseIOSHierarchy } from "../drivers/wda/pagesource.js";
 import { detectProvider } from "../cloud/provider.js";
 import { formatError } from "../errors.js";
 
+function deleteSessionQuietly(client: AppiumClient): Promise<void> {
+  return client.deleteSession().catch(() => {});
+}
+
+async function withSessionRollback<A>(client: AppiumClient, build: () => Promise<A>): Promise<A> {
+  try {
+    return await build();
+  } catch (error) {
+    await deleteSessionQuietly(client);
+    throw error;
+  }
+}
+
 export async function buildAppiumAndroidRuntime(
   config: ProvConfig,
   appiumUrl: string,
@@ -23,8 +36,15 @@ export async function buildAppiumAndroidRuntime(
     ...caps,
   });
 
-  const driver = await runEffectPromise(createAppiumAndroidDriver(client, appId || undefined));
-  const deviceInfo = await runEffectPromise(driver.getDeviceInfo);
+  const { driver, deviceInfo } = await withSessionRollback(client, async () => {
+    const nextDriver = await runEffectPromise(
+      createAppiumAndroidDriver(client, appId || undefined),
+    );
+    return {
+      driver: nextDriver,
+      deviceInfo: await runEffectPromise(nextDriver.getDeviceInfo),
+    };
+  });
 
   const sessionId = client.getSessionId() ?? undefined;
   const sessionCaps = client.getSessionCaps();
@@ -36,13 +56,7 @@ export async function buildAppiumAndroidRuntime(
   return {
     runtime: {
       driver,
-      cleanup: async () => {
-        try {
-          await client.deleteSession();
-        } catch {
-          /* swallow cleanup errors */
-        }
-      },
+      cleanup: () => deleteSessionQuietly(client),
       metadata: {
         platform: "android",
         mode: "appium",
@@ -54,6 +68,7 @@ export async function buildAppiumAndroidRuntime(
     engineConfig: {
       appId,
       platform: "android",
+      driverType: "appium",
       coordinatorConfig: {
         parse: parseAndroidHierarchy,
         defaults: {
@@ -98,17 +113,22 @@ export async function buildAppiumIOSRuntime(
   // Raise XCTest snapshotMaxDepth above the stock limit of 60 so deeply
   // nested React Native hierarchies remain reachable by accessibilityIdentifier.
   // See https://github.com/appium/appium/issues/14825.
-  const snapshotMaxDepth = config.defaults?.snapshotMaxDepth ?? 100;
-  try {
-    await client.request("POST", client.sessionPath("/appium/settings"), {
-      settings: { snapshotMaxDepth },
-    });
-  } catch (e) {
-    console.warn(`Failed to set snapshotMaxDepth (continuing): ${formatError(e)}`);
-  }
+  const { driver, deviceInfo } = await withSessionRollback(client, async () => {
+    const snapshotMaxDepth = config.defaults?.snapshotMaxDepth ?? 100;
+    try {
+      await client.request("POST", client.sessionPath("/appium/settings"), {
+        settings: { snapshotMaxDepth },
+      });
+    } catch (e) {
+      console.warn(`Failed to set snapshotMaxDepth (continuing): ${formatError(e)}`);
+    }
 
-  const driver = await runEffectPromise(createAppiumIOSDriver(client));
-  const deviceInfo = await runEffectPromise(driver.getDeviceInfo);
+    const nextDriver = await runEffectPromise(createAppiumIOSDriver(client));
+    return {
+      driver: nextDriver,
+      deviceInfo: await runEffectPromise(nextDriver.getDeviceInfo),
+    };
+  });
 
   const sessionId = client.getSessionId() ?? undefined;
   const sessionCaps = client.getSessionCaps();
@@ -120,13 +140,7 @@ export async function buildAppiumIOSRuntime(
   return {
     runtime: {
       driver,
-      cleanup: async () => {
-        try {
-          await client.deleteSession();
-        } catch {
-          /* swallow cleanup errors */
-        }
-      },
+      cleanup: () => deleteSessionQuietly(client),
       metadata: {
         platform: "ios",
         mode: "appium",
@@ -138,6 +152,7 @@ export async function buildAppiumIOSRuntime(
     engineConfig: {
       appId,
       platform: "ios",
+      driverType: "appium",
       coordinatorConfig: {
         parse: parseIOSHierarchy,
         defaults: {
