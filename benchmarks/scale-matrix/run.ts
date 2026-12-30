@@ -20,6 +20,8 @@ const FLOW_FILE = process.env["BENCH_FLOW_FILE"] ?? "scale-matrix.flow.ts";
 const WARM_BROWSER = process.env["BENCH_WARM_BROWSER"] === "1";
 const MAX_CTX = Number(process.env["BENCH_MAX_CTX"] ?? 16);
 const TAP_MODE = process.env["BENCH_TAP_MODE"];
+const ENGINE = process.env["BENCH_ENGINE"] ?? "cdp";
+const FTLC_MODE = process.env["BENCH_FTLC"] ?? "auto";
 
 function parseJsonReportFromStdout(stdout: string): Record<string, unknown> | null {
   const lines = stdout.split(/\r?\n/);
@@ -69,13 +71,16 @@ try {
     },
     execution: {
       web: {
-        engine: "cdp",
+        engine: ENGINE,
         headless: true,
         contextIsolation: ISOLATION,
         freshContextPerFlow: true,
         maxContextsPerBrowser: MAX_CTX,
+        readyExpression: "typeof window.__spanaBoot === 'function'",
         ...(WARM_BROWSER ? { warmBrowser: true } : {}),
       },
+      ...(FTLC_MODE === "0" ? { ftlc: { enabled: false } } : {}),
+      ...(FTLC_MODE === "1" ? { ftlc: { enabled: true } } : {}),
     },
   };
   const configPath = join(tempRoot, "spana.config.mjs");
@@ -90,6 +95,9 @@ try {
   }> = [];
   for (let i = 0; i < REPEATS; i++) {
     server.emulator.reset();
+    const ftlcArgs: string[] = [];
+    if (FTLC_MODE === "0") ftlcArgs.push("--no-ftlc");
+    else if (FTLC_MODE === "1") ftlcArgs.push("--ftlc");
     const args = [
       cli,
       "test",
@@ -102,6 +110,7 @@ try {
       REPORTER,
       ...(FILMSTRIP ? ["--filmstrip"] : []),
       ...(PROFILE ? ["--profile"] : []),
+      ...ftlcArgs,
       ...EXTRA_ARGS,
     ];
     const t0 = performance.now();

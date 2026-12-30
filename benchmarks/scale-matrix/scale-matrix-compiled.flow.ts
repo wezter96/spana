@@ -9,11 +9,14 @@ const WORKSPACE_NAMES: Record<string, string> = {
 };
 
 /**
- * Compiled in-page batch variant of the exact same 800-flow / 16,240-state matrix:
+ * FTLC-native compiled batch variant of the 800-flow / 14,640-op matrix:
  * 4 workspaces × 4 roles × 5 data states × 10 journeys, hitting the real SQLite CRUD/RBAC
- * API emulator and OpenAI SSE AI chat emulator, executed in 1 single CDP RTT per flow via `app.batch()`.
+ * API emulator and OpenAI SSE AI chat emulator.
+ *
+ * Uses `flowMatrix.batch()` so Spana hands the static op list straight to `spana-ftlc cdp-batch`
+ * when available, and falls back transparently to `app.batch()` on the JS/TS runner otherwise.
  */
-export default flowMatrix(
+export default flowMatrix.batch(
   "Context Manager",
   {
     axes: {
@@ -26,17 +29,15 @@ export default flowMatrix(
     caseName: (c, idx) =>
       `CM #${String(idx).padStart(3, "0")} [${c.workspace}/${c.role}/${c.dataState}/j${c.journey}]`,
   },
-  async ({ app, case: c, workerIndex }) => {
+  ({ case: c, caseIndex }) => {
     const { workspace, role, dataState, journey } = c;
     const wsName = WORKSPACE_NAMES[workspace] ?? "Weyland Corp";
     const canWrite = role === "admin" || role === "editor";
-    const slot = `w${workerIndex ?? 0}`;
+    const slot = `f${caseIndex}`;
     const navTarget = journey % 2 === 0 ? "nav-projects" : "nav-agents";
     const navLabel = journey % 2 === 0 ? "Projects" : "Agents";
     const tabOrder = ["tab-brand", "tab-kits", "tab-kb", "tab-synced", "tab-overview"] as const;
     const tabPick = tabOrder[journey % tabOrder.length] ?? "tab-brand";
-
-    await app.launch();
 
     const ops: BatchStepOp[] = [
       {
@@ -113,6 +114,6 @@ export default flowMatrix(
       );
     }
 
-    await app.batch(ops);
+    return ops;
   },
 );

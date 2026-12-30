@@ -26,16 +26,9 @@ export type HarResponse = BrowserHAREntry["response"];
 export type HarTimings = BrowserHAREntry["timings"];
 export type HarCookie = BrowserHARCookie;
 
-export interface CdpHarOptions {
-  /** `"embed"` (default) stores response bodies via `Network.getResponseBody`; `"omit"` skips them. */
-  content?: "embed" | "omit";
-  /** Record only matching request URLs: RegExp, glob (`*`, `**`) or substring. */
-  urlFilter?: string | RegExp;
-  /** Header names (any case) whose values become `[REDACTED]`; `cookie`/`set-cookie` also redact the cookie lists. */
-  redactHeaders?: readonly string[];
-  /** Embedded bodies are cut to this many decoded bytes. Default: 256 KB. */
-  maxBodyBytes?: number;
-}
+import type { CdpHarOptions } from "./cdp-har-types.js";
+
+export type { CdpHarOptions };
 
 /** Fetches the body of a finished response, i.e. `Network.getResponseBody`'s result. */
 export type CdpHarBodyFetcher = () => Promise<CdpJsonObject>;

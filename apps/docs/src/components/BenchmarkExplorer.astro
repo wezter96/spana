@@ -1,6 +1,7 @@
 ---
 // Every number below is read from the measured suite output, so the explorer cannot drift from it.
 import results from "../../../../benchmarks/cross-platform-suite/results.json";
+import ftlcResults from "../../../../benchmarks/ftlc-ceiling/results.json";
 
 type Row = {
   label: string;
@@ -54,6 +55,7 @@ const modes = [
 const tabs = [
   { key: "overview", label: "Overview" },
   { key: "web", label: "Web (40 flows)" },
+  { key: "scale", label: "Scale & FTLC (800)" },
   { key: "electron", label: "Electron (10)" },
   { key: "android", label: "Android (6)" },
   { key: "ios", label: "iOS Simulators" },
@@ -330,6 +332,204 @@ blocks.push(
       },
       { cells: ["5 Settings flows", "—", `${ms(linuxIos.medianMs)} median, ${linuxIos.passed}`] },
       { cells: ["Needs Mac hardware", "Yes", "No (Apple's simulator EULA still targets Macs)"] },
+    ],
+  },
+);
+
+// ---- Scale & FTLC (800 compiled flows) ----
+const f056 = ftlcResults.ftlc056NativeApi20261230;
+const linuxScale = f056.linuxX64Minipc;
+const macScale = f056.macosArm64M4Pro;
+const findCli = (
+  rows: readonly { mode: string; workers: number; browsers: number; medianMs: number; runsMs: readonly number[]; passed: number }[],
+  mode: string,
+  workers: number,
+  browsers: number,
+) => {
+  const row = rows.find((r) => r.mode === mode && r.workers === workers && r.browsers === browsers);
+  if (!row) throw new Error(`ftlc-ceiling/results.json: missing ${mode} ${workers}w ${browsers}b`);
+  return row;
+};
+const linuxJs8 = findCli(linuxScale.cliRows, "no-ftlc", 8, 1);
+const linuxFtlc8 = findCli(linuxScale.cliRows, "ftlc", 8, 1);
+const linuxJs16 = findCli(linuxScale.cliRows, "no-ftlc", 16, 1);
+const linuxFtlc16b1 = findCli(linuxScale.cliRows, "ftlc", 16, 1);
+const linuxFtlc16b2 = findCli(linuxScale.cliRows, "ftlc", 16, 2);
+const linuxRungB16b2 = linuxScale.rungB.find((r) => r.workers === 16 && r.browsers === 2);
+if (!linuxRungB16b2) throw new Error("ftlc-ceiling/results.json: missing Rung B 16w 2b");
+const macJs12 = findCli(macScale.cliRows, "no-ftlc", 12, 1);
+const macFtlc12b1 = findCli(macScale.cliRows, "ftlc", 12, 1);
+const macFtlc12b2 = findCli(macScale.cliRows, "ftlc", 12, 2);
+
+const linuxScaleBars: Row[] = [
+  {
+    label: "Warm --result-cache (FTLC)",
+    value: linuxScale.resultCache.warmFtlcMs,
+    runs: [linuxScale.resultCache.warmFtlcMs],
+    tone: "hydrated",
+    passed: `${linuxScale.resultCache.hits}/800`,
+    badges: [`${x(linuxScale.resultCache.coldSeedMs / linuxScale.resultCache.warmFtlcMs)} cold`],
+  },
+  {
+    label: "Raw cdp-batch (16w, 2b)",
+    value: linuxRungB16b2.wallMs,
+    runs: [linuxRungB16b2.wallMs],
+    tone: "hydrated",
+    passed: `${linuxRungB16b2.passed}/800`,
+    badges: [`${num(Math.round(linuxRungB16b2.flowsPerSec))} fl/s`],
+  },
+  {
+    label: "CLI --ftlc (16w, 2b)",
+    value: linuxFtlc16b2.medianMs,
+    runs: [...linuxFtlc16b2.runsMs],
+    tone: "hydrated",
+    passed: `${linuxFtlc16b2.passed}/800`,
+    badges: [`${x(linuxJs16.medianMs / linuxFtlc16b2.medianMs)} JS`],
+  },
+  {
+    label: "CLI --ftlc (16w, 1b)",
+    value: linuxFtlc16b1.medianMs,
+    runs: [...linuxFtlc16b1.runsMs],
+    tone: "hot-cache",
+    passed: `${linuxFtlc16b1.passed}/800`,
+    badges: [`${x(linuxJs16.medianMs / linuxFtlc16b1.medianMs)} JS`],
+  },
+  {
+    label: "CLI --ftlc (8w, 1b)",
+    value: linuxFtlc8.medianMs,
+    runs: [...linuxFtlc8.runsMs],
+    tone: "hot-cache",
+    passed: `${linuxFtlc8.passed}/800`,
+    badges: [`${x(linuxJs8.medianMs / linuxFtlc8.medianMs)} JS`],
+  },
+  {
+    label: "CLI --no-ftlc JS (16w, 1b)",
+    value: linuxJs16.medianMs,
+    runs: [...linuxJs16.runsMs],
+    tone: "base",
+    passed: `${linuxJs16.passed}/800`,
+  },
+  {
+    label: "CLI --no-ftlc JS (8w, 1b)",
+    value: linuxJs8.medianMs,
+    runs: [...linuxJs8.runsMs],
+    tone: "base",
+    passed: `${linuxJs8.passed}/800`,
+  },
+].toSorted((a, b) => a.value - b.value);
+
+const macScaleBars: Row[] = [
+  {
+    label: "Warm --result-cache (FTLC)",
+    value: macScale.resultCache.warmFtlcMs,
+    runs: [macScale.resultCache.warmFtlcMs],
+    tone: "hydrated",
+    passed: `${macScale.resultCache.hits}/800`,
+    badges: [`${x(macScale.resultCache.coldSeedMs / macScale.resultCache.warmFtlcMs)} cold`],
+  },
+  {
+    label: "CLI --ftlc (12w, 1b)",
+    value: macFtlc12b1.medianMs,
+    runs: [...macFtlc12b1.runsMs],
+    tone: "hot-cache",
+    passed: `${macFtlc12b1.passed}/800`,
+    badges: [`${x(macJs12.medianMs / macFtlc12b1.medianMs)} JS`],
+  },
+  {
+    label: "CLI --ftlc (12w, 2b)",
+    value: macFtlc12b2.medianMs,
+    runs: [...macFtlc12b2.runsMs],
+    tone: "fresh",
+    passed: `${macFtlc12b2.passed}/800`,
+    badges: [`${x(macJs12.medianMs / macFtlc12b2.medianMs)} JS`],
+  },
+  {
+    label: "CLI --no-ftlc JS (12w, 1b)",
+    value: macJs12.medianMs,
+    runs: [...macJs12.runsMs],
+    tone: "base",
+    passed: `${macJs12.passed}/800`,
+  },
+].toSorted((a, b) => a.value - b.value);
+
+const scaleTableRows: TableRow[] = [
+  ...linuxScale.cliRows.map((r) => ({
+    cells: [
+      `Linux x64 · ${linuxScale.browser}`,
+      r.mode === "ftlc" ? "<code>--ftlc</code>" : "<code>--no-ftlc</code> (JS)",
+      `${r.workers}w / ${r.browsers}b`,
+      ...runCells([...r.runsMs]),
+      ms(r.medianMs),
+      `${r.passed}/800`,
+    ],
+  })),
+  {
+    cells: [
+      `Linux x64 · ${linuxScale.browser}`,
+      "Warm <code>--result-cache</code>",
+      "16w / 1b",
+      num(linuxScale.resultCache.warmFtlcMs),
+      "—",
+      "—",
+      ms(linuxScale.resultCache.warmFtlcMs),
+      `${linuxScale.resultCache.hits}/800`,
+    ],
+  },
+  ...macScale.cliRows.map((r) => ({
+    cells: [
+      `macOS arm64 · ${macScale.browser}`,
+      r.mode === "ftlc" ? "<code>--ftlc</code>" : "<code>--no-ftlc</code> (JS)",
+      `${r.workers}w / ${r.browsers}b`,
+      ...runCells([...r.runsMs]),
+      ms(r.medianMs),
+      `${r.passed}/800`,
+    ],
+  })),
+  {
+    cells: [
+      `macOS arm64 · ${macScale.browser}`,
+      "Warm <code>--result-cache</code>",
+      "12w / 1b",
+      num(macScale.resultCache.warmFtlcMs),
+      "—",
+      "—",
+      ms(macScale.resultCache.warmFtlcMs),
+      `${macScale.resultCache.hits}/800`,
+    ],
+  },
+];
+
+blocks.push(
+  {
+    kind: "bars",
+    tabs: "scale",
+    half: true,
+    title: `800 flows · Linux x64 · ${linuxScale.browser}`,
+    caption: `${linuxScale.cpu} · ${linuxScale.threads} threads · FTLC ${f056.ftlcVersion} · 14,640 ops · hydrated`,
+    rows: linuxScaleBars,
+  },
+  {
+    kind: "bars",
+    tabs: "scale",
+    half: true,
+    title: "800 flows · Apple M4 Pro · Chromium 159",
+    caption: `${macScale.cpu} · ${macScale.cores} cores · ${macScale.os} · FTLC ${f056.ftlcVersion} · 14,640 ops · hydrated`,
+    rows: macScaleBars,
+  },
+  {
+    kind: "table",
+    tabs: "scale",
+    numeric: true,
+    title: "Raw CLI runs — 800 compiled flows (flowMatrix.batch())",
+    head: ["Host & Browser", "Mode", "Workers / Browsers", "Run 1", "Run 2", "Run 3", "Median", "Pass"],
+    rows: scaleTableRows,
+  },
+  {
+    kind: "prose",
+    tabs: "scale",
+    html: [
+      `<strong>Automatic native handoff:</strong> install <code>spana-ftlc</code> once with <code>npx spana install ftlc</code> (FTLC ${f056.ftlcVersion}). Compatible <code>flow.batch()</code> and <code>flowMatrix.batch()</code> suites stream directly to <code>spana-ftlc</code> over stdin JSON, and fall back transparently to the JS/TS Direct CDP runner when absent or when passing <code>--no-ftlc</code>.`,
+      `<strong>Tuning browser count:</strong> set <code>execution.ftlc.browsers: 2</code> on Blood Browser at 16+ workers (cut median from ${ms(linuxFtlc16b1.medianMs)} to ${ms(linuxFtlc16b2.medianMs)}, best ${ms(Math.min(...linuxFtlc16b2.runsMs))}). Keep <code>browsers: 1</code> on Chromium, where a second browser added startup overhead (${ms(macFtlc12b1.medianMs)} vs ${ms(macFtlc12b2.medianMs)}).`,
     ],
   },
 );

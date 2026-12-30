@@ -1,9 +1,11 @@
 import { ifDefined } from "../core/compact.js";
 import { existsSync, readFileSync } from "node:fs";
-import { resolve } from "node:path";
+import { dirname, resolve } from "node:path";
 import type { FlowDefinition } from "../api/flow.js";
 import type { TestResult } from "../core/engine.js";
+import { collectTransitiveImports } from "../core/filters.js";
 import { createFinalizerScope } from "../core/finalizer-scope.js";
+import { checkResultCacheWithFtlc, findFtlcBinary } from "../core/ftlc-accel.js";
 import { orchestrate, type PlatformConfig } from "../core/orchestrator.js";
 import {
   computeFlowCacheKey,
@@ -47,6 +49,7 @@ import {
   type FlowDiscoveryInput,
 } from "./test-command-discovery.js";
 import { tryRunMultiProcessMode } from "./test-command-multiprocess.js";
+import { resolveProcessPool } from "./test-command-types.js";
 import {
   buildParallelPlatformConfigs,
   buildSerialPlatformConfigs,
@@ -229,6 +232,7 @@ interface SingleProcessExecutionParams {
   watchRoots: string[];
   filterSummaries: string[];
   durationHintsMs: Record<string, number>;
+  runStartedAt: number;
 }
 
 async function buildSingleProcessPlatformConfigs(params: {
@@ -336,6 +340,406 @@ async function orchestrateSingleProcessFlows(params: {
   });
 }
 
+function readSpanaPackageVersion(): string {
+  try {
+    const pkgRaw: unknown = JSON.parse(
+      readFileSync(new URL("../../package.json", import.meta.url), "utf8"),
+    );
+    if (
+      typeof pkgRaw === "object" &&
+      pkgRaw !== null &&
+      "version" in pkgRaw &&
+      typeof pkgRaw.version === "string"
+    ) {
+      return pkgRaw.version;
+    }
+  } catch {
+    // default version
+  }
+  return "0.0.0";
+}
+
+function buildFlowPathMap(
+  selectedLoadedFlows: SingleProcessExecutionParams["selectedLoadedFlows"],
+): Map<string, string> {
+  const map = new Map<string, string>();
+  for (const src of selectedLoadedFlows) {
+    map.set(src.flow.name, src.sourcePath);
+  }
+  return map;
+}
+
+function resolveResultCacheWithFtlc(args: {
+  ftlcBin: string;
+  resultCache: NonNullable<ReturnType<typeof createFlowResultCache>>;
+  params: SingleProcessExecutionParams;
+  flowPathByName: Map<string, string>;
+  configDigest: string;
+  lockfileDigest: string;
+  spanaVersion: string;
+  extraWatchFiles: string[];
+  cacheKeys: Map<string, string>;
+  cachedResults: TestResult[];
+}): FlowDefinition[] | null {
+  const {
+    ftlcBin,
+    resultCache,
+    params,
+    flowPathByName,
+    configDigest,
+    lockfileDigest,
+    spanaVersion,
+    extraWatchFiles,
+    cacheKeys,
+    cachedResults,
+  } = args;
+  const { config, platforms, selectedFlows } = params;
+  const rcConfig = config.execution?.resultCache;
+  const importSpecsMemo = new Map<string, string[]>();
+  const resolvedImportsMemo = new Map<string, string[]>();
+  const manifestFlows: Array<{
+    name: string;
+    platform: string;
+    file: string;
+    watchFiles?: string[];
+  }> = [];
+  const pairMeta: Array<{ flow: FlowDefinition; platform: Platform }> = [];
+
+  for (const flow of selectedFlows) {
+    const rawFlowFile = flowPathByName.get(flow.name) ?? "";
+    const absFlow = rawFlowFile ? resolve(rawFlowFile) : "";
+    let imports = absFlow ? resolvedImportsMemo.get(absFlow) : undefined;
+    if (!imports) {
+      const flowDir = absFlow ? dirname(absFlow) : "";
+      imports =
+        absFlow && existsSync(absFlow)
+          ? Array.from(collectTransitiveImports(absFlow, flowDir, 8, importSpecsMemo))
+              .map((p) => resolve(flowDir, p))
+              .toSorted()
+          : [];
+      if (absFlow) resolvedImportsMemo.set(absFlow, imports);
+    }
+    for (const platform of platforms) {
+      pairMeta.push({ flow, platform });
+      manifestFlows.push({
+        name: flow.name,
+        platform,
+        file: absFlow,
+        ...(imports.length > 0 ? { watchFiles: imports } : {}),
+      });
+    }
+  }
+
+  const checked = checkResultCacheWithFtlc(
+    {
+      cacheDir: resultCache.dir,
+      configDigest,
+      lockfileDigest,
+      spanaVersion,
+      ...(config.execution?.web?.engine ? { engine: config.execution.web.engine } : {}),
+      ...(config.execution?.web?.browser ? { browser: config.execution.web.browser } : {}),
+      ...(rcConfig?.seedKey ? { seedKey: rcConfig.seedKey } : {}),
+      maxAgeMs: resultCache.maxAgeMs,
+      includeKeys: true,
+      ...(extraWatchFiles.length > 0 ? { sharedWatchFiles: extraWatchFiles } : {}),
+      flows: manifestFlows,
+    },
+    ftlcBin,
+  );
+  if (!checked?.keys || checked.keys.length !== pairMeta.length) return null;
+
+  const hitSet = new Set(checked.hitIndices ?? []);
+  const missedFlowNames = new Set<string>();
+  for (let i = 0; i < pairMeta.length; i++) {
+    const meta = pairMeta[i];
+    const key = checked.keys[i];
+    if (!meta || !key) continue;
+    cacheKeys.set(`${meta.platform}:${meta.flow.name}`, key);
+    if (hitSet.has(i)) {
+      cachedResults.push({
+        name: meta.flow.name,
+        platform: meta.platform,
+        status: "passed",
+        durationMs: 0,
+        steps: [],
+      });
+    } else {
+      missedFlowNames.add(meta.flow.name);
+    }
+  }
+  return selectedFlows.filter((f) => missedFlowNames.has(f.name));
+}
+
+function resolveResultCacheFallback(args: {
+  resultCache: NonNullable<ReturnType<typeof createFlowResultCache>>;
+  params: SingleProcessExecutionParams;
+  flowPathByName: Map<string, string>;
+  configDigest: string;
+  lockfileDigest: string;
+  spanaVersion: string;
+  extraWatchFiles: string[];
+  cacheKeys: Map<string, string>;
+  cachedResults: TestResult[];
+}): FlowDefinition[] {
+  const {
+    resultCache,
+    params,
+    flowPathByName,
+    configDigest,
+    lockfileDigest,
+    spanaVersion,
+    extraWatchFiles,
+    cacheKeys,
+    cachedResults,
+  } = args;
+  const { config, platforms, selectedFlows } = params;
+  const rcConfig = config.execution?.resultCache;
+  const memo = createFlowCacheKeyMemo();
+  const uncached: FlowDefinition[] = [];
+
+  for (const flow of selectedFlows) {
+    const flowFile = flowPathByName.get(flow.name) ?? "";
+    let allCached = true;
+    for (const platform of platforms) {
+      const key = computeFlowCacheKey(
+        {
+          flowName: flow.name,
+          flowFile,
+          platform,
+          engine: config.execution?.web?.engine,
+          browser: config.execution?.web?.browser,
+          configDigest,
+          lockfileDigest,
+          spanaVersion,
+          seedKey: rcConfig?.seedKey,
+          extraFiles: extraWatchFiles,
+        },
+        memo,
+      );
+      cacheKeys.set(`${platform}:${flow.name}`, key);
+      if (resultCache.get(key)) {
+        cachedResults.push({
+          name: flow.name,
+          platform,
+          status: "passed",
+          durationMs: 0,
+          steps: [],
+        });
+      } else {
+        allCached = false;
+      }
+    }
+    if (!allCached) uncached.push(flow);
+  }
+  return uncached;
+}
+
+function partitionFlowsByResultCache(
+  resultCache: NonNullable<ReturnType<typeof createFlowResultCache>>,
+  params: SingleProcessExecutionParams,
+): { cacheKeys: Map<string, string>; cachedResults: TestResult[]; flowsToRun: FlowDefinition[] } {
+  const { config, platforms, selectedFlows } = params;
+  const rcConfig = config.execution?.resultCache;
+  const configDigest = params.configPath ? hashFileContent(params.configPath) : "none";
+  const lockCandidates = ["bun.lock", "package-lock.json", "pnpm-lock.yaml"];
+  const lockPath = lockCandidates
+    .map((f) => resolve(params.configDir, f))
+    .find((p) => existsSync(p));
+  const lockfileDigest = lockPath ? hashFileContent(lockPath) : "none";
+  const spanaVersion = readSpanaPackageVersion();
+  const flowPathByName = buildFlowPathMap(params.selectedLoadedFlows);
+  const extraWatchFiles = rcConfig?.watchFiles?.map((p) => params.resolveFromConfig(p)) ?? [];
+  const cacheKeys = new Map<string, string>();
+  const cachedResults: TestResult[] = [];
+  const ftlcBin =
+    config.execution?.ftlc?.enabled === false
+      ? undefined
+      : findFtlcBinary(config.execution?.ftlc?.binaryPath);
+
+  const shared = {
+    resultCache,
+    params,
+    flowPathByName,
+    configDigest,
+    lockfileDigest,
+    spanaVersion,
+    extraWatchFiles,
+    cacheKeys,
+    cachedResults,
+  };
+  const ftlcFlows =
+    ftlcBin && platforms.length > 0 && selectedFlows.length > 0
+      ? resolveResultCacheWithFtlc({ ...shared, ftlcBin })
+      : null;
+  const flowsToRun = ftlcFlows ?? resolveResultCacheFallback(shared);
+  return { cacheKeys, cachedResults, flowsToRun };
+}
+
+function storePassedCacheResults(
+  resultCache: ReturnType<typeof createFlowResultCache> | null,
+  cacheKeys: Map<string, string>,
+  results: TestResult[],
+): void {
+  if (!resultCache) return;
+  for (const r of results) {
+    const key = cacheKeys.get(`${r.platform}:${r.name}`);
+    if (key && r.status === "passed") resultCache.set(key, r);
+  }
+}
+
+async function reportAllCachedRun(
+  params: SingleProcessExecutionParams,
+  cachedResults: TestResult[],
+): Promise<RunTestCommandOnceResult> {
+  const { opts, config, platforms } = params;
+  await closePrelaunchedWeb(params.prelaunchedWeb);
+  const { redactor, reporters } = await setupReporters(
+    params.reporterNames,
+    config,
+    params.resolveFromConfig,
+    undefined,
+    opts,
+    params.filterSummaries,
+  );
+  configureReporterFlowCounts(reporters, platforms, cachedResults.length);
+  const redactResult = createResultRedactor(redactor, true);
+  const redactedCached = cachedResults.map(redactResult);
+  for (const reporter of reporters) {
+    reporter.onRunComplete({
+      total: redactedCached.length,
+      passed: redactedCached.length,
+      failed: 0,
+      skipped: 0,
+      flaky: 0,
+      durationMs: 0,
+      results: redactedCached,
+      platforms,
+    });
+  }
+  console.log(
+    `Result cache: ${redactedCached.length}/${redactedCached.length} flow(s) unchanged — skipped launch (0 ms).`,
+  );
+  return {
+    success: true,
+    watchRoots: params.watchRoots,
+    summary: summarizeTestResults(redactedCached, 0, true),
+  };
+}
+
+function isFtlcBatchCandidate(
+  params: SingleProcessExecutionParams,
+  flowsToRun: FlowDefinition[],
+): boolean {
+  const { config, platforms } = params;
+  if (config.execution?.ftlc?.enabled === false) return false;
+  if (platforms.length !== 1 || platforms[0] !== "web" || flowsToRun.length === 0) return false;
+  if (!flowsToRun.every((f) => f.compiledPlan !== undefined)) return false;
+  return (
+    config.execution?.ftlc?.enabled === true ||
+    Boolean(findFtlcBinary(config.execution?.ftlc?.binaryPath))
+  );
+}
+
+async function tryRunFtlcBatchFastPath(args: {
+  params: SingleProcessExecutionParams;
+  flowsToRun: FlowDefinition[];
+  resultCache: ReturnType<typeof createFlowResultCache> | null;
+  cacheKeys: Map<string, string>;
+  cachedResults: TestResult[];
+}): Promise<RunTestCommandOnceResult | null> {
+  const { params, flowsToRun, resultCache, cacheKeys, cachedResults } = args;
+  if (!isFtlcBatchCandidate(params, flowsToRun)) return null;
+
+  const { opts, config, platforms, outputDir } = params;
+  const { areFlowsFtlcEligible, isFtlcBatchConfigEligible, runFtlcBatchFlows } =
+    await import("./ftlc-runner.js");
+  if (!isFtlcBatchConfigEligible(opts, config, platforms) || !areFlowsFtlcEligible(flowsToRun)) {
+    return null;
+  }
+
+  const ftlcOutcome = await runFtlcBatchFlows({
+    opts,
+    config,
+    configDir: params.configDir,
+    flows: flowsToRun,
+    prelaunchedWeb: params.prelaunchedWeb,
+  });
+  if (ftlcOutcome?.kind === "unavailable" && ftlcOutcome.required) {
+    await closePrelaunchedWeb(params.prelaunchedWeb);
+    console.error(ftlcOutcome.message);
+    return {
+      success: false,
+      watchRoots: params.watchRoots,
+      summary: emptyTestCommandResult(false, Date.now() - params.runStartedAt),
+    };
+  }
+  if (ftlcOutcome?.kind !== "ran") return null;
+
+  storePassedCacheResults(resultCache, cacheKeys, ftlcOutcome.results);
+  const allResults =
+    cachedResults.length > 0 ? [...cachedResults, ...ftlcOutcome.results] : ftlcOutcome.results;
+  const { redactor, reporters } = await setupReporters(
+    params.reporterNames,
+    config,
+    params.resolveFromConfig,
+    undefined,
+    opts,
+    params.filterSummaries,
+  );
+  configureReporterFlowCounts(reporters, platforms, flowsToRun.length);
+  const redactResult = createResultRedactor(redactor, true);
+  const redactedResults = allResults.map(redactResult);
+  for (const reporter of reporters) {
+    reporter.onRunComplete({
+      total: redactedResults.length,
+      passed: ftlcOutcome.passed + cachedResults.length,
+      failed: ftlcOutcome.failed,
+      skipped: 0,
+      flaky: 0,
+      durationMs: ftlcOutcome.totalDurationMs,
+      results: redactedResults,
+      platforms,
+      ...(ftlcOutcome.bailedOut
+        ? { bailedOut: true, ...(opts.bail !== undefined ? { bailLimit: opts.bail } : {}) }
+        : {}),
+    });
+  }
+  await writeWorkerProcessReport(redactedResults);
+  await persistSingleProcessArtifacts({
+    opts,
+    outputDir,
+    flowDir: params.flowDir,
+    platforms,
+    results: ftlcOutcome.results,
+    selectedLoadedFlows: params.selectedLoadedFlows,
+    resolvedWriteTimingsFile: params.resolvedWriteTimingsFile,
+  });
+  const overallSuccess = ftlcOutcome.failed === 0;
+  return {
+    success: overallSuccess,
+    watchRoots: params.watchRoots,
+    summary: summarizeTestResults(redactedResults, ftlcOutcome.totalDurationMs, overallSuccess),
+  };
+}
+
+async function writeOptionalSuiteFilmstrip(
+  config: ProvConfig,
+  redactedResults: TestResult[],
+  outputDir: string,
+): Promise<void> {
+  if (!config.artifacts?.stepFrames?.enabled || process.env.SPANA_WORKER_PROCESS) return;
+  const { writeSuiteFilmstrip } = await import("../core/step-filmstrip.js");
+  const written = await writeSuiteFilmstrip(redactedResults, outputDir, {
+    ...ifDefined(config.artifacts.stepFrames.appLabel, (defined) => ({ appLabel: defined })),
+    ...ifDefined(config.artifacts.stepFrames.exportMp4, (defined) => ({ exportMp4: defined })),
+  });
+  if (written) {
+    console.log(
+      `Filmstrip: ${written.manifest.totalFrames} frames (${written.manifest.dedupedFrames} deduped) → ${written.htmlPath}`,
+    );
+  }
+}
+
 async function executeSingleProcessRun(
   params: SingleProcessExecutionParams,
 ): Promise<RunTestCommandOnceResult> {
@@ -344,108 +748,17 @@ async function executeSingleProcessRun(
   const useResultCache =
     Boolean(rcConfig?.enabled) && !opts.updateBaselines && !process.env.SPANA_WORKER_PROCESS;
   const resultCache = useResultCache ? createFlowResultCache(rcConfig) : null;
-  const cacheKeys = new Map<string, string>();
-  const cachedResults: TestResult[] = [];
+  let cacheKeys = new Map<string, string>();
+  let cachedResults: TestResult[] = [];
   let flowsToRun = selectedFlows;
 
   if (resultCache) {
-    const configDigest = params.configPath ? hashFileContent(params.configPath) : "none";
-    const lockCandidates = ["bun.lock", "package-lock.json", "pnpm-lock.yaml"];
-    const lockPath = lockCandidates
-      .map((f) => resolve(params.configDir, f))
-      .find((p) => existsSync(p));
-    const lockfileDigest = lockPath ? hashFileContent(lockPath) : "none";
-    let spanaVersion = "0.0.0";
-    try {
-      const pkgRaw: unknown = JSON.parse(
-        readFileSync(new URL("../../package.json", import.meta.url), "utf8"),
-      );
-      if (
-        typeof pkgRaw === "object" &&
-        pkgRaw !== null &&
-        "version" in pkgRaw &&
-        typeof pkgRaw.version === "string"
-      ) {
-        spanaVersion = pkgRaw.version;
-      }
-    } catch {
-      // default version
-    }
-    const memo = createFlowCacheKeyMemo();
-    const flowPathByName = new Map<string, string>();
-    for (const src of params.selectedLoadedFlows) {
-      flowPathByName.set(src.flow.name, src.sourcePath);
-    }
-    const uncached: FlowDefinition[] = [];
-    for (const flow of selectedFlows) {
-      const flowFile = flowPathByName.get(flow.name) ?? "";
-      let allCached = true;
-      for (const platform of platforms) {
-        const key = computeFlowCacheKey(
-          {
-            flowName: flow.name,
-            flowFile,
-            platform,
-            engine: config.execution?.web?.engine,
-            browser: config.execution?.web?.browser,
-            configDigest,
-            lockfileDigest,
-            spanaVersion,
-            seedKey: rcConfig?.seedKey,
-            extraFiles: rcConfig?.watchFiles?.map((p) => params.resolveFromConfig(p)),
-          },
-          memo,
-        );
-        cacheKeys.set(`${platform}:${flow.name}`, key);
-        const hit = resultCache.get(key);
-        if (hit) {
-          cachedResults.push({
-            name: flow.name,
-            platform,
-            status: "passed",
-            durationMs: 0,
-            steps: [],
-          });
-        } else {
-          allCached = false;
-        }
-      }
-      if (!allCached) uncached.push(flow);
-    }
-    flowsToRun = uncached;
+    const partitioned = partitionFlowsByResultCache(resultCache, params);
+    cacheKeys = partitioned.cacheKeys;
+    cachedResults = partitioned.cachedResults;
+    flowsToRun = partitioned.flowsToRun;
     if (flowsToRun.length === 0) {
-      await closePrelaunchedWeb(params.prelaunchedWeb);
-      const { redactor, reporters } = await setupReporters(
-        params.reporterNames,
-        config,
-        params.resolveFromConfig,
-        undefined,
-        opts,
-        params.filterSummaries,
-      );
-      configureReporterFlowCounts(reporters, platforms, cachedResults.length);
-      const redactResult = createResultRedactor(redactor, true);
-      const redactedCached = cachedResults.map(redactResult);
-      for (const reporter of reporters) {
-        reporter.onRunComplete({
-          total: redactedCached.length,
-          passed: redactedCached.length,
-          failed: 0,
-          skipped: 0,
-          flaky: 0,
-          durationMs: 0,
-          results: redactedCached,
-          platforms,
-        });
-      }
-      console.log(
-        `Result cache: ${redactedCached.length}/${redactedCached.length} flow(s) unchanged — skipped launch (0 ms).`,
-      );
-      return {
-        success: true,
-        watchRoots: params.watchRoots,
-        summary: summarizeTestResults(redactedCached, 0, true),
-      };
+      return reportAllCachedRun(params, cachedResults);
     }
     if (cachedResults.length > 0) {
       console.log(
@@ -453,6 +766,15 @@ async function executeSingleProcessRun(
       );
     }
   }
+
+  const ftlcResult = await tryRunFtlcBatchFastPath({
+    params,
+    flowsToRun,
+    resultCache,
+    cacheKeys,
+    cachedResults,
+  });
+  if (ftlcResult) return ftlcResult;
 
   console.log(`Running ${flowsToRun.length} flow(s) on ${platforms.join(", ")}...\n`);
 
@@ -503,12 +825,7 @@ async function executeSingleProcessRun(
       durationHintsMs: params.durationHintsMs,
     });
 
-    if (resultCache) {
-      for (const r of result.results) {
-        const key = cacheKeys.get(`${r.platform}:${r.name}`);
-        if (key && r.status === "passed") resultCache.set(key, r);
-      }
-    }
+    storePassedCacheResults(resultCache, cacheKeys, result.results);
     const allResults =
       cachedResults.length > 0 ? [...cachedResults, ...result.results] : result.results;
     const redactedResults = allResults.map(redactResult);
@@ -521,18 +838,7 @@ async function executeSingleProcessRun(
     );
     await writeWorkerProcessReport(redactedResults);
     const webPerfOutcome = await finalizeWebPerfProfile(redactedResults, config, outputDir);
-    if (config.artifacts?.stepFrames?.enabled && !process.env.SPANA_WORKER_PROCESS) {
-      const { writeSuiteFilmstrip } = await import("../core/step-filmstrip.js");
-      const written = await writeSuiteFilmstrip(redactedResults, outputDir, {
-        ...ifDefined(config.artifacts.stepFrames.appLabel, (defined) => ({ appLabel: defined })),
-        ...ifDefined(config.artifacts.stepFrames.exportMp4, (defined) => ({ exportMp4: defined })),
-      });
-      if (written) {
-        console.log(
-          `Filmstrip: ${written.manifest.totalFrames} frames (${written.manifest.dedupedFrames} deduped) → ${written.htmlPath}`,
-        );
-      }
-    }
+    await writeOptionalSuiteFilmstrip(config, redactedResults, outputDir);
     await persistSingleProcessArtifacts({
       opts,
       outputDir,
@@ -690,6 +996,63 @@ export async function runStandardFlowExecution(params: {
   if (!deviceResolution.ok) return deviceResolution.earlyResult;
 
   const reporterNames = resolveReporterNames(opts.reporter, config.reporters);
+  const canTryFtlcOverMultiProcess =
+    config.execution?.ftlc?.enabled !== false &&
+    platforms.length === 1 &&
+    platforms[0] === "web" &&
+    config.execution?.web?.headless !== false &&
+    !config.execution?.web?.cdpPipe &&
+    !opts.filmstrip &&
+    !opts.trace &&
+    !opts.profile &&
+    !opts.jsCoverage &&
+    !opts.recordImpact &&
+    !opts.virtualClock &&
+    !opts.debugOnFailure &&
+    !config.artifacts?.stepFrames?.enabled &&
+    !config.artifacts?.trace &&
+    !config.artifacts?.har &&
+    (!config.artifacts?.video || config.artifacts.video === "off") &&
+    !config.profiling?.enabled &&
+    !config.defaults?.virtualClock &&
+    (opts.retries ?? config.defaults?.retries ?? 0) === 0 &&
+    Boolean(resolveProcessPool(opts, config)) &&
+    (config.execution?.ftlc?.enabled === true ||
+      Boolean(findFtlcBinary(config.execution?.ftlc?.binaryPath)));
+
+  if (canTryFtlcOverMultiProcess) {
+    const preDiscovered = await discoverSingleProcessInputs({
+      discoveryInput,
+      outputDir: paths.outputDir,
+      resolvedTimingsFile: paths.resolvedTimingsFile,
+      prelaunchedWeb: params.prelaunchedWeb,
+      runStartedAt,
+    });
+    if (!preDiscovered.ok) return preDiscovered.earlyResult;
+    if (
+      preDiscovered.selectedFlows.length > 0 &&
+      preDiscovered.selectedFlows.every((f) => f.compiledPlan !== undefined)
+    ) {
+      return executeSingleProcessRun({
+        opts,
+        config,
+        configPath,
+        configDir,
+        executionMode,
+        resolveFromConfig,
+        platforms,
+        targetDevice: deviceResolution.device,
+        flowDir: paths.flowDir,
+        outputDir: paths.outputDir,
+        reporterNames,
+        resolvedWriteTimingsFile: paths.resolvedWriteTimingsFile,
+        prelaunchedWeb: params.prelaunchedWeb,
+        runStartedAt,
+        ...preDiscovered,
+      });
+    }
+  }
+
   const mpResult = await tryRunMultiProcessMode({
     opts,
     config,
@@ -731,6 +1094,7 @@ export async function runStandardFlowExecution(params: {
     reporterNames,
     resolvedWriteTimingsFile: paths.resolvedWriteTimingsFile,
     prelaunchedWeb,
+    runStartedAt,
     ...discovered,
   });
 }

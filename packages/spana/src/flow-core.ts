@@ -7,12 +7,27 @@ export {
   flow,
   FlowSkippedError,
   isFlowSkippedError,
+  type CompiledBatchPlan,
   type FlowConfig,
   type FlowSkipCondition,
   type FlowContext,
   type FlowFn,
   type FlowDefinition,
 } from "./api/flow.js";
+export {
+  flowMatrix,
+  expandMatrixCases,
+  type FlowMatrixOptions,
+  type MatrixAxes,
+  type MatrixCase,
+  type MatrixFlowContext,
+} from "./api/matrix.js";
+export {
+  createBatchBuilder,
+  resolveBatchOps,
+  type BatchBuilder,
+  type BatchInput,
+} from "./api/batch.js";
 export {
   suite,
   step,

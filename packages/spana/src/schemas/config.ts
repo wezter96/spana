@@ -649,6 +649,15 @@ interface AndroidExecutionConfig {
   autoLaunch?: boolean;
 }
 
+interface FtlcExecutionConfig {
+  /** Native FTLC runner mode: `"auto"` (default), `true` (require binary), or `false` (JS runner). */
+  enabled?: boolean | "auto";
+  /** Explicit path to a compiled `spana-ftlc` binary. */
+  binaryPath?: string;
+  /** Number of headless browser processes spawned by `spana-ftlc cdp-batch`. */
+  browsers?: number;
+}
+
 interface ExecutionConfig {
   mode?: "local" | "appium";
   web?: WebExecutionConfig;
@@ -658,6 +667,8 @@ interface ExecutionConfig {
   bridge?: BridgeConfig;
   /** Warm daemon & process reuse settings for fast repeated runs */
   warmDaemons?: WarmDaemonConfig;
+  /** Optional native C++23 / FTLC accelerator for compiled `flow.batch()` and `--result-cache`. */
+  ftlc?: FtlcExecutionConfig;
   /** Content-addressed fail-closed flow result caching (`--result-cache` / `--no-result-cache`). */
   resultCache?: {
     enabled?: boolean;
@@ -1393,6 +1404,13 @@ const executionConfigSchema = c.object(() => ({
   appium: appiumExecutionConfigSchema.exactOptional(),
   bridge: bridgeConfigSchema.exactOptional(),
   warmDaemons: warmDaemonConfigSchema.exactOptional(),
+  ftlc: c
+    .object(() => ({
+      enabled: c.union([c.boolean(), c.oneOf(["auto"])]).exactOptional(),
+      binaryPath: c.string().min(1).exactOptional(),
+      browsers: c.number().int().positive().exactOptional(),
+    }))
+    .exactOptional(),
   resultCache: c
     .object(() => ({
       enabled: c.boolean().exactOptional(),

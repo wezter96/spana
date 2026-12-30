@@ -116,6 +116,10 @@ function printTestHelp(): void {
     "  --result-cache             Replay unchanged passing flows from content-addressed cache",
   );
   console.log("  --no-result-cache          Bypass content-addressed flow result cache");
+  console.log(
+    "  --ftlc                     Require native FTLC/C++23 runner for compiled batch flows",
+  );
+  console.log("  --no-ftlc                  Disable native FTLC runner and force the JS/TS runner");
   console.log("  --quiet, -q                Only print failures and final summary");
   console.log("  --verbose                  Dump full failure diagnostics");
   console.log("  --watch                    Re-run on file changes");
@@ -174,6 +178,7 @@ if (command === "test") {
   let filmstrip = false;
   let profile = false;
   let resultCache: boolean | undefined;
+  let ftlc: boolean | undefined;
   let projects: string[] | undefined;
 
   for (let i = 1; i < args.length; i++) {
@@ -320,6 +325,10 @@ if (command === "test") {
       resultCache = true;
     } else if (arg === "--no-result-cache") {
       resultCache = false;
+    } else if (arg === "--ftlc") {
+      ftlc = true;
+    } else if (arg === "--no-ftlc") {
+      ftlc = false;
     } else if (arg === "--project" && next) {
       projects = [...optionalItems(projects), ...next.split(",")];
       i++;
@@ -386,6 +395,7 @@ if (command === "test") {
     filmstrip,
     profile,
     ...(resultCache !== undefined ? { resultCache } : {}),
+    ...(ftlc !== undefined ? { ftlc } : {}),
     projects,
   });
   process.exit(success ? 0 : 1);
@@ -515,9 +525,26 @@ if (command === "test") {
   }
   process.exit(0);
 } else if (command === "install") {
-  // spana install [headless-shell|chrome|all|obscura|blood-browser] [--with-deps]
+  // spana install [headless-shell|chrome|all|obscura|blood-browser|ftlc] [--with-deps]
   const withDeps = args.includes("--with-deps");
   const which = args.slice(1).find((a) => !a.startsWith("--")) ?? "all";
+  if (which === "ftlc") {
+    const { installFtlc } = await import("../core/ftlc-installer.js");
+    try {
+      const r = await installFtlc({ log: (m) => console.log(m) });
+      console.log(
+        r.alreadyInstalled
+          ? `spana-ftlc ${r.version} is already installed: ${r.executablePath}`
+          : `spana-ftlc ready (${r.compiler}): ${r.executablePath}`,
+      );
+      process.exit(0);
+    } catch (error) {
+      console.log(
+        `spana install failed: ${error instanceof Error ? error.message : String(error)}`,
+      );
+      process.exit(1);
+    }
+  }
   if (which === "obscura") {
     const { installObscura } = await import("../drivers/obscura.js");
     try {
@@ -560,7 +587,7 @@ if (command === "test") {
         : [];
   if (kinds.length === 0) {
     console.log(
-      `Unknown browser "${which}". Use: spana install [headless-shell|chrome|all|obscura|blood-browser] [--with-deps]`,
+      `Unknown browser "${which}". Use: spana install [headless-shell|chrome|all|obscura|blood-browser|ftlc] [--with-deps]`,
     );
     process.exit(1);
   }
@@ -635,6 +662,9 @@ if (command === "test") {
 } else if (command === "explore") {
   const { runExploreCommand } = await import("./explore-command.js");
   process.exit(await runExploreCommand(args.slice(1)));
+} else if (command === "fuzz") {
+  const { runFuzzCommand } = await import("./fuzz-command.js");
+  process.exit(await runFuzzCommand(args.slice(1)));
 } else if (command === "hierarchy" || command === "selectors") {
   let platform: Platform = "web";
   let pretty = false;
@@ -1147,6 +1177,9 @@ if (command === "test") {
   );
   console.log(
     "  spana explore <goal>           Explore toward a goal, report findings, emit a .flow.ts draft",
+  );
+  console.log(
+    "  spana fuzz [spec.fuzz.ts]      Zero-LLM property-based fuzzing with LTL checks & ddmin shrink",
   );
   console.log("  spana mcp [--compact]          Start stdio MCP server for coding agents");
   console.log("  spana hierarchy --platform <p> Dump element hierarchy as JSON");

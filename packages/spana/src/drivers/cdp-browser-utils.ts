@@ -1,7 +1,7 @@
 import { ifTruthy, whenItems, whenObj } from "../core/compact.js";
 import { Option, Predicate, Schema } from "effect";
 import type { CdpJsonValue, WebSocketFactory } from "../channels/cdp-client.js";
-import type { CdpHarOptions } from "../channels/cdp-har.js";
+import type { CdpHarOptions } from "../channels/cdp-har-types.js";
 import type {
   BrowserEmulationOptions,
   BrowserMockResponse,

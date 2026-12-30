@@ -2,7 +2,33 @@
 // Designed to compile natively with FTLC (`ftlc -O3 -march=native`), and also compiles cleanly
 // with Clang++ / G++ (C++23) for apples-to-apples compiler benchmarks.
 
+#if defined(__x86_64__) || defined(_M_X64)
 #include <immintrin.h>
+#endif
+#if (defined(__aarch64__) || defined(_M_ARM64)) && defined(__has_include) && __has_include(<arm_neon.h>)
+#include <arm_neon.h>
+#define SPANA_HAS_NEON 1
+#else
+#define SPANA_HAS_NEON 0
+#endif
+
+#if defined(__AVX2__)
+#define SPANA_HAS_AVX2 1
+#else
+#define SPANA_HAS_AVX2 0
+#endif
+
+#if defined(__AVX512F__) && defined(__AVX512BW__)
+#define SPANA_HAS_AVX512 1
+#else
+#define SPANA_HAS_AVX512 0
+#endif
+
+#ifdef MSG_NOSIGNAL
+static constexpr int kSendFlags = MSG_NOSIGNAL;
+#else
+static constexpr int kSendFlags = 0;
+#endif
 
 #include <arpa/inet.h>
 #include <fcntl.h>
@@ -430,6 +456,19 @@ inline std::string read_file_bytes(const std::string& path, bool& ok) {
   return buf;
 }
 
+inline std::string read_input_bytes(const std::string& path, bool& ok) {
+  if (path == "-") {
+    std::string buf;
+    char tmp[65536];
+    while (std::cin.read(tmp, sizeof(tmp)) || std::cin.gcount() > 0) {
+      buf.append(tmp, static_cast<size_t>(std::cin.gcount()));
+    }
+    ok = true;
+    return buf;
+  }
+  return read_file_bytes(path, ok);
+}
+
 inline double median_ms(std::vector<double> vals) {
   if (vals.empty()) return 0.0;
   std::sort(vals.begin(), vals.end());
@@ -496,6 +535,7 @@ uint64_t diff_rgba_scalar(const uint8_t* a, const uint8_t* b, size_t pixels, flo
   return diff_count;
 }
 
+#if SPANA_HAS_AVX2
 uint64_t diff_rgba_avx2(const uint8_t* a, const uint8_t* b, size_t pixels, float max_delta) {
   uint64_t diff_count = 0;
   size_t byte_len = pixels * 4;
@@ -522,8 +562,38 @@ uint64_t diff_rgba_avx2(const uint8_t* a, const uint8_t* b, size_t pixels, float
   }
   return diff_count;
 }
+#endif
 
-#if defined(__AVX512F__) && defined(__AVX512BW__)
+#if SPANA_HAS_NEON
+uint64_t diff_rgba_neon(const uint8_t* a, const uint8_t* b, size_t pixels, float max_delta) {
+  uint64_t diff_count = 0;
+  size_t byte_len = pixels * 4;
+  size_t i = 0;
+  for (; i + 16 <= byte_len; i += 16) {
+    uint32x4_t va = vld1q_u32(reinterpret_cast<const uint32_t*>(a + i));
+    uint32x4_t vb = vld1q_u32(reinterpret_cast<const uint32_t*>(b + i));
+    uint32x4_t eq = vceqq_u32(va, vb);
+    if (vminvq_u32(eq) == 0xffffffffu) continue;
+    uint32_t eq_lanes[4];
+    vst1q_u32(eq_lanes, eq);
+    for (int lane = 0; lane < 4; ++lane) {
+      if (eq_lanes[lane] == 0) {
+        size_t px = i + static_cast<size_t>(lane) * 4;
+        if (color_delta_yiq_f32(a + px, b + px) > max_delta) ++diff_count;
+      }
+    }
+  }
+  for (; i < byte_len; i += 4) {
+    uint32_t pa, pb;
+    std::memcpy(&pa, a + i, 4);
+    std::memcpy(&pb, b + i, 4);
+    if (pa != pb && color_delta_yiq_f32(a + i, b + i) > max_delta) ++diff_count;
+  }
+  return diff_count;
+}
+#endif
+
+#if SPANA_HAS_AVX512
 uint64_t diff_rgba_avx512(const uint8_t* a, const uint8_t* b, size_t pixels, float max_delta) {
   uint64_t diff_count = 0;
   size_t byte_len = pixels * 4;
@@ -559,6 +629,7 @@ uint64_t fnv1a_64(const uint8_t* bytes, size_t len) {
   return h;
 }
 
+#if SPANA_HAS_AVX2
 uint64_t fast_hash_64_avx2(const uint8_t* bytes, size_t len) {
   __m256i acc = _mm256_set_epi64x(0x9e3779b97f4a7c15ULL, 0xbf58476d1ce4e5b9ULL,
                                   0x94d049bb133111ebULL, 0xcbf29ce484222325ULL);
@@ -584,6 +655,33 @@ uint64_t fast_hash_64_avx2(const uint8_t* bytes, size_t len) {
   h *= 0x94d049bb133111ebULL;
   return h ^ (h >> 31);
 }
+#endif
+
+#if SPANA_HAS_NEON
+uint64_t fast_hash_64_neon(const uint8_t* bytes, size_t len) {
+  uint64x2_t acc = {0xcbf29ce484222325ULL, 0x9e3779b97f4a7c15ULL};
+  const uint64x2_t mul = vdupq_n_u64(0x100000001b3ULL);
+  size_t i = 0;
+  for (; i + 16 <= len; i += 16) {
+    uint64x2_t v = vld1q_u64(reinterpret_cast<const uint64_t*>(bytes + i));
+    acc = veorq_u64(acc, v);
+    acc = vaddq_u64(vshlq_n_u64(acc, 13), vshrq_n_u64(acc, 7));
+    acc = veorq_u64(acc, mul);
+  }
+  alignas(16) uint64_t lanes[2];
+  vst1q_u64(lanes, acc);
+  uint64_t h = lanes[0] ^ (lanes[1] * 0x9e3779b97f4a7c15ULL);
+  for (; i < len; ++i) {
+    h ^= bytes[i];
+    h *= 0x0100000001b3ULL;
+  }
+  h ^= h >> 30;
+  h *= 0xbf58476d1ce4e5b9ULL;
+  h ^= h >> 27;
+  h *= 0x94d049bb133111ebULL;
+  return h ^ (h >> 31);
+}
+#endif
 
 uint64_t dhash_64(uint32_t width, uint32_t height, const uint8_t* rgba) {
   size_t w = width, h = height;
@@ -680,12 +778,16 @@ class WsClient {
     size_t colon = hostport.find(':');
     if (colon == std::string::npos) return false;
     std::string host = hostport.substr(0, colon);
+    if (host == "localhost") host = "127.0.0.1";
     int port = std::atoi(hostport.substr(colon + 1).c_str());
 
     fd_ = ::socket(AF_INET, SOCK_STREAM, 0);
     if (fd_ < 0) return false;
     int one = 1;
     ::setsockopt(fd_, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one));
+#ifdef SO_NOSIGPIPE
+    ::setsockopt(fd_, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof(one));
+#endif
     sockaddr_in addr{};
     addr.sin_family = AF_INET;
     addr.sin_port = htons(static_cast<uint16_t>(port));
@@ -722,35 +824,41 @@ class WsClient {
       close_sock();
       return false;
     }
-    if (end_pos < hdr.size()) rx_buf_.assign(hdr.data() + end_pos, hdr.size() - end_pos);
+    if (end_pos < hdr.size()) {
+      rx_buf_.assign(hdr.data() + end_pos, hdr.size() - end_pos);
+      rx_pos_ = 0;
+    } else {
+      rx_buf_.clear();
+      rx_pos_ = 0;
+    }
     return true;
   }
 
   bool send_text(std::string_view payload) {
-    std::string frame;
-    frame.reserve(payload.size() + 14);
-    frame.push_back(static_cast<char>(0x81));  // FIN + text
+    send_buf_.clear();
+    send_buf_.reserve(payload.size() + 14);
+    send_buf_.push_back(static_cast<char>(0x81));  // FIN + text
     size_t len = payload.size();
     if (len < 126) {
-      frame.push_back(static_cast<char>(0x80 | len));
+      send_buf_.push_back(static_cast<char>(0x80 | len));
     } else if (len <= 0xffff) {
-      frame.push_back(static_cast<char>(0x80 | 126));
-      frame.push_back(static_cast<char>((len >> 8) & 0xff));
-      frame.push_back(static_cast<char>(len & 0xff));
+      send_buf_.push_back(static_cast<char>(0x80 | 126));
+      send_buf_.push_back(static_cast<char>((len >> 8) & 0xff));
+      send_buf_.push_back(static_cast<char>(len & 0xff));
     } else {
-      frame.push_back(static_cast<char>(0x80 | 127));
+      send_buf_.push_back(static_cast<char>(0x80 | 127));
       for (int i = 7; i >= 0; --i) {
-        frame.push_back(static_cast<char>((static_cast<uint64_t>(len) >> (i * 8)) & 0xff));
+        send_buf_.push_back(static_cast<char>((static_cast<uint64_t>(len) >> (i * 8)) & 0xff));
       }
     }
     static constexpr uint8_t mask[4] = {0x37, 0xfa, 0x21, 0x3d};
-    frame.append(reinterpret_cast<const char*>(mask), 4);
-    size_t start = frame.size();
-    frame.resize(start + len);
+    send_buf_.append(reinterpret_cast<const char*>(mask), 4);
+    size_t start = send_buf_.size();
+    send_buf_.resize(start + len);
     for (size_t i = 0; i < len; ++i) {
-      frame[start + i] = static_cast<char>(static_cast<uint8_t>(payload[i]) ^ mask[i & 3]);
+      send_buf_[start + i] = static_cast<char>(static_cast<uint8_t>(payload[i]) ^ mask[i & 3]);
     }
-    return send_all(frame.data(), frame.size());
+    return send_all(send_buf_.data(), send_buf_.size());
   }
 
   bool recv_text(std::string& out) {
@@ -758,8 +866,8 @@ class WsClient {
     std::string assembled;
     while (true) {
       if (!ensure_bytes(2)) return false;
-      uint8_t b0 = static_cast<uint8_t>(rx_buf_[0]);
-      uint8_t b1 = static_cast<uint8_t>(rx_buf_[1]);
+      uint8_t b0 = static_cast<uint8_t>(rx_buf_[rx_pos_]);
+      uint8_t b1 = static_cast<uint8_t>(rx_buf_[rx_pos_ + 1]);
       size_t hdr_len = 2;
       bool fin = (b0 & 0x80) != 0;
       uint8_t opcode = b0 & 0x0f;
@@ -767,28 +875,27 @@ class WsClient {
       uint64_t plen = b1 & 0x7f;
       if (plen == 126) {
         if (!ensure_bytes(hdr_len + 2)) return false;
-        plen = (uint64_t(uint8_t(rx_buf_[2])) << 8) | uint64_t(uint8_t(rx_buf_[3]));
+        plen = (uint64_t(uint8_t(rx_buf_[rx_pos_ + 2])) << 8) |
+               uint64_t(uint8_t(rx_buf_[rx_pos_ + 3]));
         hdr_len += 2;
       } else if (plen == 127) {
         if (!ensure_bytes(hdr_len + 8)) return false;
         plen = 0;
-        for (int i = 0; i < 8; ++i) plen = (plen << 8) | uint64_t(uint8_t(rx_buf_[2 + i]));
+        for (int i = 0; i < 8; ++i) {
+          plen = (plen << 8) | uint64_t(uint8_t(rx_buf_[rx_pos_ + 2 + i]));
+        }
         hdr_len += 8;
       }
       uint8_t mkey[4] = {0, 0, 0, 0};
       if (masked) {
         if (!ensure_bytes(hdr_len + 4)) return false;
-        for (int i = 0; i < 4; ++i) mkey[i] = static_cast<uint8_t>(rx_buf_[hdr_len + i]);
+        for (int i = 0; i < 4; ++i) mkey[i] = static_cast<uint8_t>(rx_buf_[rx_pos_ + hdr_len + i]);
         hdr_len += 4;
       }
       if (!ensure_bytes(hdr_len + static_cast<size_t>(plen))) return false;
-      std::string chunk = rx_buf_.substr(hdr_len, static_cast<size_t>(plen));
-      rx_buf_.erase(0, hdr_len + static_cast<size_t>(plen));
-      if (masked) {
-        for (size_t i = 0; i < chunk.size(); ++i) {
-          chunk[i] = static_cast<char>(static_cast<uint8_t>(chunk[i]) ^ mkey[i & 3]);
-        }
-      }
+      size_t payload_start = rx_pos_ + hdr_len;
+      size_t payload_len = static_cast<size_t>(plen);
+      consume_bytes(hdr_len + payload_len);
       if (opcode == 0x08) return false;  // close
       if (opcode == 0x09) {              // ping -> pong
         std::string pong;
@@ -799,7 +906,15 @@ class WsClient {
         continue;
       }
       if (opcode == 0x0a) continue;  // pong
-      assembled += chunk;
+      size_t prev_len = assembled.size();
+      assembled.append(rx_buf_.data() + payload_start, payload_len);
+      if (masked) {
+        for (size_t i = 0; i < payload_len; ++i) {
+          assembled[prev_len + i] =
+              static_cast<char>(static_cast<uint8_t>(assembled[prev_len + i]) ^ mkey[i & 3]);
+        }
+      }
+      compact_rx_if_needed();
       if (fin) {
         out = std::move(assembled);
         return true;
@@ -831,16 +946,32 @@ class WsClient {
       ::close(fd_);
       fd_ = -1;
     }
+    rx_buf_.clear();
+    rx_pos_ = 0;
   }
 
  private:
   int fd_ = -1;
   std::string rx_buf_;
+  size_t rx_pos_ = 0;
+  std::string send_buf_;
+
+  void consume_bytes(size_t count) { rx_pos_ += count; }
+
+  void compact_rx_if_needed() {
+    if (rx_pos_ == rx_buf_.size()) {
+      rx_buf_.clear();
+      rx_pos_ = 0;
+    } else if (rx_pos_ >= 32768) {
+      rx_buf_.erase(0, rx_pos_);
+      rx_pos_ = 0;
+    }
+  }
 
   bool send_all(const char* data, size_t len) {
     size_t sent = 0;
     while (sent < len) {
-      ssize_t n = ::send(fd_, data + sent, len - sent, MSG_NOSIGNAL);
+      ssize_t n = ::send(fd_, data + sent, len - sent, kSendFlags);
       if (n <= 0) return false;
       sent += static_cast<size_t>(n);
     }
@@ -848,8 +979,8 @@ class WsClient {
   }
 
   bool ensure_bytes(size_t need) {
-    char tmp[16384];
-    while (rx_buf_.size() < need) {
+    char tmp[65536];
+    while ((rx_buf_.size() - rx_pos_) < need) {
       ssize_t n = ::recv(fd_, tmp, sizeof(tmp), 0);
       if (n <= 0) return false;
       rx_buf_.append(tmp, static_cast<size_t>(n));
@@ -892,11 +1023,21 @@ static int cmd_bench_rgba(int iters, bool self_test_only) {
   std::vector<uint8_t> annotated(static_cast<size_t>(W) * (H + kHudHeight) * 4);
 
   uint64_t d_scalar = diff_rgba_scalar(base.data(), diff1.data(), PIXELS, MAX_DELTA);
-  uint64_t d_avx2 = diff_rgba_avx2(base.data(), diff1.data(), PIXELS, MAX_DELTA);
-  uint64_t d_id_avx2 = diff_rgba_avx2(base.data(), base.data(), PIXELS, MAX_DELTA);
+  uint64_t d_avx2 = d_scalar;
+  uint64_t d_id_avx2 = 0;
+#if SPANA_HAS_AVX2
+  d_avx2 = diff_rgba_avx2(base.data(), diff1.data(), PIXELS, MAX_DELTA);
+  d_id_avx2 = diff_rgba_avx2(base.data(), base.data(), PIXELS, MAX_DELTA);
+#endif
+  uint64_t d_neon = d_scalar;
+  uint64_t d_id_neon = 0;
+#if SPANA_HAS_NEON
+  d_neon = diff_rgba_neon(base.data(), diff1.data(), PIXELS, MAX_DELTA);
+  d_id_neon = diff_rgba_neon(base.data(), base.data(), PIXELS, MAX_DELTA);
+#endif
   uint64_t d_avx512 = d_avx2;
   uint64_t d_id_avx512 = 0;
-#if defined(__AVX512F__) && defined(__AVX512BW__)
+#if SPANA_HAS_AVX512
   d_avx512 = diff_rgba_avx512(base.data(), diff1.data(), PIXELS, MAX_DELTA);
   d_id_avx512 = diff_rgba_avx512(base.data(), base.data(), PIXELS, MAX_DELTA);
 #endif
@@ -904,9 +1045,9 @@ static int cmd_bench_rgba(int iters, bool self_test_only) {
   uint64_t dh = dhash_64(W, H, base.data());
   std::string sha = crypto::sha256_hex("abc");
 
-  bool parity_ok = (d_scalar == 20271 && d_avx2 == 20271 && d_avx512 == 20271 && d_id_avx2 == 0 &&
-                    d_id_avx512 == 0 && fnv == 0x2e15c97cd1e54c25ULL &&
-                    dh == 0xaebad73ce7bef7beULL &&
+  bool parity_ok = (d_scalar == 20271 && d_avx2 == 20271 && d_neon == 20271 && d_avx512 == 20271 &&
+                    d_id_avx2 == 0 && d_id_neon == 0 && d_id_avx512 == 0 &&
+                    fnv == 0x2e15c97cd1e54c25ULL && dh == 0xaebad73ce7bef7beULL &&
                     sha == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
 
   if (self_test_only) {
@@ -916,11 +1057,12 @@ static int cmd_bench_rgba(int iters, bool self_test_only) {
                    parsed.boolean("ok") && parsed.get("arr")->as_arr().size() == 3;
     std::printf(
         "{\"ok\":%s,\"parityOk\":%s,\"jsonOk\":%s,\"diffCount\":%llu,\"fnv\":\"%016llx\","
-        "\"dhash\":\"%016llx\",\"hasFtlSha256\":%s}\n",
+        "\"dhash\":\"%016llx\",\"hasFtlSha256\":%s,\"hasAvx512\":%s,\"hasNeon\":%s}\n",
         (parity_ok && json_ok) ? "true" : "false", parity_ok ? "true" : "false",
         json_ok ? "true" : "false", static_cast<unsigned long long>(d_scalar),
         static_cast<unsigned long long>(fnv), static_cast<unsigned long long>(dh),
-        SPANA_HAS_FTL_SHA256 ? "true" : "false");
+        SPANA_HAS_FTL_SHA256 ? "true" : "false", SPANA_HAS_AVX512 ? "true" : "false",
+        SPANA_HAS_NEON ? "true" : "false");
     return (parity_ok && json_ok) ? 0 : 1;
   }
 
@@ -939,22 +1081,35 @@ static int cmd_bench_rgba(int iters, bool self_test_only) {
     return {median_ms(samples), p95_ms(samples)};
   };
 
+#if SPANA_HAS_AVX2
   auto id_avx2 = bench([&] { return diff_rgba_avx2(base.data(), base.data(), PIXELS, MAX_DELTA); });
-#if defined(__AVX512F__) && defined(__AVX512BW__)
+  auto d1_avx2 = bench([&] { return diff_rgba_avx2(base.data(), diff1.data(), PIXELS, MAX_DELTA); });
+  auto fp_fast4 =
+      bench([&] { return fast_hash_64_avx2(base.data(), BYTES) ^ dhash_64(W, H, base.data()); });
+#elif SPANA_HAS_NEON
+  auto id_avx2 = bench([&] { return diff_rgba_neon(base.data(), base.data(), PIXELS, MAX_DELTA); });
+  auto d1_avx2 = bench([&] { return diff_rgba_neon(base.data(), diff1.data(), PIXELS, MAX_DELTA); });
+  auto fp_fast4 =
+      bench([&] { return fast_hash_64_neon(base.data(), BYTES) ^ dhash_64(W, H, base.data()); });
+#else
+  auto id_avx2 =
+      bench([&] { return diff_rgba_scalar(base.data(), base.data(), PIXELS, MAX_DELTA); });
+  auto d1_avx2 =
+      bench([&] { return diff_rgba_scalar(base.data(), diff1.data(), PIXELS, MAX_DELTA); });
+  auto fp_fast4 = bench([&] { return fnv1a_64(base.data(), BYTES) ^ dhash_64(W, H, base.data()); });
+#endif
+#if SPANA_HAS_AVX512
   auto id_avx512 =
       bench([&] { return diff_rgba_avx512(base.data(), base.data(), PIXELS, MAX_DELTA); });
   auto d1_avx512 =
       bench([&] { return diff_rgba_avx512(base.data(), diff1.data(), PIXELS, MAX_DELTA); });
 #else
   auto id_avx512 = id_avx2;
-  auto d1_avx512 = bench([&] { return diff_rgba_avx2(base.data(), diff1.data(), PIXELS, MAX_DELTA); });
+  auto d1_avx512 = d1_avx2;
 #endif
   auto d1_scalar =
       bench([&] { return diff_rgba_scalar(base.data(), diff1.data(), PIXELS, MAX_DELTA); });
-  auto d1_avx2 = bench([&] { return diff_rgba_avx2(base.data(), diff1.data(), PIXELS, MAX_DELTA); });
   auto fp_fnv = bench([&] { return fnv1a_64(base.data(), BYTES) ^ dhash_64(W, H, base.data()); });
-  auto fp_fast4 =
-      bench([&] { return fast_hash_64_avx2(base.data(), BYTES) ^ dhash_64(W, H, base.data()); });
   auto fp_sha = bench([&] {
     std::string h =
         crypto::sha256_hex(std::string_view(reinterpret_cast<const char*>(base.data()), BYTES));
@@ -965,45 +1120,53 @@ static int cmd_bench_rgba(int iters, bool self_test_only) {
     return static_cast<uint64_t>(annotated[0]);
   });
 
+#if SPANA_HAS_NEON
+  const char* simd_diff_name = "diff_1080p_1pct_neon";
+  const char* simd_id_name = "diff_1080p_identical_neon";
+  const char* simd_fast_hash_name = "fingerprint_1080p_fast2_neon_dhash";
+#else
+  const char* simd_diff_name = "diff_1080p_1pct_avx2";
+  const char* simd_id_name = "diff_1080p_identical_avx2";
+  const char* simd_fast_hash_name = "fingerprint_1080p_fast4_avx2_dhash";
+#endif
+
   std::printf(
       "{\n"
       "  \"parityOk\": %s,\n"
       "  \"hasFtlSha256\": %s,\n"
       "  \"hasAvx512\": %s,\n"
+      "  \"hasNeon\": %s,\n"
       "  \"diffCount\": %llu,\n"
       "  \"fnvHex\": \"%016llx\",\n"
       "  \"dhashHex\": \"%016llx\",\n"
       "  \"iters\": %d,\n"
       "  \"benchmarks\": [\n"
-      "    {\"name\":\"diff_1080p_identical_avx2\",\"medianMs\":%.3f,\"p95Ms\":%.3f},\n"
+      "    {\"name\":\"%s\",\"medianMs\":%.3f,\"p95Ms\":%.3f},\n"
       "    {\"name\":\"diff_1080p_identical_avx512\",\"medianMs\":%.3f,\"p95Ms\":%.3f},\n"
       "    {\"name\":\"diff_1080p_1pct_scalar\",\"medianMs\":%.3f,\"p95Ms\":%.3f},\n"
-      "    {\"name\":\"diff_1080p_1pct_avx2\",\"medianMs\":%.3f,\"p95Ms\":%.3f},\n"
+      "    {\"name\":\"%s\",\"medianMs\":%.3f,\"p95Ms\":%.3f},\n"
       "    {\"name\":\"diff_1080p_1pct_avx512\",\"medianMs\":%.3f,\"p95Ms\":%.3f},\n"
       "    {\"name\":\"fingerprint_1080p_fnv1a_dhash\",\"medianMs\":%.3f,\"p95Ms\":%.3f},\n"
-      "    {\"name\":\"fingerprint_1080p_fast4_avx2_dhash\",\"medianMs\":%.3f,\"p95Ms\":%.3f},\n"
+      "    {\"name\":\"%s\",\"medianMs\":%.3f,\"p95Ms\":%.3f},\n"
       "    {\"name\":\"fingerprint_1080p_sha256_dhash\",\"medianMs\":%.3f,\"p95Ms\":%.3f},\n"
       "    {\"name\":\"annotate_1080p_rgba\",\"medianMs\":%.3f,\"p95Ms\":%.3f}\n"
       "  ]\n"
       "}\n",
       parity_ok ? "true" : "false", SPANA_HAS_FTL_SHA256 ? "true" : "false",
-#if defined(__AVX512F__) && defined(__AVX512BW__)
-      "true",
-#else
-      "false",
-#endif
+      SPANA_HAS_AVX512 ? "true" : "false", SPANA_HAS_NEON ? "true" : "false",
       static_cast<unsigned long long>(d_scalar), static_cast<unsigned long long>(fnv),
-      static_cast<unsigned long long>(dh), iters, id_avx2.first, id_avx2.second, id_avx512.first,
-      id_avx512.second, d1_scalar.first, d1_scalar.second, d1_avx2.first, d1_avx2.second,
-      d1_avx512.first, d1_avx512.second, fp_fnv.first, fp_fnv.second, fp_fast4.first,
-      fp_fast4.second, fp_sha.first, fp_sha.second, ann.first, ann.second);
+      static_cast<unsigned long long>(dh), iters, simd_id_name, id_avx2.first, id_avx2.second,
+      id_avx512.first, id_avx512.second, d1_scalar.first, d1_scalar.second, simd_diff_name,
+      d1_avx2.first, d1_avx2.second, d1_avx512.first, d1_avx512.second, fp_fnv.first, fp_fnv.second,
+      simd_fast_hash_name, fp_fast4.first, fp_fast4.second, fp_sha.first, fp_sha.second, ann.first,
+      ann.second);
   return parity_ok ? 0 : 1;
 }
 
 static int cmd_cache_check(const std::string& manifest_path) {
   auto t0 = Clock::now();
   bool ok = false;
-  std::string raw = read_file_bytes(manifest_path, ok);
+  std::string raw = read_input_bytes(manifest_path, ok);
   Json manifest;
   if (!ok || !parse_json(raw, manifest) || !manifest.is_obj()) {
     std::printf("{\"ok\":false,\"error\":\"invalid manifest\"}\n");
@@ -1119,10 +1282,13 @@ static int cmd_cache_check(const std::string& manifest_path) {
     flow_keys[i] = crypto::sha256_hex(key_in);
   }
 
+  bool include_keys = manifest.boolean("includeKeys", false);
+
   // Parallel cache-entry lookup across hardware threads.
   std::atomic<size_t> next_flow{0};
   std::atomic<size_t> hits{0};
   std::atomic<size_t> misses{0};
+  std::vector<uint8_t> hit_flags(flows.size(), 0);
   size_t lookup_threads = std::min<size_t>(std::max<size_t>(1, std::thread::hardware_concurrency()),
                                            std::max<size_t>(1, flows.size()));
   std::vector<std::thread> lpool;
@@ -1144,8 +1310,12 @@ static int cmd_cache_check(const std::string& manifest_path) {
             if (max_age_ms <= 0 || (now_ms - stored_at) <= max_age_ms) hit = true;
           }
         }
-        if (hit) hits.fetch_add(1);
-        else misses.fetch_add(1);
+        if (hit) {
+          hit_flags[i] = 1;
+          hits.fetch_add(1);
+        } else {
+          misses.fetch_add(1);
+        }
       }
     });
   }
@@ -1156,9 +1326,34 @@ static int cmd_cache_check(const std::string& manifest_path) {
   double elapsed_ms = std::chrono::duration<double, std::milli>(Clock::now() - t0).count();
   std::printf(
       "{\"ok\":true,\"allHit\":%s,\"hits\":%zu,\"misses\":%zu,\"total\":%zu,\"uniqueFiles\":%zu,"
-      "\"elapsedMs\":%.3f}\n",
+      "\"elapsedMs\":%.3f,\"hitIndices\":[",
       (m_cnt == 0 && h_cnt == flows.size()) ? "true" : "false", h_cnt, m_cnt, flows.size(),
       unique_files.size(), elapsed_ms);
+  bool first_idx = true;
+  for (size_t i = 0; i < hit_flags.size(); ++i) {
+    if (hit_flags[i]) {
+      std::printf("%s%zu", first_idx ? "" : ",", i);
+      first_idx = false;
+    }
+  }
+  std::printf("],\"missIndices\":[");
+  first_idx = true;
+  for (size_t i = 0; i < hit_flags.size(); ++i) {
+    if (!hit_flags[i]) {
+      std::printf("%s%zu", first_idx ? "" : ",", i);
+      first_idx = false;
+    }
+  }
+  std::printf("]");
+  if (include_keys) {
+    std::printf(",\"keys\":[");
+    for (size_t i = 0; i < flow_keys.size(); ++i) {
+      if (i > 0) std::printf(",");
+      std::printf("%s", json_escape(flow_keys[i]).c_str());
+    }
+    std::printf("]");
+  }
+  std::printf("}\n");
   return 0;
 }
 
@@ -1168,9 +1363,19 @@ struct SpawnedBrowser {
   std::string ws_url;
 };
 
+struct FlowOutcome {
+  int64_t id = 0;
+  bool executed = false;
+  bool ok = false;
+  double duration_ms = 0.0;
+  size_t step_count = 0;
+  std::string error;
+};
+
 static bool wait_for_active_port(const std::string& active_port_file, std::string& ws_url,
                                  int timeout_ms) {
   auto deadline = Clock::now() + std::chrono::milliseconds(timeout_ms);
+  int tries = 0;
   while (Clock::now() < deadline) {
     bool ok = false;
     std::string raw = read_file_bytes(active_port_file, ok);
@@ -1188,15 +1393,105 @@ static bool wait_for_active_port(const std::string& active_port_file, std::strin
         }
       }
     }
-    std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    if (tries < 40) {
+      std::this_thread::sleep_for(std::chrono::microseconds(500));
+    } else {
+      std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    }
+    ++tries;
   }
   return false;
+}
+
+static bool wait_for_ready(WsClient& ws, int64_t& next_id, const std::string& sid,
+                           const std::string& ready_expr, int64_t ready_timeout_ms) {
+  std::string wrapped = "Boolean(" + ready_expr + ")";
+  std::string params = "{\"expression\":" + json_escape(wrapped) + ",\"returnByValue\":true}";
+  auto deadline = Clock::now() + std::chrono::milliseconds(std::max<int64_t>(50, ready_timeout_ms));
+  int tries = 0;
+  while (Clock::now() < deadline) {
+    Json chk = ws.cdp_call(next_id++, "Runtime.evaluate", params, sid);
+    if (const Json* r = chk.get("result")) {
+      if (const Json* v = r->get("result")) {
+        if (v->boolean("value", false)) return true;
+      }
+    }
+    if (tries < 10) {
+      std::this_thread::sleep_for(std::chrono::microseconds(500));
+    } else {
+      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    ++tries;
+  }
+  return false;
+}
+
+static std::string extract_eval_error(const Json& eval_res) {
+  if (const Json* err = eval_res.get("error")) {
+    std::string msg = err->str("message");
+    if (!msg.empty()) return msg;
+  }
+  if (const Json* r = eval_res.get("result")) {
+    if (const Json* ex = r->get("exceptionDetails")) {
+      if (const Json* eo = ex->get("exception")) {
+        std::string desc = eo->str("description");
+        if (!desc.empty()) return desc;
+      }
+      std::string text = ex->str("text");
+      if (!text.empty()) return text;
+    }
+  }
+  return "";
+}
+
+static void record_eval_outcome(const Json& eval_res, double fms, size_t fallback_steps,
+                                int64_t flow_id, FlowOutcome& out, std::atomic<size_t>& passed,
+                                std::atomic<size_t>& failed, std::atomic<size_t>& total_steps,
+                                std::mutex& err_mu, std::string& first_err, size_t idx) {
+  bool step_ok = false;
+  size_t sc = 0;
+  std::string err_msg;
+  if (const Json* r = eval_res.get("result")) {
+    if (const Json* v = r->get("result")) {
+      if (const Json* val = v->get("value"); val && val->is_obj()) {
+        step_ok = val->boolean("ok", false);
+        if (const Json* st = val->get("steps"); st && st->is_arr()) sc = st->as_arr().size();
+        if (!step_ok) err_msg = val->str("error", "batch returned ok=false");
+      } else {
+        err_msg = extract_eval_error(eval_res);
+        if (err_msg.empty()) err_msg = "non-object batch value";
+      }
+    } else {
+      err_msg = extract_eval_error(eval_res);
+      if (err_msg.empty()) err_msg = "missing result.result";
+    }
+  } else {
+    err_msg = extract_eval_error(eval_res);
+    if (err_msg.empty()) err_msg = "missing result";
+  }
+  size_t steps = sc > 0 ? sc : fallback_steps;
+  out.id = flow_id;
+  out.executed = true;
+  out.ok = step_ok;
+  out.duration_ms = fms;
+  out.step_count = steps;
+  out.error = step_ok ? "" : err_msg;
+  total_steps.fetch_add(steps);
+  if (step_ok) {
+    passed.fetch_add(1);
+  } else {
+    failed.fetch_add(1);
+    std::lock_guard<std::mutex> lk(err_mu);
+    if (first_err.empty()) {
+      first_err = "flow #" + std::to_string(idx) + ": " + err_msg;
+    }
+  }
 }
 
 static int cmd_cdp_batch(const std::string& plan_path) {
   auto total_t0 = Clock::now();
   bool ok = false;
-  std::string raw = read_file_bytes(plan_path, ok);
+  std::string raw = read_input_bytes(plan_path, ok);
   Json plan;
   if (!ok || !parse_json(raw, plan) || !plan.is_obj()) {
     std::printf("{\"ok\":false,\"error\":\"invalid plan json\"}\n");
@@ -1205,7 +1500,27 @@ static int cmd_cdp_batch(const std::string& plan_path) {
   std::string url = plan.str("url");
   std::string browser_bin = plan.str("browserBin");
   std::string runtime_script = plan.str("runtimeScript");
-  int num_browsers = std::max(1, static_cast<int>(plan.i64("browsers", 1)));
+  std::string ready_expr = plan.str("readyExpression", "document.readyState !== 'loading'");
+  int64_t ready_timeout_ms = std::max<int64_t>(50, plan.i64("readyTimeoutMs", 10000));
+  std::string isolation = plan.str("contextIsolation", "hydrated");
+  std::string hydrated_reset_script = plan.str("hydratedResetScript", "");
+  int64_t bail = plan.i64("bail", 0);
+  bool add_no_startup_window = plan.boolean("addNoStartupWindow", true);
+
+  std::vector<std::string> attached_ws_urls;
+  if (const Json* cu = plan.get("cdpUrls"); cu && cu->is_arr()) {
+    for (const auto& item : cu->as_arr()) {
+      if (item.is_str() && !item.as_str().empty()) attached_ws_urls.push_back(item.as_str());
+    }
+  }
+  std::string single_cdp = plan.str("cdpUrl", "");
+  if (attached_ws_urls.empty() && !single_cdp.empty()) {
+    attached_ws_urls.push_back(single_cdp);
+  }
+  bool owns_browsers = attached_ws_urls.empty();
+
+  int num_browsers = owns_browsers ? std::max(1, static_cast<int>(plan.i64("browsers", 1)))
+                                   : static_cast<int>(attached_ws_urls.size());
   int num_workers = std::max(1, static_cast<int>(plan.i64("workers", 16)));
   std::vector<std::string> extra_args;
   if (const Json* ba = plan.get("browserArgs"); ba && ba->is_arr()) {
@@ -1219,27 +1534,32 @@ static int cmd_cdp_batch(const std::string& plan_path) {
     return 1;
   }
   const auto& flows = flows_node->as_arr();
+  std::vector<int64_t> flow_ids;
+  std::vector<std::string> flow_urls;
   std::vector<std::string> flow_exprs;
-  flow_exprs.reserve(flows.size());
   std::vector<size_t> flow_step_counts;
+  flow_ids.reserve(flows.size());
+  flow_urls.reserve(flows.size());
+  flow_exprs.reserve(flows.size());
   flow_step_counts.reserve(flows.size());
-  for (const auto& f : flows) {
+  for (size_t i = 0; i < flows.size(); ++i) {
+    const auto& f = flows[i];
+    flow_ids.push_back(f.i64("id", static_cast<int64_t>(i)));
+    flow_urls.push_back(f.str("url", url));
     flow_exprs.push_back(f.str("evalExpr"));
     flow_step_counts.push_back(static_cast<size_t>(f.i64("stepCount", 0)));
   }
 
-  // Spawn B browsers in parallel.
-  auto launch_t0 = Clock::now();
-  std::vector<SpawnedBrowser> browsers(static_cast<size_t>(num_browsers));
+  std::vector<SpawnedBrowser> browsers;
+  std::vector<std::string> ws_endpoints;
   std::string base_tmp = "/tmp/spana-ftlc-cdp-" + std::to_string(::getpid());
   std::error_code ec;
-  fs::create_directories(base_tmp, ec);
+  double launch_ms = 0.0;
 
   auto cleanup_browsers = [&] {
+    if (!owns_browsers) return;
     for (auto& b : browsers) {
-      if (b.pid > 0) {
-        ::kill(b.pid, SIGTERM);
-      }
+      if (b.pid > 0) ::kill(b.pid, SIGTERM);
     }
     for (auto& b : browsers) {
       if (b.pid > 0) {
@@ -1256,40 +1576,53 @@ static int cmd_cdp_batch(const std::string& plan_path) {
     fs::remove_all(base_tmp, ec);
   };
 
-  for (int i = 0; i < num_browsers; ++i) {
-    std::string udd = base_tmp + "/b" + std::to_string(i);
-    fs::create_directories(udd, ec);
-    browsers[static_cast<size_t>(i)].user_data_dir = udd;
-    std::string udd_arg = "--user-data-dir=" + udd;
-    std::vector<std::string> argv_strs = {browser_bin, "--remote-debugging-port=0", udd_arg,
-                                          "--no-startup-window"};
-    for (const auto& a : extra_args) argv_strs.push_back(a);
-    std::vector<char*> argv;
-    for (auto& s : argv_strs) argv.push_back(s.data());
-    argv.push_back(nullptr);
-    pid_t pid = ::fork();
-    if (pid == 0) {
-      int devnull = ::open("/dev/null", O_WRONLY);
-      if (devnull >= 0) {
-        ::dup2(devnull, STDOUT_FILENO);
-        ::dup2(devnull, STDERR_FILENO);
-        ::close(devnull);
+  if (owns_browsers) {
+    auto launch_t0 = Clock::now();
+    browsers.resize(static_cast<size_t>(num_browsers));
+    fs::create_directories(base_tmp, ec);
+
+    for (int i = 0; i < num_browsers; ++i) {
+      std::string udd = base_tmp + "/b" + std::to_string(i);
+      fs::create_directories(udd, ec);
+      browsers[static_cast<size_t>(i)].user_data_dir = udd;
+      std::string udd_arg = "--user-data-dir=" + udd;
+      std::vector<std::string> argv_strs = {browser_bin, "--remote-debugging-port=0", udd_arg};
+      if (add_no_startup_window) argv_strs.push_back("--no-startup-window");
+      for (const auto& a : extra_args) argv_strs.push_back(a);
+      std::vector<char*> argv;
+      for (auto& s : argv_strs) argv.push_back(s.data());
+      argv.push_back(nullptr);
+      pid_t pid = ::fork();
+      if (pid == 0) {
+        int devnull = ::open("/dev/null", O_WRONLY);
+        if (devnull >= 0) {
+          ::dup2(devnull, STDOUT_FILENO);
+          ::dup2(devnull, STDERR_FILENO);
+          ::close(devnull);
+        }
+        ::execv(browser_bin.c_str(), argv.data());
+        ::_exit(127);
       }
-      ::execv(browser_bin.c_str(), argv.data());
-      ::_exit(127);
+      browsers[static_cast<size_t>(i)].pid = pid;
     }
-    browsers[static_cast<size_t>(i)].pid = pid;
+
+    ws_endpoints.reserve(static_cast<size_t>(num_browsers));
+    for (int i = 0; i < num_browsers; ++i) {
+      auto& b = browsers[static_cast<size_t>(i)];
+      if (!wait_for_active_port(b.user_data_dir + "/DevToolsActivePort", b.ws_url, 15000)) {
+        cleanup_browsers();
+        std::printf("{\"ok\":false,\"error\":\"browser %d did not publish DevToolsActivePort\"}\n",
+                    i);
+        return 1;
+      }
+      ws_endpoints.push_back(b.ws_url);
+    }
+    launch_ms = std::chrono::duration<double, std::milli>(Clock::now() - launch_t0).count();
+  } else {
+    ws_endpoints = attached_ws_urls;
   }
 
-  for (int i = 0; i < num_browsers; ++i) {
-    auto& b = browsers[static_cast<size_t>(i)];
-    if (!wait_for_active_port(b.user_data_dir + "/DevToolsActivePort", b.ws_url, 15000)) {
-      cleanup_browsers();
-      std::printf("{\"ok\":false,\"error\":\"browser %d did not publish DevToolsActivePort\"}\n", i);
-      return 1;
-    }
-  }
-  double launch_ms = std::chrono::duration<double, std::milli>(Clock::now() - launch_t0).count();
+  int active_workers = std::max(1, std::min(num_workers, static_cast<int>(std::max<size_t>(1, flow_exprs.size()))));
 
   // Execute flows across worker threads sharing B browser WS endpoints.
   auto run_t0 = Clock::now();
@@ -1302,11 +1635,12 @@ static int cmd_cdp_batch(const std::string& plan_path) {
   std::mutex dur_mu;
   std::vector<double> flow_durs;
   flow_durs.reserve(flow_exprs.size());
+  std::vector<FlowOutcome> outcomes(flow_exprs.size());
 
   std::vector<std::thread> workers;
-  workers.reserve(static_cast<size_t>(num_workers));
-  for (int w = 0; w < num_workers; ++w) {
-    std::string bws = browsers[static_cast<size_t>(w % num_browsers)].ws_url;
+  workers.reserve(static_cast<size_t>(active_workers));
+  for (int w = 0; w < active_workers; ++w) {
+    std::string bws = ws_endpoints[static_cast<size_t>(w % ws_endpoints.size())];
     workers.emplace_back([&, w, bws] {
       WsClient ws;
       if (!ws.connect_url(bws)) {
@@ -1315,100 +1649,190 @@ static int cmd_cdp_batch(const std::string& plan_path) {
         return;
       }
       int64_t next_id = 1;
-      Json t_res = ws.cdp_call(next_id++, "Target.createTarget", "{\"url\":\"about:blank\"}");
-      std::string target_id;
-      if (const Json* r = t_res.get("result")) target_id = r->str("targetId");
-      if (target_id.empty()) {
-        std::lock_guard<std::mutex> lk(err_mu);
-        if (first_err.empty()) first_err = "worker " + std::to_string(w) + " createTarget failed";
-        return;
-      }
-      Json a_res = ws.cdp_call(next_id++, "Target.attachToTarget",
-                               "{\"targetId\":" + json_escape(target_id) + ",\"flatten\":true}");
-      std::string sid;
-      if (const Json* r = a_res.get("result")) sid = r->str("sessionId");
-      if (sid.empty()) {
-        std::lock_guard<std::mutex> lk(err_mu);
-        if (first_err.empty()) first_err = "worker " + std::to_string(w) + " attachToTarget failed";
-        return;
-      }
-      ws.cdp_call(next_id++, "Page.navigate", "{\"url\":" + json_escape(url) + "}", sid);
-
-      // Wait until the app shell & window.__spanaBoot exist.
-      bool ready = false;
-      for (int attempt = 0; attempt < 200; ++attempt) {
-        Json chk = ws.cdp_call(
-            next_id++, "Runtime.evaluate",
-            "{\"expression\":\"typeof window.__spanaBoot === 'function'\",\"returnByValue\":true}",
-            sid);
-        if (const Json* r = chk.get("result")) {
-          if (const Json* v = r->get("result")) {
-            if (v->boolean("value", false)) {
-              ready = true;
-              break;
-            }
-          }
-        }
-        std::this_thread::sleep_for(std::chrono::milliseconds(1));
-      }
-      if (!ready) {
-        std::lock_guard<std::mutex> lk(err_mu);
-        if (first_err.empty()) first_err = "worker " + std::to_string(w) + " page never ready";
-        return;
-      }
-
-      // Inject Spana runtime once per worker target.
-      ws.cdp_call(next_id++, "Runtime.evaluate",
-                  "{\"expression\":" + json_escape(runtime_script) + ",\"returnByValue\":true}",
-                  sid);
-
       std::vector<double> local_durs;
-      while (true) {
-        size_t idx = next_flow.fetch_add(1);
-        if (idx >= flow_exprs.size()) break;
-        auto ft0 = Clock::now();
-        Json eval_res = ws.cdp_call(
-            next_id++, "Runtime.evaluate",
-            "{\"expression\":" + json_escape(flow_exprs[idx]) +
-                ",\"awaitPromise\":true,\"returnByValue\":true}",
-            sid);
-        double fms = std::chrono::duration<double, std::milli>(Clock::now() - ft0).count();
-        local_durs.push_back(fms);
-        bool step_ok = false;
-        size_t sc = 0;
-        std::string err_msg;
-        if (const Json* r = eval_res.get("result")) {
-          if (const Json* v = r->get("result")) {
-            if (const Json* val = v->get("value"); val && val->is_obj()) {
-              step_ok = val->boolean("ok", false);
-              if (const Json* st = val->get("steps"); st && st->is_arr()) sc = st->as_arr().size();
-              if (!step_ok) err_msg = val->str("error", "batch returned ok=false");
-            } else {
-              err_msg = "non-object batch value";
+
+      if (isolation == "fresh") {
+        while (true) {
+          if (bail > 0 && failed.load() >= static_cast<size_t>(bail)) break;
+          size_t idx = next_flow.fetch_add(1);
+          if (idx >= flow_exprs.size()) break;
+          auto ft0 = Clock::now();
+          Json bc_res = ws.cdp_call(next_id++, "Target.createBrowserContext", "{}");
+          std::string bc_id;
+          if (const Json* r = bc_res.get("result")) bc_id = r->str("browserContextId");
+          std::string t_params =
+              bc_id.empty() ? "{\"url\":\"about:blank\"}"
+                            : "{\"url\":\"about:blank\",\"browserContextId\":" +
+                                  json_escape(bc_id) + "}";
+          Json t_res = ws.cdp_call(next_id++, "Target.createTarget", t_params);
+          std::string target_id;
+          if (const Json* r = t_res.get("result")) target_id = r->str("targetId");
+          if (target_id.empty()) {
+            if (!bc_id.empty()) {
+              ws.cdp_call(next_id++, "Target.disposeBrowserContext",
+                          "{\"browserContextId\":" + json_escape(bc_id) + "}");
             }
+            outcomes[idx] = FlowOutcome{flow_ids[idx], true, false, 0.0, flow_step_counts[idx],
+                                        "createTarget failed"};
+            failed.fetch_add(1);
+            continue;
+          }
+          Json a_res = ws.cdp_call(next_id++, "Target.attachToTarget",
+                                   "{\"targetId\":" + json_escape(target_id) + ",\"flatten\":true}");
+          std::string sid;
+          if (const Json* r = a_res.get("result")) sid = r->str("sessionId");
+          if (sid.empty()) {
+            if (!bc_id.empty()) {
+              ws.cdp_call(next_id++, "Target.disposeBrowserContext",
+                          "{\"browserContextId\":" + json_escape(bc_id) + "}");
+            } else {
+              ws.cdp_call(next_id++, "Target.closeTarget",
+                          "{\"targetId\":" + json_escape(target_id) + "}");
+            }
+            outcomes[idx] = FlowOutcome{flow_ids[idx], true, false, 0.0, flow_step_counts[idx],
+                                        "attachToTarget failed"};
+            failed.fetch_add(1);
+            continue;
+          }
+          ws.cdp_call(next_id++, "Page.enable", "{}", sid);
+          if (!runtime_script.empty()) {
+            ws.cdp_call(next_id++, "Page.addScriptToEvaluateOnNewDocument",
+                        "{\"source\":" + json_escape(runtime_script) + "}", sid);
+          }
+          ws.cdp_call(next_id++, "Page.navigate",
+                      "{\"url\":" + json_escape(flow_urls[idx]) + "}", sid);
+          bool ready = wait_for_ready(ws, next_id, sid, ready_expr, ready_timeout_ms);
+          if (!ready) {
+            double fms = std::chrono::duration<double, std::milli>(Clock::now() - ft0).count();
+            local_durs.push_back(fms);
+            outcomes[idx] = FlowOutcome{flow_ids[idx], true, false, fms, flow_step_counts[idx],
+                                        "page never ready"};
+            failed.fetch_add(1);
+            std::lock_guard<std::mutex> lk(err_mu);
+            if (first_err.empty()) first_err = "flow #" + std::to_string(idx) + ": page never ready";
           } else {
-            err_msg = "missing result.result";
+            Json eval_res = ws.cdp_call(
+                next_id++, "Runtime.evaluate",
+                "{\"expression\":" + json_escape(flow_exprs[idx]) +
+                    ",\"awaitPromise\":true,\"returnByValue\":true}",
+                sid);
+            double fms = std::chrono::duration<double, std::milli>(Clock::now() - ft0).count();
+            local_durs.push_back(fms);
+            record_eval_outcome(eval_res, fms, flow_step_counts[idx], flow_ids[idx], outcomes[idx],
+                                passed, failed, total_steps, err_mu, first_err, idx);
           }
-        } else {
-          err_msg = "missing result";
+          if (!bc_id.empty()) {
+            ws.cdp_call(next_id++, "Target.disposeBrowserContext",
+                        "{\"browserContextId\":" + json_escape(bc_id) + "}");
+          } else {
+            ws.cdp_call(next_id++, "Target.closeTarget",
+                        "{\"targetId\":" + json_escape(target_id) + "}");
+          }
         }
-        total_steps.fetch_add(sc > 0 ? sc : flow_step_counts[idx]);
-        if (step_ok) {
-          passed.fetch_add(1);
-        } else {
-          failed.fetch_add(1);
-          std::lock_guard<std::mutex> lk(err_mu);
-          if (first_err.empty()) {
-            first_err = "flow #" + std::to_string(idx) + ": " + err_msg;
+      } else {
+        std::string bc_id;
+        if (isolation == "hot-cache") {
+          Json bc_res = ws.cdp_call(next_id++, "Target.createBrowserContext", "{}");
+          if (const Json* r = bc_res.get("result")) bc_id = r->str("browserContextId");
+        }
+        std::string t_params =
+            bc_id.empty()
+                ? "{\"url\":\"about:blank\"}"
+                : "{\"url\":\"about:blank\",\"browserContextId\":" + json_escape(bc_id) + "}";
+        Json t_res = ws.cdp_call(next_id++, "Target.createTarget", t_params);
+        std::string target_id;
+        if (const Json* r = t_res.get("result")) target_id = r->str("targetId");
+        if (target_id.empty()) {
+          if (!bc_id.empty()) {
+            ws.cdp_call(next_id++, "Target.disposeBrowserContext",
+                        "{\"browserContextId\":" + json_escape(bc_id) + "}");
           }
+          std::lock_guard<std::mutex> lk(err_mu);
+          if (first_err.empty()) first_err = "worker " + std::to_string(w) + " createTarget failed";
+          return;
+        }
+        Json a_res = ws.cdp_call(next_id++, "Target.attachToTarget",
+                                 "{\"targetId\":" + json_escape(target_id) + ",\"flatten\":true}");
+        std::string sid;
+        if (const Json* r = a_res.get("result")) sid = r->str("sessionId");
+        if (sid.empty()) {
+          if (!bc_id.empty()) {
+            ws.cdp_call(next_id++, "Target.disposeBrowserContext",
+                        "{\"browserContextId\":" + json_escape(bc_id) + "}");
+          } else {
+            ws.cdp_call(next_id++, "Target.closeTarget",
+                        "{\"targetId\":" + json_escape(target_id) + "}");
+          }
+          std::lock_guard<std::mutex> lk(err_mu);
+          if (first_err.empty())
+            first_err = "worker " + std::to_string(w) + " attachToTarget failed";
+          return;
+        }
+
+        std::string current_url;
+        bool has_run_flow = false;
+        while (true) {
+          if (bail > 0 && failed.load() >= static_cast<size_t>(bail)) break;
+          size_t idx = next_flow.fetch_add(1);
+          if (idx >= flow_exprs.size()) break;
+          const std::string& flow_url = flow_urls[idx];
+          auto ft0 = Clock::now();
+          bool need_nav = (isolation == "hot-cache") || !has_run_flow || (flow_url != current_url);
+          if (isolation == "hot-cache") {
+            ws.cdp_call(next_id++, "Network.clearBrowserCookies", "{}", sid);
+          }
+          if (need_nav) {
+            ws.cdp_call(next_id++, "Page.navigate", "{\"url\":" + json_escape(flow_url) + "}", sid);
+            if (!wait_for_ready(ws, next_id, sid, ready_expr, ready_timeout_ms)) {
+              double fms = std::chrono::duration<double, std::milli>(Clock::now() - ft0).count();
+              local_durs.push_back(fms);
+              outcomes[idx] = FlowOutcome{flow_ids[idx], true, false, fms, flow_step_counts[idx],
+                                          "page never ready"};
+              failed.fetch_add(1);
+              std::lock_guard<std::mutex> lk(err_mu);
+              if (first_err.empty()) {
+                first_err = "flow #" + std::to_string(idx) + ": page never ready";
+              }
+              continue;
+            }
+            if (!runtime_script.empty()) {
+              ws.cdp_call(next_id++, "Runtime.evaluate",
+                          "{\"expression\":" + json_escape(runtime_script) +
+                              ",\"returnByValue\":true}",
+                          sid);
+            }
+            current_url = flow_url;
+          } else if (has_run_flow && !hydrated_reset_script.empty()) {
+            ws.cdp_call(next_id++, "Runtime.evaluate",
+                        "{\"expression\":" + json_escape(hydrated_reset_script) +
+                            ",\"awaitPromise\":true,\"returnByValue\":true}",
+                        sid);
+          }
+          has_run_flow = true;
+
+          Json eval_res = ws.cdp_call(
+              next_id++, "Runtime.evaluate",
+              "{\"expression\":" + json_escape(flow_exprs[idx]) +
+                  ",\"awaitPromise\":true,\"returnByValue\":true}",
+              sid);
+          double fms = std::chrono::duration<double, std::milli>(Clock::now() - ft0).count();
+          local_durs.push_back(fms);
+          record_eval_outcome(eval_res, fms, flow_step_counts[idx], flow_ids[idx], outcomes[idx],
+                              passed, failed, total_steps, err_mu, first_err, idx);
+        }
+        if (!bc_id.empty()) {
+          ws.cdp_call(next_id++, "Target.disposeBrowserContext",
+                      "{\"browserContextId\":" + json_escape(bc_id) + "}");
+        } else {
+          ws.cdp_call(next_id++, "Target.closeTarget",
+                      "{\"targetId\":" + json_escape(target_id) + "}");
         }
       }
+
       {
         std::lock_guard<std::mutex> lk(dur_mu);
         flow_durs.insert(flow_durs.end(), local_durs.begin(), local_durs.end());
       }
-      ws.cdp_call(next_id++, "Target.closeTarget",
-                  "{\"targetId\":" + json_escape(target_id) + "}");
     });
   }
   for (auto& th : workers) th.join();
@@ -1422,17 +1846,27 @@ static int cmd_cdp_batch(const std::string& plan_path) {
   size_t st = total_steps.load();
   double fps = wall_ms > 0 ? (static_cast<double>(p) / (wall_ms / 1000.0)) : 0.0;
   double sps = wall_ms > 0 ? (static_cast<double>(st) / (wall_ms / 1000.0)) : 0.0;
+  bool all_ok = (fl == 0 && (bail > 0 ? p == flow_exprs.size() : p == flow_exprs.size()));
   std::printf(
       "{\"ok\":%s,\"passed\":%zu,\"failed\":%zu,\"totalFlows\":%zu,\"totalSteps\":%zu,"
       "\"browsers\":%d,\"workers\":%d,\"launchMs\":%.2f,\"runMs\":%.2f,\"wallMs\":%.2f,"
       "\"flowsPerSec\":%.1f,\"statesPerSec\":%.1f,\"p50FlowMs\":%.2f,\"p95FlowMs\":%.2f,"
-      "\"maxFlowMs\":%.2f,\"firstError\":%s}\n",
-      (fl == 0 && p == flow_exprs.size()) ? "true" : "false", p, fl, flow_exprs.size(), st,
-      num_browsers, num_workers, launch_ms, run_ms, wall_ms, fps, sps, median_ms(flow_durs),
-      p95_ms(flow_durs),
+      "\"maxFlowMs\":%.2f,\"firstError\":%s,\"results\":[",
+      all_ok ? "true" : "false", p, fl, flow_exprs.size(), st, num_browsers, active_workers,
+      launch_ms, run_ms, wall_ms, fps, sps, median_ms(flow_durs), p95_ms(flow_durs),
       flow_durs.empty() ? 0.0 : *std::max_element(flow_durs.begin(), flow_durs.end()),
       json_escape(first_err).c_str());
-  return (fl == 0 && p == flow_exprs.size()) ? 0 : 1;
+  bool first_out = true;
+  for (const auto& o : outcomes) {
+    if (!o.executed) continue;
+    std::printf(
+        "%s{\"id\":%lld,\"ok\":%s,\"durationMs\":%.2f,\"steps\":%zu,\"error\":%s}",
+        first_out ? "" : ",", static_cast<long long>(o.id), o.ok ? "true" : "false", o.duration_ms,
+        o.step_count, json_escape(o.error).c_str());
+    first_out = false;
+  }
+  std::printf("]}\n");
+  return all_ok ? 0 : 1;
 }
 
 int main(int argc, char** argv) {
