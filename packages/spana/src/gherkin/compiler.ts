@@ -461,6 +461,11 @@ function tagsMatch(scenarioTags: string[], expression: string): boolean {
   for (let i = 0; i < expression.length; i++) {
     const char = expression[i];
     const next = expression[i + 1];
+    if (char === "\\" && next === "\\") {
+      current += char;
+      i++;
+      continue;
+    }
     if (char === "\\" && (next === "(" || next === ")")) {
       current += next;
       i++;

@@ -430,6 +430,7 @@ Feature: Outline payloads
       ["@browser(chrome)", ["@browser(chrome)"], 1],
       ["@browser\\(chrome\\) and not @slow", ["@browser(chrome)"], 1],
       ["@browser\\(chrome\\) and not @slow", ["@browser(chrome)", "@slow"], 0],
+      [String.raw`not @browser\\\(chrome\)`, [String.raw`@browser\(chrome)`], 0],
     ] as const) {
       globalRegistry.clear();
       let runs = 0;
