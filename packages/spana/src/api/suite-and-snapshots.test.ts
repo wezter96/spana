@@ -1,5 +1,5 @@
 import { describe, expect, it } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { step, suite, withActiveStepRecorder } from "./suite.js";
@@ -149,6 +149,22 @@ describe("suite() grouping, nested step() & structured snapshots", () => {
       expect(updated.updated).toBe(true);
     } finally {
       rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("rejects snapshot extension overrides that escape the snapshots directory", () => {
+    const root = mkdtempSync(join(tmpdir(), "spana-snapshot-path-"));
+    try {
+      const snapshotsDir = join(root, "snapshots");
+      expect(() =>
+        matchDataSnapshot("actual", "checkout", {
+          snapshotsDir,
+          extension: "/../../escape.txt",
+        }),
+      ).toThrow("outside the snapshots directory");
+      expect(existsSync(join(root, "escape.txt"))).toBe(false);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
     }
   });
 });
