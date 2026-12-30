@@ -79,6 +79,7 @@ export interface ProjectRunnerContext {
   projectDiscoveries: Map<string, Promise<ProjectDiscoveryResult>>;
   shardFlowSet: Map<string, Set<FlowDefinition>> | undefined;
   globalWorkerBudget: number;
+  stepReloadKey?: string | undefined;
 }
 
 function getProjectWorkerLimit(project: ProjectConfig): number | undefined {
@@ -162,6 +163,7 @@ function discoverProjectFlows(
       passWithNoTests: ctx.opts.passWithNoTests ?? true,
       platforms: projPlatforms,
       outputDir: ctx.config.artifacts?.outputDir ?? ctx.resolveFromConfig("./spana-output"),
+      ...ifDefined(ctx.stepReloadKey, (value) => ({ stepReloadKey: value })),
     });
     if (!discovered.ok) return { ok: false, success: discovered.success };
     return { ok: true, matched: filterFlowsForProject(discovered.selectedFlows, project) };
@@ -645,6 +647,7 @@ interface RunProjectsPlanParams {
   executionMode: string;
   resolveFromConfig: (p: string) => string;
   runStartedAt: number;
+  stepReloadKey?: string | undefined;
 }
 
 async function createProjectRunnerContext(
@@ -681,6 +684,7 @@ async function createProjectRunnerContext(
     projectDiscoveries: new Map(),
     shardFlowSet: undefined,
     globalWorkerBudget: Math.max(1, opts.workers ?? config.defaults?.workers ?? 1),
+    ...ifDefined(params.stepReloadKey, (value) => ({ stepReloadKey: value })),
   };
 }
 
