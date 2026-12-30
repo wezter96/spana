@@ -12,6 +12,15 @@ iOS: extract state, evaluate temporal properties, pick a novelty-weighted action
 Inspired by [Antithesis's Bombadil](https://github.com/antithesishq/bombadil), built directly into
 `spana-test` with **zero extra runtime dependencies**.
 
+```mermaid
+flowchart LR
+    A["Extract State (DOM / errors / HTTP)"] --> B{"Check 3-Valued LTL Properties"}
+    B -- "Pass / Pending" --> C["Novelty-Weighted Action Picker"]
+    C --> A
+    B -- "Violated" --> D["ddmin Shrinker"]
+    D --> E["Standalone .flow.ts Regression Test"]
+```
+
 ## 1. Zero-config fuzzing (no spec file needed)
 
 Point `spana fuzz` at any running web app. It immediately enforces four safety invariants — no

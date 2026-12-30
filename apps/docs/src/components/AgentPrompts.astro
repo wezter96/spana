@@ -28,6 +28,8 @@ Follow these steps in order:
    - Keep \`execution.web.contextIsolation: "hot-cache"\` (unless a flow explicitly needs cold HTTP/V8 cache).
    - Tune \`--workers\`, \`--processes\`, and \`--max-contexts-per-browser\` for our CPU count, and add per-worker \`webServer\` or unique test data if flows collide at high concurrency.
    - In CI, add \`--changed-since origin/main\` with \`pathRuleFilter\`, \`--timings\` + \`--shard\`, and \`--bail\`.
+   - For 100+ flow combinatorial matrices, convert deterministic flows to \`flow.batch()\` / \`flowMatrix.batch()\` and run \`npx spana install ftlc\` for automatic native \`spana-ftlc\` execution (with \`--no-ftlc\` JS fallback).
+   - For zero-LLM regression discovery on edge states, run \`npx spana fuzz --url http://127.0.0.1:3000 --steps 200 --export-flow flows/fuzz-repro.flow.ts\`.
 5. Re-run 3 times and report the before/after median wall time and pass rate (must be 100% passing).
 
 Optimization playbook: https://spana.antonwester.se/getting-started/fastest-path/

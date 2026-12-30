@@ -5,10 +5,10 @@
 
 <p align="center">
   <a href="https://raw.githubusercontent.com/wezter96/spana/main/docs/assets/spana-enterprise.mp4">
-    <img src="./docs/assets/spana-enterprise-poster.png" width="100%" alt="Watch the 43.5-second enterprise film. Spana ran 800 web flows with 14,640 steps in 4.49 seconds." />
+    <img src="./docs/assets/spana-enterprise-poster.png" width="100%" alt="Watch the 43.5-second Spana film: enterprise capabilities, startup speed. Spana ran 800 web flows with 14,640 steps in 4.49 seconds." />
   </a>
   <br />
-  <a href="https://raw.githubusercontent.com/wezter96/spana/main/docs/assets/spana-enterprise.mp4"><strong>▶ Watch the enterprise film (43.5 s)</strong></a> ·
+  <a href="https://raw.githubusercontent.com/wezter96/spana/main/docs/assets/spana-enterprise.mp4"><strong>▶ Watch the film (43.5 s)</strong></a> ·
   <a href="#inside-the-film">How we measured it</a> ·
   <a href="https://raw.githubusercontent.com/wezter96/spana/main/docs/assets/spana-launch.mp4">20 s speed reel</a>
 </p>
@@ -133,7 +133,7 @@ npx spana test
 
 ### Inside the film
 
-The [enterprise film](https://raw.githubusercontent.com/wezter96/spana/main/docs/assets/spana-enterprise.mp4) opens with **800 web flows and 14,640 steps**. With a fresh browser context for each flow and a screenshot at every step, Spana finished in **4.49 s** and Playwright in **44.35 s**.
+The [product film](https://raw.githubusercontent.com/wezter96/spana/main/docs/assets/spana-enterprise.mp4) opens with **800 web flows and 14,640 steps**. With a fresh browser context for each flow and a screenshot at every step, Spana finished in **4.49 s** and Playwright in **44.35 s**.
 
 | Web workload                       |    Spana | Playwright | Throughput ratio |
 | ---------------------------------- | -------: | ---------: | ---------------: |

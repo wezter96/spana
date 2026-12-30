@@ -93,7 +93,15 @@ spana test --last-failed
 spana test --result-cache   # SHA-256 skip for unchanged flows
 spana test --strict-cache   # 0-LLM verified replay cache in CI
 
-# 6. Manage persistent warm daemons (Chromium / WDA / UiAutomator2)
+# 6. Native FTLC acceleration for compiled batch suites (auto-used when installed)
+spana install ftlc
+spana test --ftlc           # force native spana-ftlc runner for flow.batch() / flowMatrix.batch()
+spana test --no-ftlc        # bypass spana-ftlc and run JS/TS fallback
+
+# 7. Zero-LLM property-based UI fuzzing (auto-shrinks failures to .flow.ts)
+spana fuzz --url http://127.0.0.1:3000 --steps 200 --export-flow flows/fuzz-repro.flow.ts
+
+# 8. Manage persistent warm daemons (Chromium / WDA / UiAutomator2)
 spana daemon status
 spana daemon stop
 ```
@@ -149,6 +157,38 @@ export default testFlow(
 );
 ```
 
+### Compiled Batch Flows (`flow.batch` & `flowMatrix.batch`)
+
+For deterministic DOM flows and combinatorial matrices, declare a static `BatchStepOp[]` plan with `flow.batch()` or `flowMatrix.batch()` so Spana hands the entire run directly to the native `spana-ftlc` binary (`spana install ftlc`, FTLC `0.5.6`) over stdin JSON and falls back transparently to JS/TS Direct CDP (`--no-ftlc`) when absent or incompatible:
+
+```ts
+import { flow, flowMatrix } from "spana-test";
+
+export const single = flow.batch("smoke checkout", { url: "/" }, [
+  { op: "expectVisible", selector: { testID: "cm-title" } },
+  { op: "tap", selector: { testID: "btn-add-context" } },
+  { op: "fill", selector: { testID: "input-ctx-title" }, text: "Spec #1" },
+  { op: "tap", selector: { testID: "btn-save-context" } },
+  { op: "expectText", selector: { testID: "toast" }, text: "Spec #1", exact: false },
+]);
+
+export default flowMatrix.batch(
+  "Context Manager",
+  {
+    axes: {
+      workspace: ["weyland", "tyrell"] as const,
+      role: ["admin", "viewer"] as const,
+    },
+    affinityBy: "workspace",
+  },
+  ({ case: c }) => [
+    { op: "evaluate", label: "bootCase", expr: `window.__spanaBoot(${JSON.stringify(c)})` },
+    { op: "expectVisible", selector: { testID: "cm-title" } },
+    { op: "expectText", selector: { testID: "role-badge" }, text: c.role, exact: true },
+  ],
+);
+```
+
 ---
 
 ## Selector Priority & Dual-Channel Rules
@@ -189,6 +229,10 @@ export default defineConfig({
     ios: { bundleId: "com.example.app", appPath: "./builds/MyApp.app" },
   },
   execution: {
+    ftlc: {
+      enabled: true, // auto-handoff flow.batch() / flowMatrix.batch() to spana-ftlc (0.5.6)
+      browsers: 1, // use 2 for Blood Browser at 16+ workers
+    },
     web: {
       browser: "chromium", // or engine: "cdp" | "lightpanda" with cdpUrl, or wsEndpoint for BrowserStack Automate Web
       headless: true,
@@ -229,6 +273,42 @@ When a flow fails, decide first whether the bug is in the **test** or in the **a
 3. **Fix hydration / overlay races in the app** when taps wait on obscured overlays or fire before client state boots — set `window.__SPANA_APP_READY__ = true` once hydration/auth settles (Spana automatically awaits it) and guard async tab/filter fetches with `AbortController` or a request sequence counter so stale responses cannot overwrite newer UI state.
 4. **Fix accessibility violations in the app** when `spana_assert_accessible` / `toPassAccessibilityAudit()` reports WCAG failures — repair missing `aria-label`s, `<label htmlFor>`, button semantics, and color contrast in the component source rather than excluding rules.
 5. **Eliminate flaky test setup** — use `app.fill()` (atomic 1-RTT clear+type), `definePersona()` / `PersonaAuthCache` / `createApiFixture()` instead of repeated UI login, `execution.web.engine: "auto"` (Direct CDP with automatic OOPIF iframe support), `artifacts.video: "retain-on-failure"` + `artifacts.playback: true` for visual debugging, and always run `spana validate` before `spana test`.
+
+---
+
+## Property Fuzzing (`spana fuzz`)
+
+Run zero-LLM property-based UI exploration without authoring a script first. `spana fuzz` checks four built-in invariants (no uncaught page errors, no `console.error`, no HTTP 5xx, no broken images), picks novelty-weighted actions inside the start origin, and shrinks violations with delta debugging (`ddmin`) into a runnable `.flow.ts` regression file:
+
+```bash
+spana fuzz --url http://127.0.0.1:3000 --steps 200 --duration 30000 --export-flow flows/fuzz-repro.flow.ts
+```
+
+For domain rules and temporal liveness checks (`always`, `never`, `eventually().within()`, `next`, `until`), author a `.fuzz.ts` spec using `spana-test/fuzz`:
+
+```ts
+import { always, defineFuzzSpec, eventually, extract, now, weighted } from "spana-test/fuzz";
+
+const total = extract("total", (s) => Number(s.custom["total"] ?? 0));
+const status = extract("status", (s) => String(s.custom["status"] ?? "idle"));
+
+export default defineFuzzSpec({
+  name: "shop-invariants",
+  extractors: [total, status],
+  properties: {
+    "cart-total-non-negative": always(() => total.current >= 0),
+    "checkout-settles": always(() =>
+      now(() => status.current === "submitting").implies(
+        eventually(() => status.current === "idle").within(1, "seconds"),
+      ),
+    ),
+  },
+  actions: weighted([
+    [5, { kind: "tap", selector: { testID: "add" } }],
+    [2, { kind: "tap", selector: { testID: "checkout" } }],
+  ]),
+});
+```
 
 ---
 
@@ -576,6 +656,18 @@ export default defineConfig({
 
 ## Choosing a run mode (fastest first)
 
+```mermaid
+flowchart TD
+    S["Run E2E suite"] --> Q1{"Only changed flows?"}
+    Q1 -- "yes" --> R1["--changed-since + filters / --result-cache"]
+    Q1 -- "no" --> Q2{"100+ static web matrix?"}
+    Q2 -- "yes" --> R2["flowMatrix.batch() + spana install ftlc"]
+    Q2 -- "no" --> Q3{"Target platform?"}
+    Q3 -- "Web" --> R3["Direct CDP hot-cache + --virtual-clock"]
+    Q3 -- "Hybrid / Desktop" --> R4["spana-bridge (loopback auth)"]
+    Q3 -- "Android / iOS" --> R5["Lean Agent / apksim / spana-ios-hid / agent-sim"]
+```
+
 Use the first option that fits your suite. Fall back to the next row only when the "Does not apply
 when" column matches you.
 
@@ -614,7 +706,7 @@ app together, and do not commit or include the token in a production build.
 Measured on the 40-flow cross-platform benchmark (Linux x64, 4 workers, Chrome 147): Spana Direct
 CDP **`hot-cache` 1,065 ms** (2.20× Playwright), **`fresh` 2,110 ms** (1.11× Playwright),
 **`hydrated`\* 933 ms** (2.51× Playwright) vs Playwright Test 2,340 ms and WebdriverIO 4,126 ms.
-See the [comparison page](/compare/) and [enterprise reproducibility guide](https://github.com/wezter96/spana/blob/main/benchmarks/enterprise-repro/README.md)
+See the [comparison page](/compare/) and [benchmark reproducibility guide](https://github.com/wezter96/spana/blob/main/benchmarks/enterprise-repro/README.md)
 for every host, mode, and raw run.
 
 ---
@@ -1283,6 +1375,15 @@ iOS: extract state, evaluate temporal properties, pick a novelty-weighted action
 
 Inspired by [Antithesis's Bombadil](https://github.com/antithesishq/bombadil), built directly into
 `spana-test` with **zero extra runtime dependencies**.
+
+```mermaid
+flowchart LR
+    A["Extract State (DOM / errors / HTTP)"] --> B{"Check 3-Valued LTL Properties"}
+    B -- "Pass / Pending" --> C["Novelty-Weighted Action Picker"]
+    C --> A
+    B -- "Violated" --> D["ddmin Shrinker"]
+    D --> E["Standalone .flow.ts Regression Test"]
+```
 
 ## 1. Zero-config fuzzing (no spec file needed)
 
@@ -3541,27 +3642,63 @@ Measured on Linux x64 (`AMD Ryzen 9 9950X3D`, 32 threads, Bun 1.5.0; raw data in
 | Desktop persistent NDJSON daemon (50 ops, mock worker)              |         207.14 ms (cold spawns) |                                             **12.67 ms** |             **16.35×** |
 | `apksim` keep-alive TCP (100 cmds, mock server)                     |             6.66 ms (ephemeral) |                                              **1.38 ms** |              **4.83×** |
 
-## 5. FTLC `0.4.22` Optional Static Accelerator & Ceiling Ladder
+## 5. FTLC `0.5.6` Native Batch API & Ceiling Ladder
 
-Spana tested [`rysana-os/ftlc`](https://github.com/rysana-os/ftlc) (`packages/spana-ftlc/`, wrapped
-optionally by `src/core/ftlc-accel.ts`). Raw data in
-[`benchmarks/ftlc-ceiling/`](https://github.com/wezter96/spana/tree/main/benchmarks/ftlc-ceiling):
+Spana integrates [`rysana-os/ftlc`](https://github.com/rysana-os/ftlc) (`packages/spana-ftlc/`,
+installed via `spana install ftlc` and invoked automatically by `src/cli/ftlc-runner.ts` over stdin
+JSON for `flow.batch()` and `flowMatrix.batch()`). Full raw JSON lives in
+[`benchmarks/ftlc-ceiling/`](https://github.com/wezter96/spana/tree/main/benchmarks/ftlc-ceiling).
 
-- **Compile time:** FTLC compiled the full C++23 accelerator in **44 ms** (251 KB static ELF), vs
+### Live 2026-12-30 native API results (`flowMatrix.batch()`, 800 flows / `14,640` ops, `hydrated`)
+
+**Linux x64 — AMD Ryzen 7 255 (`16t`), Blood Browser `0.1.12`, FTLC `0.5.6`** (`spana-ftlc` compiled in
+`67 ms` to a `285K` static ELF; `800/800` pass across all rows):
+
+| Mode                      | Workers / Browsers | Raw runs (ms)         |          Median | Runner median / best | Speedup vs `--no-ftlc` |
+| ------------------------- | ------------------ | --------------------- | --------------: | -------------------: | ---------------------: |
+| `--no-ftlc` (JS fallback) | `8w / 1b`          | 1,739 / 1,663 / 1,721 |    **1,721 ms** |             1,526 ms |                  1.00× |
+| `--ftlc` (`spana-ftlc`)   | `8w / 1b`          | 1,303 / 1,140 / 1,403 |    **1,303 ms** |             1,112 ms |              **1.32×** |
+| `--no-ftlc` (JS fallback) | `16w / 1b`         | 1,688 / 1,339 / 1,255 |    **1,339 ms** |             1,157 ms |                  1.00× |
+| `--ftlc` (`spana-ftlc`)   | `16w / 1b`         | 1,082 / 1,069 / 1,049 |    **1,069 ms** |               907 ms |              **1.25×** |
+| `--ftlc` (`spana-ftlc`)   | `16w / 2b`         | 982 / 927             |    **954.5 ms** |        785 ms (best) |              **1.40×** |
+| Warm `--result-cache`     | `16w / 1b`         | 199 (seed: 1,237)     |      **199 ms** |                 0 ms |              **6.22×** |
+| Raw `cdp-batch` (Rung B)  | `8w / 1b`          | 893.16                |   **893.16 ms** |        869.12 ms run |          895.7 flows/s |
+| Raw `cdp-batch` (Rung B)  | `16w / 1b`         | 800.13                |   **800.13 ms** |        769.78 ms run |          999.8 flows/s |
+| Raw `cdp-batch` (Rung B)  | `16w / 2b`         | 794.35                |   **794.35 ms** |        762.89 ms run |        1,007.1 flows/s |
+| Raw `cdp-batch` (Rung C)  | `8w / 1b`          | 1,053.01              | **1,053.01 ms** |      1,030.37 ms run |          759.7 flows/s |
+| Raw `cdp-batch` (Rung C)  | `16w / 1b`         | 1,105.58              | **1,105.58 ms** |      1,084.00 ms run |          723.6 flows/s |
+
+**macOS arm64 — Apple M4 Pro (`12c`, macOS 27.3), `chrome-headless-shell 159.0.8154.59`, FTLC `0.5.6`**
+(`hasFtlSha256: true`, `hasNeon: false` scalar SIMD fallback; `800/800` pass across all rows):
+
+| Mode                      | Workers / Browsers | Raw runs (ms)         |       Median | Runner median | Speedup vs `--no-ftlc` |
+| ------------------------- | ------------------ | --------------------- | -----------: | ------------: | ---------------------: |
+| `--no-ftlc` (JS fallback) | `12w / 1b`         | 1,685 / 1,624 / 1,729 | **1,685 ms** |      1,380 ms |                  1.00× |
+| `--ftlc` (`spana-ftlc`)   | `12w / 1b`         | 1,236 / 1,450 / 1,310 | **1,310 ms** |      1,081 ms |              **1.29×** |
+| `--ftlc` (`spana-ftlc`)   | `12w / 2b`         | 1,485 / 1,293         | **1,389 ms** |             — |              **1.21×** |
+| Warm `--result-cache`     | `12w / 1b`         | 150 (seed: 1,358)     |   **150 ms** |          0 ms |              **9.05×** |
+
+1080p raw-RGBA 40-iteration medians on FTLC `0.5.6`: Linux AVX-512 identical **`0.086 ms`**, 1% AVX2
+**`0.300 ms`**, 1% AVX-512 **`0.302 ms`**, fast4 AVX2+dHash **`0.218 ms`**, annotate **`0.349 ms`**;
+M4 Pro scalar fallback identical **`1.610 ms`**, 1% **`1.651 ms`**, annotate **`0.187 ms`**.
+
+### Historical 2026-12-26 FTLC `0.4.22` compiler & ceiling baseline (`AMD Ryzen 9 9950X3D`, `32t`)
+
+Recorded on `loadAvg 78 → 70` before the native `flowMatrix.batch()` API existed:
+
+- **Compile time:** FTLC `0.4.22` compiled the C++23 accelerator in **44 ms** (251 KB static ELF), vs
   Clang++ `2,570 ms` (58.4× slower) and G++ `3,245 ms` (73.8× slower).
 - **1080p raw-RGBA diff (~1% changed):** FTLC AVX-512 **`0.161 ms`** / FTLC-PGO AVX2 **`0.208 ms`**
   vs Clang++ `0.761–1.064 ms`, G++ `0.557–0.631 ms`, and Rust `spana-native` **`0.400 ms`** (down
   from `0.438 ms` after backporting the 64-byte chunk skip into `packages/spana-native`).
 - **800-flow cold-process cache check (80 unique files):** **`9.24 ms`** median wall (`6.41 ms`
   internal, `800/800 allHit: true`) via parallel `<ftl/sha256.h>`, vs `114 ms` in Bun CLI.
-- **800-flow / 16,240-state Blood Browser ceiling ladder** (same run, shared-host `loadAvg 78 → 70`):
-  - Bun Spana CLI (`w=16, ctx=8`): **`1,582 ms`** (`800/800`).
-  - FTLC `cdp-batch` + Bun SQLite/SSE server (`b=4, w=16`): **`854.08 ms`** (`17,141.3 ops/s`).
-  - FTLC `cdp-batch` + FTLC native HTTP/CRUD/SSE server (`b=1, w=16`): **`768.07 ms`**
-    (`19,060.7 ops/s`, `launchMs: 8.84 ms`).
-- **Why FTLC is an optional sidecar (not replacing Rust):** FTLC produces static executables only
-  (no `.so`/`.dylib`/`.dll` for `bun:ffi`), and only `x64-linux` is marked stable. Spana keeps Rust
-  for cross-platform in-process FFI and uses FTLC strictly as an optional accelerator.
+- **800-flow / 16,240-state Blood Browser ceiling ladder:** Bun CLI (`w=16, ctx=8`) **`1,582 ms`**;
+  FTLC `cdp-batch` + Bun server (`b=4, w=16`) **`854.08 ms`**; FTLC `cdp-batch` + FTLC native server
+  (`b=1, w=16`) **`768.07 ms`** (`19,060.7 ops/s`, `launchMs: 8.84 ms`).
+- **Why FTLC is an optional accelerator (not replacing Rust):** FTLC emits static executables only
+  (no `.so`/`.dylib`/`.dll` for `bun:ffi`). Spana keeps Rust for cross-platform in-process FFI and
+  automatically invokes `spana-ftlc` for compiled batch plans and cache checks when installed.
 
 ---
 
@@ -3771,6 +3908,47 @@ export default flow(
   },
 );
 ```
+
+## Compiled batch flows (`flow.batch` & `flowMatrix.batch`)
+
+For deterministic DOM flows and large combinatorial matrices, declare a static `BatchStepOp[]` plan
+(or `BatchBuilder` callback) with `flow.batch()` or `flowMatrix.batch()`. Spana compiles the plan
+once and automatically hands compatible runs to the native `spana-ftlc` binary (`spana install ftlc`,
+FTLC `0.5.6`) over stdin JSON, falling back transparently to the JS/TS Direct CDP runner (`--no-ftlc`)
+when `spana-ftlc` is absent or a flow uses unsupported options:
+
+```ts
+import { flow, flowMatrix } from "spana-test";
+
+export const smoke = flow.batch("create context", { url: "/" }, [
+  { op: "expectVisible", selector: { testID: "cm-title" } },
+  { op: "tap", selector: { testID: "btn-add-context" } },
+  { op: "fill", selector: { testID: "input-ctx-title" }, text: "Spec #1" },
+  { op: "tap", selector: { testID: "btn-save-context" } },
+  { op: "expectText", selector: { testID: "toast" }, text: "Spec #1", exact: false },
+]);
+
+export default flowMatrix.batch(
+  "Context Manager",
+  {
+    axes: {
+      workspace: ["weyland", "tyrell"] as const,
+      role: ["admin", "viewer"] as const,
+    },
+    affinityBy: "workspace",
+  },
+  ({ case: c }) => [
+    { op: "evaluate", label: "bootCase", expr: `window.__spanaBoot(${JSON.stringify(c)})` },
+    { op: "expectVisible", selector: { testID: "cm-title" } },
+    { op: "expectText", selector: { testID: "role-badge" }, text: c.role, exact: true },
+  ],
+);
+```
+
+Force the native runner with `spana test --ftlc`, bypass it with `--no-ftlc`, or configure
+`execution.ftlc: { enabled: true, browsers: 2 }` (`browsers: 2` helps Blood Browser at 16+ workers;
+keep `1` on Chromium). See
+[High-Scale Matrices, Emulators & Filmstrips](/guides/scale-matrices-and-emulators/).
 
 ## The `app` API
 
@@ -6770,22 +6948,24 @@ spana uses a layered architecture where all logic lives in TypeScript on the hos
 
 ```mermaid
 graph TD
-    A[flow files .flow.ts] --> B[CLI: spana test]
-    B --> C[TestRunner / runner.ts]
-    C --> D[PlatformOrchestrator]
-    D --> E1[Web: Playwright, direct CDP, or Lightpanda]
-    D --> E2[Android: UiAutomator2]
-    D --> E3[iOS: WebDriverAgent]
-    D --> E4[Electron / Electrobun]
-    E1 --> F[Reporter]
+    A["flow() / flow.batch() / flowMatrix.batch()"] --> B["CLI: spana test / spana fuzz"]
+    B --> C["TestRunner / ftlc-runner (spana-ftlc)"]
+    B --> Z["Fuzz Runner (spana-test/fuzz + ddmin)"]
+    C --> D["PlatformOrchestrator"]
+    Z --> D
+    D --> E1["Web: Direct CDP, Blood Browser, Playwright, Lightpanda"]
+    D --> E2["Android: Lean Agent, apksim, UiAutomator2"]
+    D --> E3["iOS: spana-ios-hid, agent-sim, WebDriverAgent"]
+    D --> E4["Electron / Electrobun / O-negative / WASM"]
+    E1 --> F["Reporter"]
     E2 --> F
     E3 --> F
     E4 --> F
-    F --> G1[console]
-    F --> G2[json]
-    F --> G3[junit]
-    F --> G4[html]
-    F --> G5[allure / github]
+    F --> G1["console"]
+    F --> G2["json"]
+    F --> G3["junit"]
+    F --> G4["html"]
+    F --> G5["allure / github"]
 ```
 
 By default, platforms run one after another so each runtime has exclusive access to its simulator, emulator, or browser. They run concurrently when you pass `--parallel`, `--workers`, or `--devices`, or set `parallelPlatforms: true` in config. Within a platform, flows run serially on one worker, or are pulled from a shared queue when the platform has several workers (see [Parallel execution](#parallel-execution)). Results are collected and passed to the configured reporter(s).
@@ -6795,36 +6975,40 @@ By default, platforms run one after another so each runtime has exclusive access
 ```mermaid
 graph TD
     subgraph User API
-        A1["flow() — define test"]
-        A2["app — launch, tap, swipe, type"]
-        A3["expect — toBeVisible, toHaveText, toBeHidden"]
+        A1["flow() / flow.batch() / flowMatrix.batch()"]
+        A2["app - launch, tap, swipe, batch"]
+        A3["expect / spana-test/fuzz (LTL + ddmin)"]
     end
 
-    subgraph Smart Layer [Smart Layer — src/smart/]
-        B1[coordinator.ts — action dispatch]
-        B2[auto-wait.ts — poll until element appears]
-        B3[element-matcher.ts — client-side tree search + centerOf]
+    subgraph Smart Layer ["Smart Layer - src/smart/ + ftlc-runner"]
+        B1["coordinator.ts - action dispatch"]
+        B2["auto-wait.ts - poll until element appears"]
+        B3["element-matcher.ts - client-side tree search + centerOf"]
+        B4["ftlc-runner.ts - spana-ftlc stdin JSON handoff"]
     end
 
-    subgraph Raw Driver [Raw Driver — src/drivers/raw-driver.ts]
-        C[RawDriverService interface]
-        C1[tapAtCoordinate / swipe / inputText]
-        C2[dumpHierarchy — returns raw XML or JSON]
-        C3[launchApp / stopApp / takeScreenshot]
+    subgraph Raw Driver ["Raw Driver - src/drivers/raw-driver.ts"]
+        C["RawDriverService interface"]
+        C1["tapAtCoordinate / swipe / inputText"]
+        C2["dumpHierarchy - raw XML or JSON"]
+        C3["launchApp / stopApp / takeScreenshot"]
     end
 
     subgraph Companion Drivers
-        D1[playwright.ts / cdp-browser.ts — Playwright or direct CDP]
-        D2[uiautomator2/driver.ts — HTTP to APK server]
-        D3[wda/driver.ts — HTTP to XCTest runner]
+        D1["cdp-browser / blood-browser / playwright / lightpanda"]
+        D2["android-agent (Lean Agent) / apksim / uiautomator2"]
+        D3["spana-ios-hid / agent-sim / wda"]
+        D4["o-negative / wasm"]
     end
 
     subgraph Devices
-        E1[Browser / Chromium]
-        E2[Android emulator or device]
-        E3[iOS simulator or device]
+        E1["Browser / Blood Browser / Chromium"]
+        E2["Android emulator, apksim, or device"]
+        E3["iOS simulator, agent-sim, or device"]
+        E4["Native Linux / WASM target"]
     end
 
+    A1 --> B4
     A2 --> B1
     A3 --> B1
     B1 --> B2
@@ -6832,12 +7016,15 @@ graph TD
     B2 --> B3
     B3 --> B1
     B1 --> C1
+    B4 --> D1
     C --> D1
     C --> D2
     C --> D3
+    C --> D4
     D1 --> E1
     D2 --> E2
     D3 --> E3
+    D4 --> E4
 ```
 
 The Smart Layer resolves selectors to elements, derives center coordinates, then calls the thin `RawDriver` interface. The coordinate-level `RawDriver` methods know nothing about selectors. When a driver exposes an optional DOM channel (web drivers, or the in-app `spana-bridge` for webviews), the Smart Layer can resolve and act on selectors inside the page instead (`smart/channel-resolver.ts`).
@@ -7108,7 +7295,7 @@ Without `signing`, spana assumes WDA is already running on the device and only o
 - **`native-bridge` (`src/drivers/native-bridge/` + `native-bridge/SpanaNativeBridge.{swift,kt}`):** optional debug loopback TCP NDJSON bridge for iOS (SwiftUI/UIKit) and Android (Compose/View) delivering sub-millisecond hierarchy walks and 1-RTT `runBatch` without OS AX/XML dumps.
 - **Persistent desktop daemons:** `src/drivers/macos/native-daemon.ts` (`macos-daemon/SpanaMacDaemon.swift`) and `src/drivers/windows/uia-daemon.ts` replace cold `osascript` / PowerShell subprocess spawns with persistent JSON-lines stdio workers (`macos.engine: "auto" | "native"`, `windows.engine: "auto" | "daemon"`).
 - **Persistent `apksim` TCP & `android-agent` batching:** `src/drivers/apksim/driver.ts` reuses a keep-alive TCP socket (`warmApksim: true`), and `SpanaAgent.java` / `drivers/android-agent/` support 1-RTT `batch` RPCs.
-- **Optional static FTLC accelerator (`packages/spana-ftlc/`):** `src/core/ftlc-accel.ts` wraps the optional zero-dependency static C++23 `spana-ftlc` binary (compiled in ~44 ms with FTLC `0.4.22`) for parallel `<ftl/sha256.h>` cache verification (`checkResultCacheWithFtlc`) and native multi-threaded Direct CDP batch execution (`runCdpBatchWithFtlc`), falling back cleanly when absent.
+- **Optional static FTLC accelerator (`packages/spana-ftlc/`, `include/spana/ftlc.hpp`):** installed via `spana install ftlc` (`src/core/ftlc-installer.ts`, pinned FTLC `0.5.6`, ~67 ms compile to a 285 KB ELF on Linux x64). `src/cli/ftlc-runner.ts` automatically hands `flow.batch()` and `flowMatrix.batch()` plans over stdin JSON (`src/core/ftlc-accel.ts`) for parallel `<ftl/sha256.h>` cache checks (`checkResultCacheWithFtlc`) and native multi-threaded Direct CDP execution (`runCdpBatchWithFtlc`), falling back transparently to JS/TS when absent or with `--no-ftlc`.
 
 ## O-negative native driver (Blood / Linux / macOS / mobile)
 
@@ -7954,17 +8141,76 @@ When coding agents modify a complex UI, verifying a handful of happy paths is no
 hide in the cross-product of **workspaces, roles, permissions, data states, and user journeys**.
 Spana ships four zero-dependency building blocks designed for high-scale interface validation:
 
-1. **Combinatorial state matrices** (`flowMatrix()` / `s.matrix()`) with worker-affinity scheduling.
-2. **Compiled in-page step batching** (`app.batch()`) — 1 CDP round-trip per flow.
+1. **FTLC-native compiled matrices** (`flowMatrix.batch()` / `flow.batch()`) with automatic
+   `spana-ftlc` (`0.5.6`) handoff, worker-affinity scheduling, and transparent JS fallback.
+2. **Imperative matrices & step batching** (`flowMatrix()` / `s.matrix()` + `app.batch()`) for
+   flows that need dynamic JS closures between steps.
 3. **Built-in SQLite API & AI chat emulators** (`createApiEmulator()`, `createAiChatEmulator()`).
 4. **Every-step filmstrips & raw-RGBA video export** (`--filmstrip`, `artifacts.stepFrames`,
    `exportRawRgbaVideo()`).
 
-## 1. Combinatorial matrices (`flowMatrix` & `s.matrix`)
+```mermaid
+flowchart LR
+    A["flowMatrix.batch() / flow.batch()"] --> B["CompiledBatchPlan"]
+    B --> C{"--result-cache check"}
+    C -- "100% hit (150-199 ms)" --> D["Skip browser launch"]
+    C -- "miss" --> E{"spana-ftlc installed?"}
+    E -- "yes (default, --ftlc)" --> F["spana-ftlc cdp-batch (stdin JSON)"]
+    E -- "no (--no-ftlc)" --> G["JS Direct CDP fallback"]
+    F --> H["Blood Browser / Chromium"]
+    G --> H
+```
 
-Use `flowMatrix()` (or `s.matrix()` inside a `suite()`) to expand named axes into deterministic
-Spana flows with either full Cartesian coverage or a deterministic 2-wise **pairwise** covering
-array:
+## 1. FTLC-native compiled matrices (`flowMatrix.batch` & `flow.batch`)
+
+For deterministic DOM matrices, prefer `flowMatrix.batch()` (or `flow.batch()` for single flows).
+Install the optional static accelerator once with `npx spana install ftlc` (pinned FTLC `0.5.6`),
+and `spana test` automatically streams the compiled plan over stdin JSON to `spana-ftlc` — with
+zero extra config and automatic fallback to JS Direct CDP (`--no-ftlc`):
+
+```ts
+import { flowMatrix } from "spana-test";
+
+export default flowMatrix.batch(
+  "Context Manager",
+  {
+    axes: {
+      workspace: ["weyland", "tyrell", "stark", "cyberdyne"] as const,
+      role: ["admin", "editor", "analyst", "viewer"] as const,
+      dataState: ["empty", "seeded", "populated", "enterprise", "archived"] as const,
+      journey: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9] as const,
+    },
+    strategy: "cartesian",
+    exclude: (c) => c.role === "viewer" && c.dataState === "archived" && c.journey === 9,
+    affinityBy: "workspace",
+    caseName: (c, idx) =>
+      `CM #${String(idx).padStart(3, "0")} [${c.workspace}/${c.role}/${c.dataState}/j${c.journey}]`,
+  },
+  ({ case: c }) => [
+    { op: "evaluate", label: "bootCase", expr: `window.__spanaBoot(${JSON.stringify(c)})` },
+    { op: "expectVisible", selector: { testID: "cm-title" } },
+    { op: "expectText", selector: { testID: "role-badge" }, text: c.role, exact: true },
+  ],
+);
+```
+
+Set `execution.ftlc.browsers: 2` in `spana.config.ts` on Blood Browser at 16+ workers (keep `1` on
+Chromium). Measured 2026-12-30 on the 800-flow / `14,640`-op `hydrated` matrix (`800/800` passing,
+raw data in
+[`benchmarks/ftlc-ceiling/`](https://github.com/wezter96/spana/tree/main/benchmarks/ftlc-ceiling)):
+
+- **Ryzen 7 255 (`16t`), Blood Browser `0.1.12`, FTLC `0.5.6`:** `--ftlc` `16w, browsers: 2` ran in
+  **955 ms median / 927 ms best** (`785 ms` runner, **1.40×** vs `--no-ftlc` `1,339 ms`);
+  `16w, browsers: 1` ran **1,069 ms median** (**1.25×**); `8w` ran **1,303 ms median** (**1.32×** vs
+  `1,721 ms`); warm `--result-cache` hit in **199 ms** (**6.22×** vs `1,237 ms` cold seed).
+- **Apple M4 Pro (`12c`), Chromium `headless-shell 159`, FTLC `0.5.6`:** `--ftlc` `12w, browsers: 1`
+  ran in **1,310 ms median** (**1.29×** vs `--no-ftlc` `1,685 ms`); warm `--result-cache` hit in
+  **150 ms** (**9.05×** vs `1,358 ms` cold seed).
+
+### Imperative combinatorial matrices (`flowMatrix` & `s.matrix`)
+
+When a case needs dynamic TypeScript logic or non-batchable helpers between steps, use imperative
+`flowMatrix()` (or `s.matrix()` inside a `suite()`):
 
 ```ts
 import { flowMatrix } from "spana-test";
@@ -8044,8 +8290,8 @@ natively on Direct CDP, Firefox BiDi, Safari WebDriver, Playwright WebKit, Blood
 
 For zero-wait unchanged reruns, enable fail-closed content-addressed caching via
 `execution.resultCache: { enabled: true }` or `--result-cache` (`--no-result-cache` bypasses it),
-dropping warm 800-flow reruns from **1,123 ms** to **114 ms** in Bun (or **9.24 ms** with the
-optional static `spana-ftlc` sidecar). For every-step filmstrips, set
+dropping warm 800-flow reruns to **150 ms** on M4 Pro Chromium and **199 ms** on Linux Blood Browser
+with `spana-ftlc` `0.5.6` (or **114 ms** in Bun on Ryzen 9 9950X3D). For every-step filmstrips, set
 `artifacts.stepFrames.captureMode: "screencast"` to use push-based JPEG ring-buffer capture
 (**3.49× faster** on Chromium 50-flow slices; **4,147 ms** for all 16,240 steps on Blood Browser).
 See [High-Scale & Blood Benchmarks](/compare/high-scale-and-blood/).

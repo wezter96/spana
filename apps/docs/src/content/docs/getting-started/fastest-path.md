@@ -132,6 +132,18 @@ export default defineConfig({
 
 ## Choosing a run mode (fastest first)
 
+```mermaid
+flowchart TD
+    S["Run E2E suite"] --> Q1{"Only changed flows?"}
+    Q1 -- "yes" --> R1["--changed-since + filters / --result-cache"]
+    Q1 -- "no" --> Q2{"100+ static web matrix?"}
+    Q2 -- "yes" --> R2["flowMatrix.batch() + spana install ftlc"]
+    Q2 -- "no" --> Q3{"Target platform?"}
+    Q3 -- "Web" --> R3["Direct CDP hot-cache + --virtual-clock"]
+    Q3 -- "Hybrid / Desktop" --> R4["spana-bridge (loopback auth)"]
+    Q3 -- "Android / iOS" --> R5["Lean Agent / apksim / spana-ios-hid / agent-sim"]
+```
+
 Use the first option that fits your suite. Fall back to the next row only when the "Does not apply
 when" column matches you.
 
@@ -170,7 +182,7 @@ app together, and do not commit or include the token in a production build.
 Measured on the 40-flow cross-platform benchmark (Linux x64, 4 workers, Chrome 147): Spana Direct
 CDP **`hot-cache` 1,065 ms** (2.20× Playwright), **`fresh` 2,110 ms** (1.11× Playwright),
 **`hydrated`\* 933 ms** (2.51× Playwright) vs Playwright Test 2,340 ms and WebdriverIO 4,126 ms.
-See the [comparison page](/compare/) and [enterprise reproducibility guide](https://github.com/wezter96/spana/blob/main/benchmarks/enterprise-repro/README.md)
+See the [comparison page](/compare/) and [benchmark reproducibility guide](https://github.com/wezter96/spana/blob/main/benchmarks/enterprise-repro/README.md)
 for every host, mode, and raw run.
 
 ---
