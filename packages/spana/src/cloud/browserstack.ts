@@ -120,7 +120,8 @@ export class BrowserStackProvider implements CloudProvider {
 
   createHelper(appiumUrl: string, config: AppiumExecutionConfig): CloudProviderHelper {
     const helperConfig = config.browserstack;
-    let localStartPromise: Promise<(() => Promise<void>) | undefined> | undefined;
+    let localStartPromise: Promise<() => Promise<void>> | undefined;
+    let localCleanup: (() => Promise<void>) | undefined;
     let activeLocalIdentifier: string | undefined;
     const uploadedApps = new Map<string, string>();
 
@@ -148,7 +149,7 @@ export class BrowserStackProvider implements CloudProvider {
           }
           const startPromise = localStartPromise;
           try {
-            await startPromise;
+            localCleanup = await startPromise;
           } catch (error) {
             if (localStartPromise === startPromise) {
               localStartPromise = undefined;
@@ -178,11 +179,19 @@ export class BrowserStackProvider implements CloudProvider {
         return nextCaps;
       },
       cleanup: async () => {
+        const readyCleanup = localCleanup;
         const startPromise = localStartPromise;
+        localCleanup = undefined;
         localStartPromise = undefined;
         activeLocalIdentifier = undefined;
-        const cleanup = await startPromise;
-        if (cleanup) await cleanup();
+        if (readyCleanup) {
+          await readyCleanup();
+          return;
+        }
+        if (startPromise) {
+          const cleanup = await startPromise;
+          await cleanup();
+        }
       },
     };
   }
