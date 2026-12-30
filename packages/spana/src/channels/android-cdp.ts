@@ -99,8 +99,9 @@ export function resolveAndroidPackagePids(
   if (!trimmed) return [];
   return trimmed
     .split(/\s+/)
-    .map((token) => Number.parseInt(token, 10))
-    .filter((pid) => Number.isFinite(pid));
+    .filter((token) => /^\d+$/.test(token))
+    .map((token) => Number(token))
+    .filter((pid) => Number.isSafeInteger(pid) && pid > 0);
 }
 
 /**
