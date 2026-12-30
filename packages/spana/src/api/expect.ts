@@ -621,18 +621,24 @@ export function createPromiseExpect<T extends string = string, R extends string 
               ? `Expected polled value NOT to contain ${JSON.stringify(expected)}, received ${JSON.stringify(v)}`
               : `Expected polled value to contain ${JSON.stringify(expected)}, received ${JSON.stringify(v)}`,
         ),
-      toMatch: (pattern) =>
-        check(
+      toMatch: (pattern) => {
+        const regex = Predicate.isRegExp(pattern)
+          ? new RegExp(pattern.source, pattern.flags)
+          : undefined;
+        return check(
           `toMatch(${formatExpectedLabel(pattern)})`,
           (v) => {
             const str = String(v ?? "");
-            return Predicate.isRegExp(pattern) ? pattern.test(str) : str.includes(pattern);
+            if (!regex) return str.includes(String(pattern));
+            regex.lastIndex = 0;
+            return regex.test(str);
           },
           (v) =>
             negate
               ? `Expected polled value NOT to match ${String(pattern)}, received ${JSON.stringify(v)}`
               : `Expected polled value to match ${String(pattern)}, received ${JSON.stringify(v)}`,
-        ),
+        );
+      },
       toBeGreaterThan: (expected) =>
         check(
           `toBeGreaterThan(${expected})`,
