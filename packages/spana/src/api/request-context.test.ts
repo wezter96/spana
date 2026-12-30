@@ -503,4 +503,22 @@ describe("request-context: createRequestContext", () => {
       Array.from(res.headers).some(([k, v]) => k === "cache-control" && v === "no-cache"),
     ).toBe(true);
   });
+  test("non-finite redirect limits fall back to the default cap", async () => {
+    for (const maxRedirects of [Number.NaN, Infinity, -Infinity]) {
+      let hops = 0;
+      const ctx = createRequestContext({
+        baseURL: "https://example.test/",
+        maxRedirects,
+        fetchFn: toFetchFn(() => {
+          hops++;
+          return new Response(null, { status: 302, headers: { location: "/loop" } });
+        }),
+      });
+
+      const res = await ctx.get("/loop");
+      expect(res.status).toBe(302);
+      expect(hops).toBe(11);
+      await ctx.dispose();
+    }
+  });
 });

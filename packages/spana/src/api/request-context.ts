@@ -877,7 +877,10 @@ export function createRequestContext(options: CreateRequestContextOptions = {}):
     init: ApiRequestOptions | undefined,
   ): Promise<{ res: Response; finalUrl: URL }> => {
     const hasExplicitCookie = hasHeaderIgnoreCase(baseHeaders, "cookie");
-    const maxRedirects = Math.max(0, init?.maxRedirects ?? options.maxRedirects ?? 10);
+    const configuredMaxRedirects = init?.maxRedirects ?? options.maxRedirects ?? 10;
+    const maxRedirects = Number.isFinite(configuredMaxRedirects)
+      ? Math.max(0, configuredMaxRedirects)
+      : 10;
     const timeoutMs = init?.timeout ?? options.timeout;
     const signal = buildRequestSignal(timeoutMs, init?.signal);
     const ignoreHTTPSErrors = init?.ignoreHTTPSErrors ?? options.ignoreHTTPSErrors ?? false;
