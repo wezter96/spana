@@ -106,4 +106,25 @@ describe("Apple webinspectord zero-dependency protocol", () => {
     expect(written.some((f) => f.includes("_rpc_forwardSocketSetup:"))).toBe(true);
     await client.disconnect();
   });
+
+  test("decodes XML entities in listing URLs and titles", () => {
+    const parsed = parseWebInspectorXmlFrame(`<?xml version="1.0"?>
+<plist version="1.0"><dict>
+<key>__selector</key><string>_rpc_applicationSentListing:</string>
+<key>__argument</key><dict>
+<key>WIRApplicationIdentifierKey</key><string>PID:42</string>
+<key>WIRListingKey</key><dict>
+<key>1</key><dict>
+<key>WIRPageIdentifierKey</key><integer>1</integer>
+<key>WIRURLKey</key><string>capacitor://localhost/login?a=1&amp;b=2</string>
+<key>WIRTitleKey</key><string>Fish &amp; Chips &#38; &#x41;</string>
+</dict>
+</dict>
+</dict>
+</dict></plist>`);
+    const page = parsed.pages?.[0];
+    if (!page) throw new Error("expected parsed page");
+    expect(page.url).toBe("capacitor://localhost/login?a=1&b=2");
+    expect(page.title).toBe("Fish & Chips & A");
+  });
 });
