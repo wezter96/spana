@@ -388,7 +388,30 @@ describe("profiler parser corruption boundaries", () => {
     ]);
   });
 
-  test("invalid frame timestamps do not stretch span and zero-duration hitches do not count", () => {
+  test("hitch events cannot exceed the frame count and corrupt-only rows omit frame metrics", () => {
+    const frames = [
+      "<row><start-time>0</start-time><duration>10000000</duration></row>",
+      "<row><start-time>10000000</start-time><duration>10000000</duration></row>",
+      "<row><duration>10000000</duration></row>",
+    ].join("");
+    const hitches = [
+      "<row><duration>10000000</duration></row>",
+      "<row><duration>10000000</duration></row>",
+      "<row><duration>10000000</duration></row>",
+      "<row><duration>10000000</duration></row>",
+    ].join("");
+    const xml = `<x><schema name="hitches-lifetime-interval"/>${frames}<schema name="hitches-summary"/>${hitches}</x>`;
+    expect(parseXctraceExportXml(xml).frames).toMatchObject({
+      total: 3,
+      janky: 3,
+      jankPercent: 100,
+      fps: 150,
+    });
+    const corruptOnly = `<x><schema name="hitches-lifetime-interval"/><row><start-time>bad</start-time><duration>-1</duration></row><schema name="hitches-summary"/><row><duration>0</duration></row></x>`;
+    expect(parseXctraceExportXml(corruptOnly).frames).toBeUndefined();
+  });
+
+  test("invalid frame timestamps do not stretch span, but positive durations still count", () => {
     const frames = [
       "<row><start-time>0</start-time><duration>10000000</duration></row>",
       "<row><start-time>20000000</start-time><duration>10000000</duration></row>",
@@ -398,10 +421,10 @@ describe("profiler parser corruption boundaries", () => {
     ].join("");
     const xml = `<x><schema name="hitches-lifetime-interval"/>${frames}<schema name="hitches-summary"/><row><duration>0</duration></row><row><duration>30000000</duration></row></x>`;
     expect(parseXctraceExportXml(xml).frames).toMatchObject({
-      total: 2,
+      total: 5,
       janky: 1,
-      jankPercent: 50,
-      fps: 66.67,
+      jankPercent: 20,
+      fps: 166.67,
     });
   });
 
