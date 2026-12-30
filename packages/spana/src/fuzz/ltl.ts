@@ -236,7 +236,12 @@ type Obligation =
   | { readonly kind: "not"; readonly inner: Obligation }
   | { readonly kind: "and"; readonly left: Obligation; readonly right: Obligation }
   | { readonly kind: "or"; readonly left: Obligation; readonly right: Obligation }
-  | { readonly kind: "next"; readonly target: Formula; readonly label: string }
+  | {
+      readonly kind: "next";
+      readonly target: Formula;
+      readonly label: string;
+      readonly deferOnce: boolean;
+    }
   | {
       readonly kind: "always";
       readonly source: Formula;
@@ -338,7 +343,7 @@ function stepAlways(node: Extract<Obligation, { kind: "always" }>, elapsedMs: nu
       remaining.push(nextChild);
     }
   }
-  return { ...node, startedAtMs, active: capPending(remaining) };
+  return { ...node, startedAtMs, active: remaining };
 }
 
 function stepEventually(
@@ -358,7 +363,7 @@ function stepEventually(
       remaining.push(nextChild);
     }
   }
-  return { ...node, startedAtMs, active: capPending(remaining) };
+  return { ...node, startedAtMs, active: remaining };
 }
 
 function stepUntil(node: Extract<Obligation, { kind: "until" }>, elapsedMs: number): Obligation {
@@ -384,18 +389,9 @@ function stepUntil(node: Extract<Obligation, { kind: "until" }>, elapsedMs: numb
   }
   return {
     ...node,
-    activeLeft: capPending(leftPending),
-    activeRight: capPending(rightPending),
+    activeLeft: leftPending,
+    activeRight: rightPending,
   };
-}
-
-// Keep memory bounded on long traces (1000+ steps) while preserving the newest and oldest checks.
-const MAX_PENDING_OBLIGATIONS = 256;
-
-function capPending(list: Obligation[]): Obligation[] {
-  if (list.length <= MAX_PENDING_OBLIGATIONS) return list;
-  const first = list[0];
-  return first ? [first, ...list.slice(-(MAX_PENDING_OBLIGATIONS - 1))] : list;
 }
 
 function compileFormula(formula: Formula): Obligation {
@@ -436,7 +432,7 @@ function compileFormula(formula: Formula): Obligation {
     };
   }
   if (formula instanceof NextFormula) {
-    return { kind: "next", target: formula.subformula, label: formula.toString() };
+    return { kind: "next", target: formula.subformula, label: formula.toString(), deferOnce: true };
   }
   if (formula instanceof AlwaysFormula) {
     return {
@@ -479,7 +475,9 @@ function stepObligation(ob: Obligation, elapsedMs: number): Obligation {
     case "or":
       return stepOr(ob.left, ob.right, elapsedMs);
     case "next":
-      return compileFormula(ob.target);
+      return ob.deferOnce
+        ? { ...ob, deferOnce: false }
+        : stepObligation(compileFormula(ob.target), elapsedMs);
     case "always":
       return stepAlways(ob, elapsedMs);
     case "eventually":
@@ -570,10 +568,15 @@ export function createPropertyEvaluator(name: string, formula: Formula): Propert
     name,
     formula,
     step(elapsedMs: number): PropertyStepResult {
+      if (!Number.isFinite(elapsedMs) || elapsedMs < 0) {
+        throw new RangeError(
+          `elapsedMs must be a non-negative finite number, got ${String(elapsedMs)}`,
+        );
+      }
       if (obligation === null) {
         const initial = compileFormula(formula);
-        // Evaluate immediately for non-next root formulas (next defers one state).
-        obligation = initial.kind === "next" ? initial : stepObligation(initial, elapsedMs);
+        // The first step evaluates the current state while new next obligations defer once.
+        obligation = stepObligation(initial, elapsedMs);
       } else if (obligation.kind !== "const") {
         obligation = stepObligation(obligation, elapsedMs);
       }
