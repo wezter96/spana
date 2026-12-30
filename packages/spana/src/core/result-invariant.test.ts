@@ -9,6 +9,7 @@ import type { EngineConfig, TestResult } from "./engine.js";
 import { runParallel, type DeviceWorkerConfig } from "./parallel.js";
 import { orchestrate } from "./orchestrator.js";
 import { runMultiProcessPool, startSharedFlowQueueServer } from "./worker-pool.js";
+import { executeFlowSafely, missingResults, notifySafely } from "./result-invariant.js";
 
 // A driver whose artifact path throws once a flow has failed: executeFlow then rejects
 // instead of returning a failed result (the shape of "engine threw outside the flow body").
@@ -209,5 +210,112 @@ describe("a run never reports fewer flows than it ran", () => {
     } finally {
       await queue.close();
     }
+  });
+});
+
+describe("executeFlowSafely unit contracts", () => {
+  const unitFlow: FlowDefinition = {
+    name: "checkout",
+    fn: async () => {},
+    config: { tags: ["critical"] },
+  };
+
+  test("passes through an engine result with its original inputs", async () => {
+    const driver = makeDriver();
+    const config = engineConfig();
+    const engineResult: TestResult = {
+      name: "checkout",
+      platform: "web",
+      status: "passed",
+      durationMs: 12,
+      attempts: 1,
+    };
+    const seen: unknown[] = [];
+    const result = await executeFlowSafely(unitFlow, driver, config, async (f, d, c) => {
+      seen.push(f, d, c);
+      return engineResult;
+    });
+
+    expect(result).toBe(engineResult);
+    expect(seen).toEqual([unitFlow, driver, config]);
+  });
+
+  test("converts engine escape failures into failed flow results with stack and tags", async () => {
+    const boom = new Error("artifact recorder exploded");
+    boom.stack = "synthetic stack";
+    const result = await executeFlowSafely(unitFlow, makeDriver(), engineConfig(), async () => {
+      throw boom;
+    });
+
+    expect(result).toMatchObject({
+      name: "checkout",
+      platform: "web",
+      status: "failed",
+      attempts: 0,
+      tags: ["critical"],
+    });
+    expect(result.durationMs).toBeGreaterThanOrEqual(0);
+    expect(result.error?.category).toBe("driver-error");
+    expect(result.error?.message).toContain("the flow engine threw outside the flow body");
+    expect(result.error?.message).toContain("artifact recorder exploded");
+    expect(result.error?.stack).toBe("synthetic stack");
+  });
+
+  test("stringifies non-Error engine escapes", async () => {
+    const result = await executeFlowSafely(unitFlow, makeDriver(), engineConfig(), async () => {
+      throw "plain failure";
+    });
+    expect(result.error?.message).toContain("plain failure");
+    expect(result.error?.stack).toBeUndefined();
+  });
+});
+
+describe("missingResults unit contracts", () => {
+  test("matches expected flows and results as a name/platform multiset", () => {
+    const checkout: FlowDefinition = {
+      name: "checkout",
+      fn: async () => {},
+      config: { tags: ["critical"] },
+    };
+    const expected = [
+      { flow: checkout, platform: "web" as const },
+      { flow: checkout, platform: "web" as const },
+      { flow: checkout, platform: "android" as const },
+      {
+        flow: { name: "inventory", config: { tags: ["slow"] } },
+        platform: "web" as const,
+      },
+    ];
+    const missing = missingResults(
+      expected,
+      [{ name: "checkout", platform: "web" }],
+      (_flow, platform) => `worker stopped on ${platform}`,
+    );
+
+    expect(missing).toHaveLength(3);
+    expect(missing[0]).toMatchObject({ name: "checkout", platform: "web" });
+    expect(missing[1]).toMatchObject({ name: "checkout", platform: "android" });
+    expect(missing[2]).toMatchObject({
+      name: "inventory",
+      platform: "web",
+      tags: ["slow"],
+    });
+    expect(missing[0]?.error?.message).toContain("worker stopped on web");
+    expect(missing[1]?.error?.message).toContain("worker stopped on android");
+  });
+});
+
+describe("notifySafely unit contracts", () => {
+  test("runs callbacks and isolates their failures", () => {
+    let called = false;
+    notifySafely("reporter", () => {
+      called = true;
+    });
+    expect(called).toBe(true);
+    expect(() =>
+      notifySafely("reporter", () => {
+        throw new Error("reporter exploded");
+      }),
+    ).not.toThrow();
   });
 });
