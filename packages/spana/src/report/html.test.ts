@@ -2,6 +2,8 @@ import { afterAll, describe, expect, test } from "bun:test";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { uncheckedCast } from "../core/unchecked-generic.js";
+import type { Platform } from "../schemas/selector.js";
 import { createHtmlReporter } from "./html.js";
 import type { RunSummary } from "./types.js";
 
@@ -132,6 +134,89 @@ describe("createHtmlReporter", () => {
     if (!json) throw new Error("expected embedded pb-data JSON");
     expect(json).not.toMatch(/[<>&\u2028]/);
     expect(JSON.parse(json).steps[0].command).toBe(evil);
+  });
+
+  test("escapes unknown driver labels derived from custom platforms", () => {
+    const outputDir = createTempDir();
+    const platform = uncheckedCast<Platform>("web<img src=x onerror=alert(1)>");
+    createHtmlReporter(outputDir).onRunComplete({
+      total: 1,
+      passed: 1,
+      failed: 0,
+      skipped: 0,
+      flaky: 0,
+      durationMs: 10,
+      platforms: [platform],
+      results: [{ name: "f", platform, status: "passed", durationMs: 10 }],
+    });
+
+    const html = readFileSync(join(outputDir, "report.html"), "utf8");
+    expect(html).not.toContain("(<img src=x onerror=alert(1)>)");
+    expect(html).toContain("(web&lt;img src=x onerror=alert(1)&gt;)");
+  });
+
+  test("discovers flat visual diff artifacts written by screenshot assertions", () => {
+    const outputDir = createTempDir();
+    for (const suffix of ["expected", "actual", "diff"]) {
+      writeFileSync(
+        join(outputDir, `checkout-flow-web-first-${suffix}.png`),
+        Buffer.from([1, 2, 3]),
+      );
+    }
+    createHtmlReporter(outputDir).onRunComplete({
+      total: 1,
+      passed: 0,
+      failed: 1,
+      skipped: 0,
+      flaky: 0,
+      durationMs: 10,
+      platforms: ["web"],
+      results: [{ name: "Checkout Flow", platform: "web", status: "failed", durationMs: 10 }],
+    });
+
+    const html = readFileSync(join(outputDir, "report.html"), "utf8");
+    expect(html).toContain("Visual diff");
+    expect(html).toContain("checkout-flow-web-first");
+    expect(html).toContain("data:image/png;base64,AQID");
+  });
+
+  test("escapes malformed playback frame data in image attributes", () => {
+    const outputDir = createTempDir();
+    const tracePath = join(createTempDir(), "flow-playback.json");
+    writeFileSync(
+      tracePath,
+      JSON.stringify({
+        version: 1,
+        flowName: "f",
+        platform: "web",
+        startedAtIso: "2026-01-01T00:00:00Z",
+        durationMs: 10,
+        frames: [{ timestampMs: 0, dataBase64: 'AA==" onerror="alert(1)', mimeType: "image/png" }],
+        steps: [],
+      }),
+    );
+    createHtmlReporter(outputDir).onRunComplete({
+      total: 1,
+      passed: 1,
+      failed: 0,
+      skipped: 0,
+      flaky: 0,
+      durationMs: 10,
+      platforms: ["web"],
+      results: [
+        {
+          name: "f",
+          platform: "web",
+          status: "passed",
+          durationMs: 10,
+          attachments: [{ name: "playback", contentType: "application/json", path: tracePath }],
+        },
+      ],
+    });
+
+    const html = readFileSync(join(outputDir, "report.html"), "utf8");
+    expect(html).not.toContain('AA==" onerror="alert(1)');
+    expect(html).toContain("AA==&quot; onerror=&quot;alert(1)");
   });
 
   test("omits screenshot sections when files are missing", () => {

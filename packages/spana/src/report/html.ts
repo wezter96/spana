@@ -112,10 +112,18 @@ function renderFinalScreenshot(result: FlowResult): string {
   return `<div class="final-card"><img src="${dataUri}" alt="${escapeHtml(result.platform)} final"><div class="label">${escapeHtml(result.platform)} (${driverName(result.platform, result.driverType)}) &bull; ${formatDuration(result.durationMs)}</div></div>`;
 }
 
-function readDiffFiles(dir: string): string[] {
+function visualDiffFilePrefix(flowName: string, platform: string): string {
+  const safeFlowName = flowName
+    .toLowerCase()
+    .replaceAll(/[^a-z0-9]+/g, "-")
+    .replaceAll(/^-|-$/g, "");
+  return `${safeFlowName}-${platform}-`;
+}
+
+function readDiffFiles(dir: string, prefix: string): string[] {
   let files: string[] = [];
   try {
-    files = readdirSync(dir).filter((f) => f.endsWith("-diff.png"));
+    files = readdirSync(dir).filter((f) => f.startsWith(prefix) && f.endsWith("-diff.png"));
   } catch (err) {
     if (process.env["SPANA_DEBUG"]) {
       process.stderr.write(`[spana] Failed to read diff dir ${dir}: ${String(err)}\n`);
@@ -125,8 +133,7 @@ function readDiffFiles(dir: string): string[] {
 }
 
 function renderDiffTriptych(flowName: string, platform: string, outputDir: string): string {
-  const dir = join(outputDir, `${flowName}-${platform}`);
-  const diffFiles = readDiffFiles(dir);
+  const diffFiles = readDiffFiles(outputDir, visualDiffFilePrefix(flowName, platform));
   if (diffFiles.length === 0) return "";
 
   const cards: string[] = [];
@@ -136,9 +143,9 @@ function renderDiffTriptych(flowName: string, platform: string, outputDir: strin
 
   for (const diffFile of diffFiles) {
     const base = diffFile.replace(/-diff\.png$/, "");
-    const expectedUri = toBase64DataUri(join(dir, `${base}-expected.png`));
-    const actualUri = toBase64DataUri(join(dir, `${base}-actual.png`));
-    const diffUri = toBase64DataUri(join(dir, diffFile));
+    const expectedUri = toBase64DataUri(join(outputDir, `${base}-expected.png`));
+    const actualUri = toBase64DataUri(join(outputDir, `${base}-actual.png`));
+    const diffUri = toBase64DataUri(join(outputDir, diffFile));
     if (!expectedUri && !actualUri && !diffUri) continue;
     const label = escapeHtml(basename(base));
     const expectedCol = expectedUri
@@ -486,7 +493,7 @@ function renderVideoPlayback(
   <div class="pb-body">
     <div class="pb-stage-wrap">
       <div class="pb-stage">
-        <img class="pb-img" src="data:${firstFrame.mimeType};base64,${firstFrame.dataBase64}" alt="Playback frame" />
+        <img class="pb-img" src="data:${firstFrame.mimeType};base64,${escapeHtml(firstFrame.dataBase64)}" alt="Playback frame" />
         <div class="pb-ripple" style="display:none"></div>
       </div>
       <input type="range" class="pb-scrubber" min="0" max="${Math.max(0, trace.frames.length - 1)}" value="0" />
@@ -531,7 +538,7 @@ function renderPlatform(result: FlowResult, outputDir: string, counter: WidgetCo
   return `
 <div class="platform">
   <div class="platform-header">
-    <div class="platform-name">${escapeHtml(result.platform)} <span style="color:#525252;font-weight:400">(${driverName(result.platform, result.driverType)})</span></div>
+    <div class="platform-name">${escapeHtml(result.platform)} <span style="color:#525252;font-weight:400">(${escapeHtml(driverName(result.platform, result.driverType))})</span></div>
     <div style="display:flex;align-items:center;gap:1rem;">
       <span class="platform-time">${formatDuration(result.durationMs)}</span>
       ${statusBadge(result.status)}
