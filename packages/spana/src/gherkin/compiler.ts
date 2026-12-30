@@ -449,7 +449,35 @@ function buildStepArgs(match: MatchResult, step: GherkinStep): unknown[] {
 
 /** Cucumber-style tag expressions: tags, parentheses, and `not`/`and`/`or` precedence. */
 function tagsMatch(scenarioTags: string[], expression: string): boolean {
-  const tokens = expression.match(/\(|\)|[^\s()]+/g) ?? [];
+  // Preserve the pre-parser behavior for a hook registered with one literal tag whose name
+  // contains parentheses; inside compound expressions those parentheses must be escaped.
+  if (scenarioTags.includes(expression)) return true;
+  const tokens: string[] = [];
+  let current = "";
+  const flushCurrent = () => {
+    if (current.length > 0) tokens.push(current);
+    current = "";
+  };
+  for (let i = 0; i < expression.length; i++) {
+    const char = expression[i];
+    const next = expression[i + 1];
+    if (char === "\\" && (next === "(" || next === ")")) {
+      current += next;
+      i++;
+      continue;
+    }
+    if (char === "(" || char === ")") {
+      flushCurrent();
+      tokens.push(char);
+      continue;
+    }
+    if (char !== undefined && /\s/.test(char)) {
+      flushCurrent();
+      continue;
+    }
+    current += char;
+  }
+  flushCurrent();
   if (tokens.length === 0) return false;
   let position = 0;
 

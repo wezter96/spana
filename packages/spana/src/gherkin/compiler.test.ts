@@ -427,6 +427,9 @@ Feature: Outline payloads
       ["@smoke or", ["@smoke"], 0],
       ["@smoke or @slow and @e2e", ["@slow"], 0],
       ["@smoke or @slow and @e2e", ["@slow", "@e2e"], 1],
+      ["@browser(chrome)", ["@browser(chrome)"], 1],
+      ["@browser\\(chrome\\) and not @slow", ["@browser(chrome)"], 1],
+      ["@browser\\(chrome\\) and not @slow", ["@browser(chrome)", "@slow"], 0],
     ] as const) {
       globalRegistry.clear();
       let runs = 0;
