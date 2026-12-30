@@ -1,6 +1,14 @@
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { spanaBrowsersDir } from "../drivers/installed-browsers.js";
@@ -95,7 +103,11 @@ async function downloadFtlcCompiler(
   if (!spec) return null;
   const compilerPath = join(installDir, spec.file);
   if (existsSync(compilerPath)) {
-    return { path: compilerPath, spec };
+    const cached = readFileSync(compilerPath);
+    const cachedHash = createHash("sha256").update(cached).digest("hex");
+    if (cachedHash === spec.sha256) return { path: compilerPath, spec };
+    rmSync(compilerPath, { force: true });
+    log(`Ignoring cached FTLC compiler with SHA-256 ${cachedHash}, expected ${spec.sha256}`);
   }
   const url = `https://github.com/rysana-os/ftlc/releases/download/${FTLC_VERSION}/${spec.file}`;
   log(`Downloading FTLC ${FTLC_VERSION} (${spec.file})…`);
