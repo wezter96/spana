@@ -404,7 +404,13 @@ describe("SpanaBridgeChannel real RFC 6455 WebSocket server round-trip", () => {
     const store = new Map<string, string>();
     const prefs = new Map<string, string>();
     let clicked = false;
-    const logs = [{ type: "warn", text: "bridge-warning" }];
+    const logs = [
+      { type: "warn", text: "bridge-warning" },
+      { type: "error", text: "password abcdefghijklmno" },
+    ];
+    const errors = [
+      { message: "password abcdefghijklmno", name: "token eyJhbGciOiJIUzI1NiJ9.payload.signature" },
+    ];
 
     // Connect a real WebSocket client speaking the spana-bridge JSON-RPC protocol
     const ws = new WebSocket(started.url);
@@ -502,6 +508,9 @@ describe("SpanaBridgeChannel real RFC 6455 WebSocket server round-trip", () => {
         case "getConsoleLogs":
           result = logs;
           break;
+        case "getJSErrors":
+          result = errors;
+          break;
         case "idle":
           result = true;
           break;
@@ -534,6 +543,14 @@ describe("SpanaBridgeChannel real RFC 6455 WebSocket server round-trip", () => {
     expect(receivedLogs.some((l) => l.type === "warn" && l.text.includes("bridge-warning"))).toBe(
       true,
     );
+    expect(receivedLogs.find((l) => l.type === "error")?.text).toBe("password ***");
+    expect(receivedLogs.some((l) => l.text.includes("abcdefghijklmno"))).toBe(false);
+
+    const receivedErrors = await server.getJSErrors();
+    expect(receivedErrors[0]?.message).toBe("password ***");
+    expect(receivedErrors[0]?.name).toBe("token ***");
+    expect(JSON.stringify(receivedErrors)).not.toContain("abcdefghijklmno");
+    expect(JSON.stringify(receivedErrors)).not.toContain("eyJhbGciOiJIUzI1NiJ9");
 
     await server.waitForIdle({ timeout: 500, quietPeriodMs: 10 });
 
