@@ -181,7 +181,11 @@ function matchPathPattern(pattern: string, pathname: string): Record<string, str
     const pat = pParts[i] ?? "";
     const act = aParts[i] ?? "";
     if (pat.startsWith(":")) {
-      params[pat.slice(1)] = decodeURIComponent(act);
+      try {
+        params[pat.slice(1)] = decodeURIComponent(act);
+      } catch {
+        return null;
+      }
     } else if (pat !== act) {
       return null;
     }
