@@ -330,7 +330,7 @@ const tagOnlyRules: readonly PatternRule[] = [
 /** Heuristic fallback rules for errors that aren't Effect TaggedErrors. */
 const heuristicRules: readonly PatternRule[] = [
   {
-    pattern: /[Tt]imed out/,
+    pattern: /timed? ?out|timeout/i,
     category: "timeout",
     suggestion:
       "The operation timed out. Try increasing `defaults.waitTimeout` in spana.config.ts.",
@@ -353,7 +353,7 @@ const heuristicRules: readonly PatternRule[] = [
       'Keyboard dismissal failed. On Android try `app.dismissKeyboard({ strategy: "back" })`; on iOS prefer an explicit Done / Close control.',
   },
   {
-    pattern: /ECONNREFUSED|ECONNRESET|disconnected/,
+    pattern: /ECONNREFUSED|ECONNRESET|disconnected|web\s*socket closed|connection lost/i,
     category: "device-disconnected",
     suggestion: "The connection was lost. Check the device or emulator/simulator is still running.",
   },
