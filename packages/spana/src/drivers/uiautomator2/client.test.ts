@@ -1,6 +1,7 @@
 import { Predicate } from "effect";
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from "bun:test";
 import { createServer, type Server } from "node:http";
+import { rejectionOf } from "../../testing/rejection-of.js";
 import { UiAutomator2Client } from "./client.js";
 import { buildUiAutomator2Locator } from "./driver.js";
 
@@ -65,6 +66,30 @@ async function captureError(action: () => Promise<unknown>): Promise<Error> {
 }
 
 describe("UiAutomator2 client", () => {
+  test("rejects non-finite gesture input before sending action requests", async () => {
+    queue.push({ body: { value: { sessionId: "session-1" } } }, { body: { value: null } });
+    const client = new UiAutomator2Client("127.0.0.1", port);
+    await client.createSession("com.example.app");
+    calls = [];
+
+    expect(await rejectionOf(client.performTap(Number.NaN, 2))).toContain("finite");
+    expect(await rejectionOf(client.performDoubleTap(1, Infinity))).toContain("finite");
+    expect(await rejectionOf(client.performLongPress(1, 2, Number.NaN))).toContain("finite");
+    expect(await rejectionOf(client.performSwipe(0, 0, Infinity, 2, 100))).toContain("finite");
+    expect(await rejectionOf(client.performPinch(100, 100, Number.NaN, 100))).toContain("finite");
+    expect(await rejectionOf(client.performZoom(100, 100, 0.5, Infinity))).toContain("finite");
+    expect(
+      await rejectionOf(
+        client.performMultiTouch([{ id: 1, actions: [{ type: "move", x: Number.NaN, y: 20 }] }]),
+      ),
+    ).toContain("finite");
+    expect(
+      await rejectionOf(
+        client.performMultiTouch([{ id: 1, actions: [{ type: "pause", duration: Infinity }] }]),
+      ),
+    ).toContain("finite");
+    expect(calls).toEqual([]);
+  });
   test("creates sessions and sends Android-specific action payloads", async () => {
     queue.push(
       { body: { value: { sessionId: "session-1" } } },
