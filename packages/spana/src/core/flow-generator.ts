@@ -27,18 +27,26 @@ export interface RecordedAction {
   screenshotPath?: string;
 }
 
+function quoteString(value: string): string {
+  return JSON.stringify(value);
+}
+
+function quoteStringOrRegExp(value: string | RegExp): string {
+  return quoteString(typeof value === "string" ? value : String(value));
+}
+
 function formatSelector(selector: Selector): string {
   if (typeof selector === "string") {
-    return `"${selector}"`;
+    return quoteString(selector);
   }
   if ("testID" in selector) {
-    return `{ testID: "${selector.testID}" }`;
+    return `{ testID: ${quoteString(selector.testID)} }`;
   }
   if ("text" in selector) {
-    return `{ text: "${selector.text}" }`;
+    return `{ text: ${quoteStringOrRegExp(selector.text)} }`;
   }
   if ("accessibilityLabel" in selector) {
-    return `{ accessibilityLabel: "${selector.accessibilityLabel}" }`;
+    return `{ accessibilityLabel: ${quoteString(selector.accessibilityLabel)} }`;
   }
   if ("point" in selector) {
     return `{ point: { x: ${selector.point.x}, y: ${selector.point.y} } }`;
@@ -48,7 +56,7 @@ function formatSelector(selector: Selector): string {
 
 function formatParamString(params: RecordedActionParams, key: keyof RecordedActionParams): string {
   const value = params[key];
-  return typeof value === "string" ? value : String(value);
+  return quoteString(typeof value === "string" ? value : String(value));
 }
 
 function formatSelectorOrUndefined(selector: Selector | undefined): string {
@@ -57,8 +65,8 @@ function formatSelectorOrUndefined(selector: Selector | undefined): string {
 
 function formatAppCallWithArg(method: string, arg: string, selector: Selector | undefined): string {
   return selector
-    ? `await app.${method}("${arg}", ${formatSelector(selector)});`
-    : `await app.${method}("${arg}");`;
+    ? `await app.${method}(${arg}, ${formatSelector(selector)});`
+    : `await app.${method}(${arg});`;
 }
 
 function formatPointerAction(action: RecordedAction): string {
@@ -71,10 +79,10 @@ const ACTION_FORMATTERS = {
   "expect.toBeVisible": (action: RecordedAction) =>
     `await expect(${formatSelectorOrUndefined(action.selector)}).toBeVisible();`,
   "expect.toHaveText": (action: RecordedAction) =>
-    `await expect(${formatSelectorOrUndefined(action.selector)}).toHaveText("${formatParamString(action.params, "expected")}");`,
+    `await expect(${formatSelectorOrUndefined(action.selector)}).toHaveText(${formatParamString(action.params, "expected")});`,
   back: () => "await app.back();",
   pressKey: (action: RecordedAction) =>
-    `await app.pressKey("${formatParamString(action.params, "key")}");`,
+    `await app.pressKey(${formatParamString(action.params, "key")});`,
   inputText: (action: RecordedAction) =>
     formatAppCallWithArg("inputText", formatParamString(action.params, "text"), action.selector),
   scroll: (action: RecordedAction) =>
@@ -96,5 +104,5 @@ export function generateFlowCode(flowName: string, actions: RecordedAction[]): s
 
   return `import { flow } from "spana-test";
 
-export default flow("${flowName}", async ({ app, expect }) => {${body}});`;
+export default flow(${quoteString(flowName)}, async ({ app, expect }) => {${body}});`;
 }

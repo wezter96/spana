@@ -34,6 +34,12 @@ const actionTypeEnum = z.enum([
 
 const directionSchema = z.enum(["up", "down", "left", "right"]);
 
+function assertSafeFlowFileName(flowName: string): void {
+  if (flowName.includes("/") || flowName.includes("\\")) {
+    throw new Error("flowName must not contain path separators.");
+  }
+}
+
 const executeParamsSchema = z.object({
   text: z.string().optional(),
   key: z.string().optional(),
@@ -175,6 +181,7 @@ export const recordingRouter = {
     .handler(async ({ input, context }) => {
       const session = store.get(input.sessionId);
       if (!session) throw new Error(`Session not found: ${input.sessionId}`);
+      assertSafeFlowFileName(input.flowName);
       const code = generateFlowCode(input.flowName, session.actions);
       const dir = input.flowDir ?? context.config.flowDir ?? "flows";
       const fileName = `${input.flowName}.ts`;
