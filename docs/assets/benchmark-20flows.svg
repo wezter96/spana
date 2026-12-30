@@ -1,60 +1,34 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 920 700" width="920" height="700" role="img" aria-label="Spana v0.7 vs Playwright vs WebdriverIO benchmark chart">
-  <defs>
-    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0%" stop-color="#0b1120"/>
-      <stop offset="100%" stop-color="#0f172a"/>
-    </linearGradient>
-    <linearGradient id="spanaBar" x1="0" y1="0" x2="1" y2="0">
-      <stop offset="0%" stop-color="#06b6d4"/>
-      <stop offset="100%" stop-color="#10b981"/>
-    </linearGradient>
-    <linearGradient id="cdpBar" x1="0" y1="0" x2="1" y2="0">
-      <stop offset="0%" stop-color="#0ea5e9"/>
-      <stop offset="100%" stop-color="#06b6d4"/>
-    </linearGradient>
-    <linearGradient id="hotBar" x1="0" y1="0" x2="1" y2="0">
-      <stop offset="0%" stop-color="#22d3ee"/>
-      <stop offset="100%" stop-color="#34d399"/>
-    </linearGradient>
-    <linearGradient id="pwBar" x1="0" y1="0" x2="1" y2="0">
-      <stop offset="0%" stop-color="#6366f1"/>
-      <stop offset="100%" stop-color="#818cf8"/>
-    </linearGradient>
-    <linearGradient id="wdioBar" x1="0" y1="0" x2="1" y2="0">
-      <stop offset="0%" stop-color="#475569"/>
-      <stop offset="100%" stop-color="#64748b"/>
-    </linearGradient>
-  </defs>
-
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 920 700" width="920" height="700" role="img" aria-label="Spana vs Playwright vs WebdriverIO 20-flow benchmark chart">
   <!-- Card frame -->
-  <rect x="0" y="0" width="920" height="700" rx="16" fill="url(#bg)"/>
-  <rect x="1" y="1" width="918" height="698" rx="15" fill="none" stroke="#1e293b" stroke-width="1.5"/>
+  <rect x="0" y="0" width="920" height="700" rx="10" fill="#151616"/>
+  <rect x="1" y="1" width="918" height="698" rx="9" fill="none" stroke="#343534" stroke-width="1.5"/>
 
   <!-- Header: title, subtitle, legend each on their own line -->
-  <text x="32" y="40" fill="#f8fafc" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif" font-size="19.5" font-weight="700">Live 20-Flow × 14-Step Chromium Suite (280 Real Interactions)</text>
-  <text x="32" y="64" fill="#94a3b8" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif" font-size="12">Lower is better (wall-clock ms) · Apple M4 Pro · Bun 1.4.5 · Headless Chrome · benchmarks/framework-comparison/results.json</text>
+  <path fill="#f34120" transform="translate(32 22) scale(0.68)" d="M1 10 18 1l17 9-7 4-10-5-3 1.6 20 10.5v5L18 35 1 26l7-4 10 5 3-1.6L1 15z"/>
+  <text x="66" y="40" fill="#fcfcf9" font-family="'Hanken Grotesk',system-ui,-apple-system,'Segoe UI',Arial,sans-serif" font-size="19.5" font-weight="700">Live 20-Flow × 14-Step Chromium Suite (280 Real Interactions)</text>
+  <text x="32" y="64" fill="#babbb7" font-family="'Hanken Grotesk',system-ui,-apple-system,'Segoe UI',Arial,sans-serif" font-size="12">Lower is better (wall-clock ms) · Apple M4 Pro · Bun 1.4.5 · Headless Chrome · benchmarks/framework-comparison/results.json</text>
 
   <!-- Legend (own row, clear of the header text) -->
-  <g transform="translate(32, 84)" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif" font-size="11" fill="#cbd5e1">
-    <rect x="0" y="0" width="10" height="10" rx="2.5" fill="url(#cdpBar)"/>
+  <g transform="translate(32, 84)" font-family="'Hanken Grotesk',system-ui,-apple-system,'Segoe UI',Arial,sans-serif" font-size="11" fill="#babbb7">
+    <rect x="0" y="0" width="10" height="10" rx="2" fill="#ff9a7d"/>
     <text x="14" y="9">Spana CDP</text>
-    <rect x="84" y="0" width="10" height="10" rx="2.5" fill="url(#hotBar)"/>
+    <rect x="84" y="0" width="10" height="10" rx="2" fill="#f34120"/>
     <text x="98" y="9">Spana Hot-Cache/Pool</text>
-    <rect x="224" y="0" width="10" height="10" rx="2.5" fill="url(#pwBar)"/>
+    <rect x="224" y="0" width="10" height="10" rx="2" fill="#686965"/>
     <text x="238" y="9">Playwright</text>
-    <rect x="304" y="0" width="10" height="10" rx="2.5" fill="url(#wdioBar)"/>
+    <rect x="304" y="0" width="10" height="10" rx="2" fill="#4e4f4c"/>
     <text x="318" y="9">WDIO</text>
   </g>
 
   <!-- Vertical gridlines (bar area x=305..805 => 500px for 20000ms => 25px per 1000ms) -->
-  <g stroke="#1e293b" stroke-width="1" stroke-dasharray="3,4">
+  <g stroke="#2a2b2a" stroke-width="1" stroke-dasharray="3,4">
     <line x1="305" y1="118" x2="305" y2="570"/>
     <line x1="430" y1="118" x2="430" y2="570"/>
     <line x1="555" y1="118" x2="555" y2="570"/>
     <line x1="680" y1="118" x2="680" y2="570"/>
     <line x1="805" y1="118" x2="805" y2="570"/>
   </g>
-  <g fill="#64748b" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-size="10.5" text-anchor="middle">
+  <g fill="#8a8b87" font-family="'JetBrains Mono',ui-monospace,SFMono-Regular,Menlo,monospace" font-size="10.5" text-anchor="middle">
     <text x="305" y="586">0s</text>
     <text x="430" y="586">5s</text>
     <text x="555" y="586">10s</text>
@@ -64,110 +38,110 @@
 
   <!-- Row 1: WDIO UI Login (19449ms => 486px) -->
   <g transform="translate(0, 128)">
-    <text x="293" y="17" fill="#cbd5e1" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif" font-size="12" text-anchor="end">WebdriverIO (W3C HTTP, UI login)</text>
-    <rect x="305" y="2" width="486" height="22" rx="6" fill="url(#wdioBar)"/>
-    <text x="801" y="17" fill="#cbd5e1" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-size="11.5" font-weight="600">19,449 ms</text>
+    <text x="293" y="17" fill="#babbb7" font-family="'Hanken Grotesk',system-ui,-apple-system,'Segoe UI',Arial,sans-serif" font-size="12" text-anchor="end">WebdriverIO (W3C HTTP, UI login)</text>
+    <rect x="305" y="2" width="486" height="22" rx="4" fill="#4e4f4c"/>
+    <text x="801" y="17" fill="#babbb7" font-family="'JetBrains Mono',ui-monospace,SFMono-Regular,Menlo,monospace" font-size="11.5" font-weight="600">19,449 ms</text>
   </g>
 
   <!-- Row 2: Playwright 1w (17710ms => 443px) -->
   <g transform="translate(0, 168)">
-    <text x="293" y="17" fill="#cbd5e1" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif" font-size="12" text-anchor="end">Playwright (storageState, 1w)</text>
-    <rect x="305" y="2" width="443" height="22" rx="6" fill="url(#pwBar)"/>
-    <text x="758" y="17" fill="#c7d2fe" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-size="11.5" font-weight="600">17,710 ms</text>
+    <text x="293" y="17" fill="#babbb7" font-family="'Hanken Grotesk',system-ui,-apple-system,'Segoe UI',Arial,sans-serif" font-size="12" text-anchor="end">Playwright (storageState, 1w)</text>
+    <rect x="305" y="2" width="443" height="22" rx="4" fill="#686965"/>
+    <text x="758" y="17" fill="#babbb7" font-family="'JetBrains Mono',ui-monospace,SFMono-Regular,Menlo,monospace" font-size="11.5" font-weight="600">17,710 ms</text>
   </g>
 
   <!-- Row 3: WDIO inject (15926ms => 398px) -->
   <g transform="translate(0, 208)">
-    <text x="293" y="17" fill="#cbd5e1" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif" font-size="12" text-anchor="end">WebdriverIO (W3C HTTP, state inject)</text>
-    <rect x="305" y="2" width="398" height="22" rx="6" fill="url(#wdioBar)"/>
-    <text x="713" y="17" fill="#cbd5e1" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-size="11.5" font-weight="600">15,926 ms</text>
+    <text x="293" y="17" fill="#babbb7" font-family="'Hanken Grotesk',system-ui,-apple-system,'Segoe UI',Arial,sans-serif" font-size="12" text-anchor="end">WebdriverIO (W3C HTTP, state inject)</text>
+    <rect x="305" y="2" width="398" height="22" rx="4" fill="#4e4f4c"/>
+    <text x="713" y="17" fill="#babbb7" font-family="'JetBrains Mono',ui-monospace,SFMono-Regular,Menlo,monospace" font-size="11.5" font-weight="600">15,926 ms</text>
   </g>
 
   <!-- Row 4: Playwright 4w (15574ms => 389px) -->
   <g transform="translate(0, 248)">
-    <text x="293" y="17" fill="#cbd5e1" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif" font-size="12" text-anchor="end">Playwright (4 parallel workers)</text>
-    <rect x="305" y="2" width="389" height="22" rx="6" fill="url(#pwBar)"/>
-    <text x="704" y="17" fill="#c7d2fe" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-size="11.5" font-weight="600">15,574 ms</text>
+    <text x="293" y="17" fill="#babbb7" font-family="'Hanken Grotesk',system-ui,-apple-system,'Segoe UI',Arial,sans-serif" font-size="12" text-anchor="end">Playwright (4 parallel workers)</text>
+    <rect x="305" y="2" width="389" height="22" rx="4" fill="#686965"/>
+    <text x="704" y="17" fill="#babbb7" font-family="'JetBrains Mono',ui-monospace,SFMono-Regular,Menlo,monospace" font-size="11.5" font-weight="600">15,574 ms</text>
   </g>
 
   <!-- Row 5: Spana Direct CDP fresh 1w (11339ms => 283px) -->
   <g transform="translate(0, 288)">
-    <text x="293" y="17" fill="#f8fafc" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif" font-size="12" font-weight="600" text-anchor="end">Spana Direct CDP (1w, fresh ctx)</text>
-    <rect x="305" y="2" width="283" height="22" rx="6" fill="url(#cdpBar)"/>
-    <text x="598" y="17" fill="#7dd3fc" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-size="11.5" font-weight="700">11,339 ms</text>
-    <rect x="678" y="3" width="132" height="20" rx="10" fill="#082f49" stroke="#0ea5e9" stroke-width="1"/>
-    <text x="744" y="16.5" fill="#7dd3fc" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif" font-size="10.5" font-weight="600" text-anchor="middle">1.6× vs PW 1w</text>
+    <text x="293" y="17" fill="#fcfcf9" font-family="'Hanken Grotesk',system-ui,-apple-system,'Segoe UI',Arial,sans-serif" font-size="12" font-weight="600" text-anchor="end">Spana Direct CDP (1w, fresh ctx)</text>
+    <rect x="305" y="2" width="283" height="22" rx="4" fill="#ff9a7d"/>
+    <text x="598" y="17" fill="#ff9a7d" font-family="'JetBrains Mono',ui-monospace,SFMono-Regular,Menlo,monospace" font-size="11.5" font-weight="700">11,339 ms</text>
+    <rect x="678" y="3" width="132" height="20" rx="10" fill="#48251d" stroke="#f34120" stroke-width="1"/>
+    <text x="744" y="16.5" fill="#ff9076" font-family="'Hanken Grotesk',system-ui,-apple-system,'Segoe UI',Arial,sans-serif" font-size="10.5" font-weight="600" text-anchor="middle">1.6× vs PW 1w</text>
   </g>
 
   <!-- Row 6: Spana Direct CDP + Video Playback 4w (9725ms => 243px) -->
   <g transform="translate(0, 328)">
-    <text x="293" y="17" fill="#f8fafc" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif" font-size="12" font-weight="600" text-anchor="end">Spana CDP + Video Playback (4w)</text>
-    <rect x="305" y="2" width="243" height="22" rx="6" fill="url(#cdpBar)"/>
-    <text x="558" y="17" fill="#67e8f9" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-size="11.5" font-weight="700">9,725 ms</text>
-    <rect x="632" y="3" width="166" height="20" rx="10" fill="#083344" stroke="#06b6d4" stroke-width="1"/>
-    <text x="715" y="16.5" fill="#67e8f9" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif" font-size="10.5" font-weight="600" text-anchor="middle">1.6× vs PW 4w w/ recording</text>
+    <text x="293" y="17" fill="#fcfcf9" font-family="'Hanken Grotesk',system-ui,-apple-system,'Segoe UI',Arial,sans-serif" font-size="12" font-weight="600" text-anchor="end">Spana CDP + Video Playback (4w)</text>
+    <rect x="305" y="2" width="243" height="22" rx="4" fill="#ff9a7d"/>
+    <text x="558" y="17" fill="#ff9a7d" font-family="'JetBrains Mono',ui-monospace,SFMono-Regular,Menlo,monospace" font-size="11.5" font-weight="700">9,725 ms</text>
+    <rect x="632" y="3" width="166" height="20" rx="10" fill="#48251d" stroke="#f34120" stroke-width="1"/>
+    <text x="715" y="16.5" fill="#ff9076" font-family="'Hanken Grotesk',system-ui,-apple-system,'Segoe UI',Arial,sans-serif" font-size="10.5" font-weight="600" text-anchor="middle">1.6× vs PW 4w w/ recording</text>
   </g>
 
   <!-- Row 7: Spana Direct CDP fresh 4w (9341ms => 234px) -->
   <g transform="translate(0, 368)">
-    <text x="293" y="17" fill="#f8fafc" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif" font-size="12" font-weight="600" text-anchor="end">Spana Direct CDP Pool (4w, fresh ctx)</text>
-    <rect x="305" y="2" width="234" height="22" rx="6" fill="url(#cdpBar)"/>
-    <text x="549" y="17" fill="#7dd3fc" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-size="11.5" font-weight="700">9,341 ms</text>
-    <rect x="623" y="3" width="144" height="20" rx="10" fill="#082f49" stroke="#0ea5e9" stroke-width="1"/>
-    <text x="695" y="16.5" fill="#7dd3fc" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif" font-size="10.5" font-weight="600" text-anchor="middle">1.7× vs PW 4w (strict)</text>
+    <text x="293" y="17" fill="#fcfcf9" font-family="'Hanken Grotesk',system-ui,-apple-system,'Segoe UI',Arial,sans-serif" font-size="12" font-weight="600" text-anchor="end">Spana Direct CDP Pool (4w, fresh ctx)</text>
+    <rect x="305" y="2" width="234" height="22" rx="4" fill="#ff9a7d"/>
+    <text x="549" y="17" fill="#ff9a7d" font-family="'JetBrains Mono',ui-monospace,SFMono-Regular,Menlo,monospace" font-size="11.5" font-weight="700">9,341 ms</text>
+    <rect x="623" y="3" width="144" height="20" rx="10" fill="#48251d" stroke="#f34120" stroke-width="1"/>
+    <text x="695" y="16.5" fill="#ff9076" font-family="'Hanken Grotesk',system-ui,-apple-system,'Segoe UI',Arial,sans-serif" font-size="10.5" font-weight="600" text-anchor="middle">1.7× vs PW 4w (strict)</text>
   </g>
 
   <!-- Row 8: Spana Direct CDP hot-cache 1w (6011ms => 150px) -->
   <g transform="translate(0, 408)">
-    <text x="293" y="17" fill="#f8fafc" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif" font-size="12" font-weight="600" text-anchor="end">Spana CDP hot-cache (1w, clean reset)</text>
-    <rect x="305" y="2" width="150" height="22" rx="6" fill="url(#hotBar)"/>
-    <text x="465" y="17" fill="#34d399" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-size="11.5" font-weight="700">6,011 ms</text>
-    <rect x="539" y="3" width="158" height="20" rx="10" fill="#064e3b" stroke="#10b981" stroke-width="1"/>
-    <text x="618" y="16.5" fill="#6ee7b7" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif" font-size="10.5" font-weight="600" text-anchor="middle">2.9× vs PW 1w · 3.2× WDIO</text>
+    <text x="293" y="17" fill="#fcfcf9" font-family="'Hanken Grotesk',system-ui,-apple-system,'Segoe UI',Arial,sans-serif" font-size="12" font-weight="600" text-anchor="end">Spana CDP hot-cache (1w, clean reset)</text>
+    <rect x="305" y="2" width="150" height="22" rx="4" fill="#ff6a47"/>
+    <text x="465" y="17" fill="#ff9076" font-family="'JetBrains Mono',ui-monospace,SFMono-Regular,Menlo,monospace" font-size="11.5" font-weight="700">6,011 ms</text>
+    <rect x="539" y="3" width="158" height="20" rx="10" fill="#48251d" stroke="#f34120" stroke-width="1"/>
+    <text x="618" y="16.5" fill="#ff9076" font-family="'Hanken Grotesk',system-ui,-apple-system,'Segoe UI',Arial,sans-serif" font-size="10.5" font-weight="600" text-anchor="middle">2.9× vs PW 1w · 3.2× WDIO</text>
   </g>
 
   <!-- Row 9: Spana Direct CDP hot-cache 4w (4057ms => 101px) -->
   <g transform="translate(0, 448)">
-    <text x="293" y="17" fill="#f8fafc" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif" font-size="12" font-weight="600" text-anchor="end">Spana CDP hot-cache (4w, clean reset)</text>
-    <rect x="305" y="2" width="101" height="22" rx="6" fill="url(#hotBar)"/>
-    <text x="416" y="17" fill="#34d399" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-size="11.5" font-weight="700">4,057 ms</text>
-    <rect x="490" y="3" width="158" height="20" rx="10" fill="#064e3b" stroke="#10b981" stroke-width="1"/>
-    <text x="569" y="16.5" fill="#6ee7b7" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif" font-size="10.5" font-weight="600" text-anchor="middle">3.8× vs PW 4w · 4.8× WDIO</text>
+    <text x="293" y="17" fill="#fcfcf9" font-family="'Hanken Grotesk',system-ui,-apple-system,'Segoe UI',Arial,sans-serif" font-size="12" font-weight="600" text-anchor="end">Spana CDP hot-cache (4w, clean reset)</text>
+    <rect x="305" y="2" width="101" height="22" rx="4" fill="#ff6a47"/>
+    <text x="416" y="17" fill="#ff9076" font-family="'JetBrains Mono',ui-monospace,SFMono-Regular,Menlo,monospace" font-size="11.5" font-weight="700">4,057 ms</text>
+    <rect x="490" y="3" width="158" height="20" rx="10" fill="#48251d" stroke="#f34120" stroke-width="1"/>
+    <text x="569" y="16.5" fill="#ff9076" font-family="'Hanken Grotesk',system-ui,-apple-system,'Segoe UI',Arial,sans-serif" font-size="10.5" font-weight="600" text-anchor="middle">3.8× vs PW 4w · 4.8× WDIO</text>
   </g>
 
   <!-- Row 10: Spana + Bridge 1w (3100ms => 78px) -->
   <g transform="translate(0, 488)">
-    <text x="293" y="17" fill="#f8fafc" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif" font-size="12" font-weight="600" text-anchor="end">Spana + spana-bridge (1w)</text>
-    <rect x="305" y="2" width="78" height="22" rx="6" fill="url(#spanaBar)"/>
-    <text x="393" y="17" fill="#34d399" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-size="11.5" font-weight="700">3,100 ms</text>
-    <rect x="467" y="3" width="158" height="20" rx="10" fill="#064e3b" stroke="#10b981" stroke-width="1"/>
-    <text x="546" y="16.5" fill="#6ee7b7" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif" font-size="10.5" font-weight="600" text-anchor="middle">5.7× vs PW 1w · 6.3× WDIO</text>
+    <text x="293" y="17" fill="#fcfcf9" font-family="'Hanken Grotesk',system-ui,-apple-system,'Segoe UI',Arial,sans-serif" font-size="12" font-weight="600" text-anchor="end">Spana + spana-bridge (1w)</text>
+    <rect x="305" y="2" width="78" height="22" rx="4" fill="#f34120"/>
+    <text x="393" y="17" fill="#fcfcf9" font-family="'JetBrains Mono',ui-monospace,SFMono-Regular,Menlo,monospace" font-size="11.5" font-weight="700">3,100 ms</text>
+    <rect x="467" y="3" width="158" height="20" rx="10" fill="#48251d" stroke="#f34120" stroke-width="1"/>
+    <text x="546" y="16.5" fill="#ff9076" font-family="'Hanken Grotesk',system-ui,-apple-system,'Segoe UI',Arial,sans-serif" font-size="10.5" font-weight="600" text-anchor="middle">5.7× vs PW 1w · 6.3× WDIO</text>
   </g>
 
   <!-- Row 11: Spana Shared Pool 4w (2690ms => 67px) -->
   <g transform="translate(0, 528)">
-    <text x="293" y="17" fill="#f8fafc" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif" font-size="12" font-weight="600" text-anchor="end">Spana Shared Pool (4w, 20 flows)</text>
-    <rect x="305" y="2" width="67" height="22" rx="6" fill="url(#spanaBar)"/>
-    <text x="382" y="17" fill="#6ee7b7" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-size="11.5" font-weight="700">2,690 ms</text>
-    <rect x="456" y="3" width="158" height="20" rx="10" fill="#064e3b" stroke="#34d399" stroke-width="1"/>
-    <text x="535" y="16.5" fill="#a7f3d0" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif" font-size="10.5" font-weight="600" text-anchor="middle">5.8× vs PW 4w · 7.2× WDIO</text>
+    <text x="293" y="17" fill="#fcfcf9" font-family="'Hanken Grotesk',system-ui,-apple-system,'Segoe UI',Arial,sans-serif" font-size="12" font-weight="600" text-anchor="end">Spana Shared Pool (4w, 20 flows)</text>
+    <rect x="305" y="2" width="67" height="22" rx="4" fill="#f34120"/>
+    <text x="382" y="17" fill="#fcfcf9" font-family="'JetBrains Mono',ui-monospace,SFMono-Regular,Menlo,monospace" font-size="11.5" font-weight="700">2,690 ms</text>
+    <rect x="456" y="3" width="158" height="20" rx="10" fill="#48251d" stroke="#f34120" stroke-width="1"/>
+    <text x="535" y="16.5" fill="#fcfcf9" font-family="'Hanken Grotesk',system-ui,-apple-system,'Segoe UI',Arial,sans-serif" font-size="10.5" font-weight="600" text-anchor="middle">5.8× vs PW 4w · 7.2× WDIO</text>
   </g>
 
   <!-- Bottom KPI highlight strip -->
   <g transform="translate(32, 610)">
-    <rect x="0" y="0" width="272" height="66" rx="10" fill="#111c33" stroke="#1e293b"/>
-    <text x="16" y="24" fill="#94a3b8" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif" font-size="10" font-weight="600">24-FLOW PILOT (HOT-CACHE, 1W/4W)</text>
-    <text x="16" y="50" fill="#22d3ee" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-size="16" font-weight="700">3.4× faster</text>
-    <text x="256" y="50" fill="#cbd5e1" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-size="10.5" text-anchor="end">11.88s → 3.53s (97ms)</text>
+    <rect x="0" y="0" width="272" height="66" rx="6" fill="#1c1d1d" stroke="#343534"/>
+    <text x="16" y="24" fill="#8a8b87" font-family="'Hanken Grotesk',system-ui,Arial,sans-serif" font-size="10" font-weight="700">24-FLOW PILOT (HOT-CACHE, 1W/4W)</text>
+    <text x="16" y="49" fill="#f34120" font-family="'JetBrains Mono',ui-monospace,SFMono-Regular,Menlo,monospace" font-size="13.5" font-weight="700">3.4× faster</text>
+    <text x="256" y="49" fill="#babbb7" font-family="'JetBrains Mono',ui-monospace,SFMono-Regular,Menlo,monospace" font-size="9.5" text-anchor="end">11.88s → 3.53s (97ms)</text>
 
-    <rect x="292" y="0" width="272" height="66" rx="10" fill="#111c33" stroke="#1e293b"/>
-    <text x="308" y="24" fill="#94a3b8" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif" font-size="10" font-weight="600">RUST NATIVE VISUAL DIFF (1080P PNG)</text>
-    <text x="308" y="50" fill="#34d399" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-size="16" font-weight="700">19.2× faster</text>
-    <text x="548" y="50" fill="#cbd5e1" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-size="10.5" text-anchor="end">215ms → 11.2ms</text>
+    <rect x="292" y="0" width="272" height="66" rx="6" fill="#1c1d1d" stroke="#343534"/>
+    <text x="308" y="24" fill="#8a8b87" font-family="'Hanken Grotesk',system-ui,Arial,sans-serif" font-size="10" font-weight="700">RUST NATIVE VISUAL DIFF (1080P PNG)</text>
+    <text x="308" y="49" fill="#fcfcf9" font-family="'JetBrains Mono',ui-monospace,SFMono-Regular,Menlo,monospace" font-size="13.5" font-weight="700">19.2× faster</text>
+    <text x="548" y="49" fill="#babbb7" font-family="'JetBrains Mono',ui-monospace,SFMono-Regular,Menlo,monospace" font-size="9.5" text-anchor="end">215ms → 11.2ms</text>
 
-    <rect x="584" y="0" width="272" height="66" rx="10" fill="#111c33" stroke="#1e293b"/>
-    <text x="600" y="24" fill="#94a3b8" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif" font-size="10" font-weight="600">VERIFIED REPLAY CACHE (--strict-cache)</text>
-    <text x="600" y="50" fill="#34d399" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-size="16" font-weight="700">293.5× faster</text>
-    <text x="840" y="50" fill="#cbd5e1" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-size="10.5" text-anchor="end">7,924ms → 27ms</text>
+    <rect x="584" y="0" width="272" height="66" rx="6" fill="#1c1d1d" stroke="#343534"/>
+    <text x="600" y="24" fill="#8a8b87" font-family="'Hanken Grotesk',system-ui,Arial,sans-serif" font-size="10" font-weight="700">VERIFIED REPLAY CACHE (--strict-cache)</text>
+    <text x="600" y="49" fill="#f34120" font-family="'JetBrains Mono',ui-monospace,SFMono-Regular,Menlo,monospace" font-size="13.5" font-weight="700">293.5× faster</text>
+    <text x="840" y="49" fill="#babbb7" font-family="'JetBrains Mono',ui-monospace,SFMono-Regular,Menlo,monospace" font-size="9.5" text-anchor="end">7,924ms → 27ms</text>
   </g>
 </svg>

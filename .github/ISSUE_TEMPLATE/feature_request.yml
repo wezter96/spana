@@ -1,0 +1,31 @@
+name: Feature request
+description: Propose a new capability, driver engine, or improvement
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem or use case
+      description: What are you trying to test or automate that is slow, flaky, or unsupported today?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed solution
+      description: API shape, CLI flag, config option, or driver behavior you have in mind.
+    validations:
+      required: true
+  - type: dropdown
+    id: target
+    attributes:
+      label: Target platform
+      options:
+        - Web (CDP / Blood Browser / BiDi / Safari / Playwright)
+        - Android (Lean Agent / apksim / UiAutomator2)
+        - iOS (spana-ios-hid / agent-sim / WDA)
+        - macOS (native AX / JXA / o-negative)
+        - Windows (UIA daemon / WinAppDriver)
+        - Linux (O-negative / Electron / Electrobun)
+        - WASM / TV / HarmonyOS
+        - CLI / MCP / Reporters / Docs

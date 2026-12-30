@@ -45,7 +45,7 @@ In rough order. An item is done when a test or a recorded run proves it.
 - [ ] Run one smoke suite on BrowserStack and one on Sauce Labs, with the capabilities in `examples/caps`.
 - [ ] Record the Android comparison again with interleaved runners and at least 5 rounds. The Spana and
       WebdriverIO rows come from different days, with 3 runs each.
-- [ ] Run `benchmarks/enterprise-repro/verify.test.ts` in CI, next to the existing claims check.
+- [x] Run `benchmarks/enterprise-repro/verify.test.ts` in CI, next to the existing claims check.
 - [ ] Read the Playwright and Chromium versions in `benchmarks/playwright-scale` from the installed tools.
       They are fixed labels today.
 
@@ -67,7 +67,7 @@ Spana now has more capability than the top-level README and demo suite communica
   - WebView / hybrid context APIs
   - cloud helper services for BrowserStack and Sauce Labs
 - [x] Refresh quick start and configuration examples so the main docs reflect the current product
-- [x] Execute `demo-roadmap.md` so the native demo suite visibly showcases richer interactions and artifacts
+- [x] Execute the demo roadmap so the native demo suite visibly showcases richer interactions and artifacts
 - [x] Add one concise feature matrix showing what is supported locally vs in Appium cloud mode vs on web
 
 ### Success criteria

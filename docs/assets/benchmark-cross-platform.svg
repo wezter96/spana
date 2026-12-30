@@ -1,99 +1,130 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="960" height="720" viewBox="0 0 960 720" role="img" aria-labelledby="title desc">
-  <title id="title">Cross-Platform E2E Benchmark — 8 Measured Frameworks (Dec 2026)</title>
-  <desc id="desc">Real CLI median wall times across 40 Web flows (Linux x64 4w and 1w), 10 Electron flows, and 6 Android Jetpack Compose flows. Shorter bars are faster.</desc>
-  <rect width="960" height="720" rx="18" fill="#0f172a"/>
-  <g font-family="system-ui,-apple-system,Segoe UI,sans-serif" fill="#e2e8f0">
-    <text x="34" y="44" font-weight="700" font-size="24">Cross-Platform E2E Benchmarks (8 Measured Frameworks)</text>
-    <text x="34" y="70" fill="#94a3b8" font-size="13.5">21 Dec 2026 · 3-run real-CLI medians on identical apps · shorter bars are faster</text>
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="808" viewBox="0 0 960 808" role="img" aria-labelledby="title desc">
+  <title id="title">Cross-Platform E2E Benchmarks — 8 Measured Frameworks (Dec 2026)</title>
+  <desc id="desc">Real CLI 3-run median wall times across 40 Web flows (Linux x64 4w and 1w), 10 Electron flows, and 6 Android Jetpack Compose flows with separate AVD bars. Shorter bars are faster.</desc>
+  <rect x="0" y="0" width="960" height="808" rx="10" fill="#151616"/>
+  <rect x="1" y="1" width="958" height="806" rx="9" fill="none" stroke="#343534" stroke-width="1.5"/>
 
-    <!-- Section 1: Web 40 flows (4 workers, Linux x64 Ryzen 9 9950X3D) -->
-    <text x="34" y="106" font-weight="700" font-size="14.5" fill="#38bdf8">Web · 40 realistic flows · 4 workers (Linux x64 Ryzen 9 9950X3D)</text>
-    <g font-size="13.5">
-      <text x="34" y="132">WebdriverIO 9.33 (spec reuse)</text>
-      <rect x="290" y="119" width="460" height="17" rx="4" fill="#fb923c"/>
-      <text x="926" y="132" text-anchor="end" fill="#cbd5e1">4,126 ms</text>
+  <g font-family="'Hanken Grotesk',system-ui,-apple-system,'Segoe UI',Arial,sans-serif" fill="#fcfcf9">
+    <path fill="#f34120" transform="translate(34 26) scale(0.72)" d="M1 10 18 1l17 9-7 4-10-5-3 1.6 20 10.5v5L18 35 1 26l7-4 10 5 3-1.6L1 15z"/>
+    <text x="70" y="45" font-weight="700" font-size="22">Cross-Platform E2E Benchmarks (8 Measured Frameworks)</text>
+    <text x="34" y="69" fill="#babbb7" font-size="12.5">21 Dec 2026 · 3-run real-CLI medians on identical apps · shorter bars are faster</text>
 
-      <text x="34" y="158">Playwright Test 1.66</text>
-      <rect x="290" y="145" width="261" height="17" rx="4" fill="#818cf8"/>
-      <text x="926" y="158" text-anchor="end" fill="#cbd5e1">2,340 ms (1.0× PW)</text>
-
-      <text x="34" y="184">e2e 0.26 (@e2e-dev/web, 0 LLM†)</text>
-      <rect x="290" y="171" width="249" height="17" rx="4" fill="#a78bfa"/>
-      <text x="926" y="184" text-anchor="end" fill="#ddd6fe">2,229 ms (1.05× PW)</text>
-
-      <text x="34" y="210">Spana CDP · fresh</text>
-      <rect x="290" y="197" width="235" height="17" rx="4" fill="#34d399"/>
-      <text x="926" y="210" text-anchor="end" fill="#6ee7b7">2,107 ms (1.11× PW)</text>
-
-      <text x="34" y="236">Spana CDP · hot-cache (default)</text>
-      <rect x="290" y="223" width="119" height="17" rx="4" fill="#2dd4bf"/>
-      <text x="926" y="236" text-anchor="end" fill="#5eead4">1,066 ms (2.20× PW)</text>
-
-      <text x="34" y="262">Spana CDP · hydrated*</text>
-      <rect x="290" y="249" width="104" height="17" rx="4" fill="#22d3ee"/>
-      <text x="926" y="262" text-anchor="end" fill="#67e8f9">933 ms (2.51× PW)</text>
+    <!-- Legend -->
+    <g transform="translate(34, 86)" font-size="11" fill="#babbb7">
+      <rect x="0" y="0" width="10" height="10" rx="2" fill="#f34120"/>
+      <text x="15" y="9">Spana hydrated* / warm / apksim</text>
+      <rect x="206" y="0" width="10" height="10" rx="2" fill="#ff6a47"/>
+      <text x="221" y="9">Spana hot-cache (default)</text>
+      <rect x="374" y="0" width="10" height="10" rx="2" fill="#ff9a7d"/>
+      <text x="389" y="9">Spana fresh / cold</text>
+      <rect x="506" y="0" width="10" height="10" rx="2" fill="#686965"/>
+      <text x="521" y="9">Playwright / e2e</text>
+      <rect x="630" y="0" width="10" height="10" rx="2" fill="#4e4f4c"/>
+      <text x="645" y="9">WDIO / Cypress</text>
     </g>
 
-    <line x1="34" y1="282" x2="926" y2="282" stroke="#1e293b" stroke-width="1"/>
+    <!-- Section 1: Web 40 flows (4 workers, Linux x64 Ryzen 9 9950X3D; scale max 4126 -> 460px) -->
+    <text x="34" y="124" font-weight="700" font-size="13.5" fill="#fcfcf9">Web · 40 realistic flows · 4 workers (Linux x64 Ryzen 9 9950X3D)</text>
+    <g font-family="'Hanken Grotesk',system-ui,-apple-system,'Segoe UI',Arial,sans-serif" font-size="12">
+      <text x="282" y="150" text-anchor="end" fill="#babbb7">WebdriverIO 9.33 (spec reuse)</text>
+      <rect x="294" y="137" width="460" height="17" rx="4" fill="#4e4f4c"/>
+      <text x="926" y="150" text-anchor="end" fill="#babbb7" font-family="'JetBrains Mono',ui-monospace,Menlo,monospace" font-size="11.5">4,126 ms</text>
 
-    <!-- Section 2: Web 40 flows (1 worker, Linux x64 Ryzen 9 9950X3D) -->
-    <text x="34" y="308" font-weight="700" font-size="14.5" fill="#38bdf8">Web · 40 realistic flows · 1 worker (Linux x64 Ryzen 9 9950X3D)</text>
-    <g font-size="13.5">
-      <text x="34" y="334">Cypress 16.6 (OSS serial, 40/40‡)</text>
-      <rect x="290" y="321" width="460" height="17" rx="4" fill="#f472b6"/>
-      <text x="926" y="334" text-anchor="end" fill="#fbcfe8">13,623 ms</text>
+      <text x="282" y="176" text-anchor="end" fill="#babbb7">Playwright Test 1.66</text>
+      <rect x="294" y="163" width="261" height="17" rx="4" fill="#686965"/>
+      <text x="926" y="176" text-anchor="end" fill="#babbb7" font-family="'JetBrains Mono',ui-monospace,Menlo,monospace" font-size="11.5">2,340 ms (1.00× PW)</text>
 
-      <text x="34" y="360">WebdriverIO 9.33 (spec reuse)</text>
-      <rect x="290" y="347" width="382" height="17" rx="4" fill="#fb923c"/>
-      <text x="926" y="360" text-anchor="end" fill="#cbd5e1">11,316 ms</text>
+      <text x="282" y="202" text-anchor="end" fill="#babbb7">e2e 0.26 (@e2e-dev/web†)</text>
+      <rect x="294" y="189" width="249" height="17" rx="4" fill="#686965"/>
+      <text x="926" y="202" text-anchor="end" fill="#babbb7" font-family="'JetBrains Mono',ui-monospace,Menlo,monospace" font-size="11.5">2,229 ms (1.05× PW)</text>
 
-      <text x="34" y="386">e2e 0.26 (@e2e-dev/web, 0 LLM†)</text>
-      <rect x="290" y="373" width="192" height="17" rx="4" fill="#a78bfa"/>
-      <text x="926" y="386" text-anchor="end" fill="#ddd6fe">5,680 ms</text>
+      <text x="282" y="228" text-anchor="end" fill="#fcfcf9">Spana CDP · fresh</text>
+      <rect x="294" y="215" width="235" height="17" rx="4" fill="#ff9a7d"/>
+      <text x="926" y="228" text-anchor="end" fill="#ff9a7d" font-family="'JetBrains Mono',ui-monospace,Menlo,monospace" font-size="11.5" font-weight="700">2,107 ms (1.11× PW)</text>
 
-      <text x="34" y="412">Playwright Test 1.66</text>
-      <rect x="290" y="399" width="181" height="17" rx="4" fill="#818cf8"/>
-      <text x="926" y="412" text-anchor="end" fill="#cbd5e1">5,363 ms (1.0× PW)</text>
+      <text x="282" y="254" text-anchor="end" fill="#fcfcf9" font-weight="700">Spana CDP · hot-cache (default)</text>
+      <rect x="294" y="241" width="119" height="17" rx="4" fill="#ff6a47"/>
+      <text x="926" y="254" text-anchor="end" fill="#ff9076" font-family="'JetBrains Mono',ui-monospace,Menlo,monospace" font-size="11.5" font-weight="700">1,066 ms (2.20× PW)</text>
 
-      <text x="34" y="438">Spana CDP · fresh</text>
-      <rect x="290" y="425" width="81" height="17" rx="4" fill="#34d399"/>
-      <text x="926" y="438" text-anchor="end" fill="#6ee7b7">2,412 ms (2.22× PW)</text>
-
-      <text x="34" y="464">Spana CDP · hot-cache / hydrated*</text>
-      <rect x="290" y="451" width="45" height="17" rx="4" fill="#2dd4bf"/>
-      <text x="926" y="464" text-anchor="end" fill="#5eead4">1,343 ms / 1,061 ms (4.0–5.1×)</text>
+      <text x="282" y="280" text-anchor="end" fill="#fcfcf9" font-weight="700">Spana CDP · hydrated*</text>
+      <rect x="294" y="267" width="104" height="17" rx="4" fill="#f34120"/>
+      <text x="926" y="280" text-anchor="end" fill="#fcfcf9" font-family="'JetBrains Mono',ui-monospace,Menlo,monospace" font-size="11.5" font-weight="700">933 ms (2.51× PW)</text>
     </g>
 
-    <line x1="34" y1="484" x2="926" y2="484" stroke="#1e293b" stroke-width="1"/>
+    <line x1="34" y1="298" x2="926" y2="298" stroke="#343534" stroke-width="1"/>
 
-    <!-- Section 3: Electron & Android (Apple M4 Pro) -->
-    <text x="34" y="510" font-weight="700" font-size="14.5" fill="#38bdf8">Electron 35 (10 flows) &amp; Android Jetpack Compose (6 flows · Apple M4 Pro)</text>
-    <g font-size="13.5">
-      <text x="34" y="536">WDIO @wdio/electron-service</text>
-      <rect x="290" y="523" width="175" height="17" rx="4" fill="#fb923c"/>
-      <text x="926" y="536" text-anchor="end" fill="#cbd5e1">5,537 ms</text>
+    <!-- Section 2: Web 40 flows (1 worker, Linux x64 Ryzen 9 9950X3D; scale max 13623 -> 460px) -->
+    <text x="34" y="324" font-weight="700" font-size="13.5" fill="#fcfcf9">Web · 40 realistic flows · 1 worker (Linux x64 Ryzen 9 9950X3D)</text>
+    <g font-family="'Hanken Grotesk',system-ui,-apple-system,'Segoe UI',Arial,sans-serif" font-size="12">
+      <text x="282" y="350" text-anchor="end" fill="#babbb7">Cypress 16.6 (OSS serial‡)</text>
+      <rect x="294" y="337" width="460" height="17" rx="4" fill="#4e4f4c"/>
+      <text x="926" y="350" text-anchor="end" fill="#babbb7" font-family="'JetBrains Mono',ui-monospace,Menlo,monospace" font-size="11.5">13,623 ms</text>
 
-      <text x="34" y="562">Spana Electron · Direct CDP</text>
-      <rect x="290" y="549" width="70" height="17" rx="4" fill="#2dd4bf"/>
-      <text x="926" y="562" text-anchor="end" fill="#5eead4">2,217 ms (2.50× vs WDIO)</text>
+      <text x="282" y="376" text-anchor="end" fill="#babbb7">WebdriverIO 9.33 (spec reuse)</text>
+      <rect x="294" y="363" width="382" height="17" rx="4" fill="#4e4f4c"/>
+      <text x="926" y="376" text-anchor="end" fill="#babbb7" font-family="'JetBrains Mono',ui-monospace,Menlo,monospace" font-size="11.5">11,316 ms</text>
 
-      <text x="34" y="592">Maestro 1.40 (AVD, 2/3 pass§)</text>
-      <rect x="290" y="579" width="460" height="17" rx="4" fill="#facc15"/>
-      <text x="926" y="592" text-anchor="end" fill="#fef08a">109.5 s (85.8 / 133.1 s)</text>
+      <text x="282" y="402" text-anchor="end" fill="#babbb7">e2e 0.26 (@e2e-dev/web†)</text>
+      <rect x="294" y="389" width="192" height="17" rx="4" fill="#686965"/>
+      <text x="926" y="402" text-anchor="end" fill="#babbb7" font-family="'JetBrains Mono',ui-monospace,Menlo,monospace" font-size="11.5">5,680 ms</text>
 
-      <text x="34" y="618">Argent 0.39 (AVD, v3 YAML§)</text>
-      <rect x="290" y="605" width="268" height="17" rx="4" fill="#f472b6"/>
-      <text x="926" y="618" text-anchor="end" fill="#fbcfe8">63.7 s (6/6 ×3)</text>
+      <text x="282" y="428" text-anchor="end" fill="#babbb7">Playwright Test 1.66</text>
+      <rect x="294" y="415" width="181" height="17" rx="4" fill="#686965"/>
+      <text x="926" y="428" text-anchor="end" fill="#babbb7" font-family="'JetBrains Mono',ui-monospace,Menlo,monospace" font-size="11.5">5,363 ms (1.00× PW)</text>
 
-      <text x="34" y="644">WDIO+Appium / Spana AVD (90s boot)</text>
-      <rect x="290" y="631" width="71" height="17" rx="4" fill="#fb923c"/>
-      <text x="926" y="644" text-anchor="end" fill="#cbd5e1">16.8 s WDIO · 8.6 s Spana cold · 3.3 s warm</text>
+      <text x="282" y="454" text-anchor="end" fill="#fcfcf9">Spana CDP · fresh</text>
+      <rect x="294" y="441" width="81" height="17" rx="4" fill="#ff9a7d"/>
+      <text x="926" y="454" text-anchor="end" fill="#ff9a7d" font-family="'JetBrains Mono',ui-monospace,Menlo,monospace" font-size="11.5" font-weight="700">2,412 ms (2.22× PW)</text>
 
-      <text x="34" y="670">Spana Android · apksim (0s boot)</text>
-      <rect x="290" y="657" width="8" height="17" rx="4" fill="#22d3ee"/>
-      <text x="926" y="670" text-anchor="end" fill="#67e8f9">1,309 ms (Compose subset)</text>
+      <text x="282" y="480" text-anchor="end" fill="#fcfcf9" font-weight="700">Spana CDP · hot-cache (default)</text>
+      <rect x="294" y="467" width="45" height="17" rx="4" fill="#ff6a47"/>
+      <text x="926" y="480" text-anchor="end" fill="#ff9076" font-family="'JetBrains Mono',ui-monospace,Menlo,monospace" font-size="11.5" font-weight="700">1,343 ms (3.99× PW)</text>
+
+      <text x="282" y="506" text-anchor="end" fill="#fcfcf9" font-weight="700">Spana CDP · hydrated*</text>
+      <rect x="294" y="493" width="36" height="17" rx="4" fill="#f34120"/>
+      <text x="926" y="506" text-anchor="end" fill="#fcfcf9" font-family="'JetBrains Mono',ui-monospace,Menlo,monospace" font-size="11.5" font-weight="700">1,061 ms (5.05× PW)</text>
     </g>
 
-    <text x="34" y="700" fill="#64748b" font-size="11.5">*hydrated opt-in reset hook. †e2e uses Chromium 159 (others Chrome 147). ‡Cypress 40/40 needs chromeWebSecurity:false (39/40 default). §Argent/Maestro AVD under load.</text>
+    <line x1="34" y1="524" x2="926" y2="524" stroke="#343534" stroke-width="1"/>
+
+    <!-- Section 3: Electron 35 (10 flows, Apple M4 Pro; scale max 5537 -> 460px) -->
+    <text x="34" y="548" font-weight="700" font-size="13.5" fill="#fcfcf9">Electron 35.7 · 10 flows (Apple M4 Pro · zero ChromeDriver)</text>
+    <g font-family="'Hanken Grotesk',system-ui,-apple-system,'Segoe UI',Arial,sans-serif" font-size="12">
+      <text x="282" y="574" text-anchor="end" fill="#babbb7">WDIO @wdio/electron-service</text>
+      <rect x="294" y="561" width="460" height="17" rx="4" fill="#4e4f4c"/>
+      <text x="926" y="574" text-anchor="end" fill="#babbb7" font-family="'JetBrains Mono',ui-monospace,Menlo,monospace" font-size="11.5">5,537 ms</text>
+
+      <text x="282" y="600" text-anchor="end" fill="#fcfcf9" font-weight="700">Spana Electron · Direct CDP</text>
+      <rect x="294" y="587" width="184" height="17" rx="4" fill="#f34120"/>
+      <text x="926" y="600" text-anchor="end" fill="#fcfcf9" font-family="'JetBrains Mono',ui-monospace,Menlo,monospace" font-size="11.5" font-weight="700">2,217 ms (2.50× vs WDIO)</text>
+    </g>
+
+    <line x1="34" y1="618" x2="926" y2="618" stroke="#343534" stroke-width="1"/>
+
+    <!-- Section 4: Android Jetpack Compose (6 flows, Apple M4 Pro; scale max 16800 -> 460px) -->
+    <text x="34" y="642" font-weight="700" font-size="13.5" fill="#fcfcf9">Android Jetpack Compose · 6 flows (Apple M4 Pro · AVD sokhem35 + apksim)</text>
+    <g font-family="'Hanken Grotesk',system-ui,-apple-system,'Segoe UI',Arial,sans-serif" font-size="12">
+      <text x="282" y="668" text-anchor="end" fill="#babbb7">WDIO + Appium UA2 (AVD warm)</text>
+      <rect x="294" y="655" width="460" height="17" rx="4" fill="#4e4f4c"/>
+      <text x="926" y="668" text-anchor="end" fill="#babbb7" font-family="'JetBrains Mono',ui-monospace,Menlo,monospace" font-size="11.5">16,800 ms (59.5 s cold)</text>
+
+      <text x="282" y="694" text-anchor="end" fill="#fcfcf9">Spana Direct UA2 (AVD cold)</text>
+      <rect x="294" y="681" width="293" height="17" rx="4" fill="#ff9a7d"/>
+      <text x="926" y="694" text-anchor="end" fill="#ff9a7d" font-family="'JetBrains Mono',ui-monospace,Menlo,monospace" font-size="11.5" font-weight="700">10,708 ms (1.57× vs WDIO)</text>
+
+      <text x="282" y="720" text-anchor="end" fill="#fcfcf9">Spana Lean Agent (AVD cold)</text>
+      <rect x="294" y="707" width="235" height="17" rx="4" fill="#ff6a47"/>
+      <text x="926" y="720" text-anchor="end" fill="#ff9076" font-family="'JetBrains Mono',ui-monospace,Menlo,monospace" font-size="11.5" font-weight="700">8,566 ms (1.96× vs WDIO)</text>
+
+      <text x="282" y="746" text-anchor="end" fill="#fcfcf9" font-weight="700">Spana Lean Agent (AVD warm)</text>
+      <rect x="294" y="733" width="91" height="17" rx="4" fill="#f34120"/>
+      <text x="926" y="746" text-anchor="end" fill="#fcfcf9" font-family="'JetBrains Mono',ui-monospace,Menlo,monospace" font-size="11.5" font-weight="700">3,313 ms (5.07× vs WDIO)</text>
+
+      <text x="282" y="772" text-anchor="end" fill="#fcfcf9" font-weight="700">Spana + apksim (0 s VM boot)</text>
+      <rect x="294" y="759" width="36" height="17" rx="4" fill="#f34120"/>
+      <text x="926" y="772" text-anchor="end" fill="#ff9076" font-family="'JetBrains Mono',ui-monospace,Menlo,monospace" font-size="11.5" font-weight="700">1,309 ms (12.8× vs WDIO)</text>
+    </g>
+
+    <text x="34" y="796" fill="#8a8b87" font-size="10.2">*hydrated opt-in reset. †e2e uses Chromium 159. ‡Cypress 40/40 needs chromeWebSecurity:false. §AVD load: Argent 63.7 s (6/6), Maestro 109.5 s (2/3). iOS: simslim 4.6× less RAM; x86Sim 21.2 s.</text>
   </g>
 </svg>
