@@ -1,0 +1,76 @@
+{
+  "recordedAt": "2026-12-30T10:54:21.633Z",
+  "provenance": {
+    "capturedAt": "2026-12-30T10:54:10.206Z",
+    "cpu": "Apple M4 Pro",
+    "cores": 12,
+    "ramBytes": 51539607552,
+    "os": "macOS 27.3 (darwin 27.3.0)",
+    "arch": "arm64",
+    "bun": "1.5.0",
+    "node": "v24.20.0",
+    "spana": "0.46.0",
+    "gitSha": "6c90cfe0d5c6efe86aa2e6d232d4d98f7c6bd384",
+    "gitDirty": true,
+    "loadAverage1m": 3.4
+  },
+  "fixture": "benchmarks/fuzz-comparison/buggy-shop-server.ts",
+  "rows": [
+    {
+      "id": "spana-default-no-shrink",
+      "tool": "spana fuzz (Direct CDP Chromium)",
+      "mode": "zero-spec default (no shrink, seed 42, max 100 steps)",
+      "status": "clean",
+      "wallMs": 627.6,
+      "steps": 100,
+      "actionsPerSecond": 159.5,
+      "uniqueStates": 30,
+      "violation": null,
+      "originalTraceSteps": null,
+      "shrunkTraceSteps": null,
+      "notes": "Completed 100 steps (max-steps)"
+    },
+    {
+      "id": "spana-spec-shrink",
+      "tool": "spana fuzz (Direct CDP Chromium)",
+      "mode": "custom spana.fuzz.ts + ddmin shrink (seed 42)",
+      "status": "violation",
+      "wallMs": 77.7,
+      "steps": 4,
+      "actionsPerSecond": 51.5,
+      "uniqueStates": 4,
+      "violation": "cart-total-non-negative: () => total.current >= 0",
+      "originalTraceSteps": 4,
+      "shrunkTraceSteps": 1,
+      "notes": "Exported runnable .flow.ts (1 steps, shrink=minimal)"
+    },
+    {
+      "id": "spana-throughput-60",
+      "tool": "spana fuzz (Direct CDP Chromium)",
+      "mode": "throughput sample (custom spec, 60 max steps, seed 101)",
+      "status": "violation",
+      "wallMs": 14.2,
+      "steps": 2,
+      "actionsPerSecond": 141.1,
+      "uniqueStates": 3,
+      "violation": "cart-total-non-negative: () => total.current >= 0",
+      "originalTraceSteps": 2,
+      "shrunkTraceSteps": 2,
+      "notes": "Exported runnable .flow.ts (2 steps, shrink=off)"
+    },
+    {
+      "id": "bombadil-default",
+      "tool": "Bombadil (bombadil 0.9.0)",
+      "mode": "zero-spec default (headless-shell, --no-screenshots, --exit-on-violation, 10s limit)",
+      "status": "error",
+      "wallMs": 10124,
+      "steps": null,
+      "actionsPerSecond": null,
+      "uniqueStates": null,
+      "violation": null,
+      "originalTraceSteps": null,
+      "shrunkTraceSteps": null,
+      "notes": "Bombadil stalled waiting for driver on headless-shell (Chrome 159 / macOS 27.3); 0 states captured in 10s."
+    }
+  ]
+}

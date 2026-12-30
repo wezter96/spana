@@ -275,6 +275,37 @@ flow fails when you run it. `TODO`s do not change the exit code; a file that can
 `1`. See [Migrating from Playwright](/guides/migrating-from-playwright/) for the config mapping and a
 rollout plan.
 
+## `spana fuzz`
+
+Run zero-LLM property-based UI fuzzing with isolated state extractors, 3-valued LTL temporal
+properties (`always`, `never`, `eventually().within()`, `next`, `until`), novelty-weighted actions,
+and `ddmin` trace shrinking straight to a runnable `.flow.ts` regression test.
+
+```bash
+spana fuzz [spec.fuzz.ts] [options]
+```
+
+| Flag                                        | Description                                                          |
+| ------------------------------------------- | -------------------------------------------------------------------- |
+| `--url <url>`                               | Web start URL (default: `apps.web.url`)                              |
+| `--platform <web\|android\|ios>`            | Target platform (default: `web`)                                     |
+| `--device <id>`                             | Target device, simulator, or emulator ID                             |
+| `--steps <n>`                               | Maximum actions to execute (default: `100`)                          |
+| `--duration <ms>`                           | Wall-clock budget in milliseconds (default: `30000`)                 |
+| `--seed <n>`                                | Deterministic 32-bit PRNG seed                                       |
+| `--shrink` / `--no-shrink`                  | Shrink failing traces with `ddmin` (default: `--shrink`)             |
+| `--shrink-timeout <ms>`                     | Wall-clock budget for shrinking (default: `30000`)                   |
+| `--allow-origin <origin>`                   | Repeatable navigation boundary (defaults to the start URL origin)    |
+| `--allow-console-errors`                    | Do not fail on `console.error` entries                               |
+| `--export-flow <file>`                      | Write shrunk counterexample as a runnable `.flow.ts` regression test |
+| `--output-dir <dir>`                        | Write `report.json` and optional `regression.flow.ts`                |
+| `--engine <cdp\|blood-browser\|playwright>` | Web browser engine override                                          |
+| `--headed`                                  | Show the browser window                                              |
+| `--json`                                    | Emit a versioned `schemaVersion: 1` JSON envelope on stdout          |
+
+Exits `0` when no property is violated and `1` on any violation or error. See the
+[Property Fuzzing guide](/guides/property-fuzzing/) for custom specs and examples.
+
 ## `spana devices`
 
 List connected devices and simulators.

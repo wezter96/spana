@@ -45,6 +45,7 @@ Coding agents exploring an app: use `spana mcp` first (one live session). Fall b
 - [Selectors](https://raw.githubusercontent.com/wezter96/spana/main/apps/docs/src/content/docs/writing-tests/selectors.md): Selector types and cross-platform matching rules.
 - [Assertions](https://raw.githubusercontent.com/wezter96/spana/main/apps/docs/src/content/docs/writing-tests/assertions.md): `expect()` API and auto-wait behavior.
 - [Virtual Clock](https://raw.githubusercontent.com/wezter96/spana/main/apps/docs/src/content/docs/guides/virtual-clock.md): `--virtual-clock` and `app.clock`, to skip debounce, toast and session timers on web.
+- [Property Fuzzing](https://raw.githubusercontent.com/wezter96/spana/main/apps/docs/src/content/docs/guides/property-fuzzing.md): `spana fuzz` and `spana-test/fuzz`, extractors, 3-valued LTL temporal properties, weighted actions, and `ddmin` shrink-to-`.flow.ts`.
 - [Platform-Specific Tests](https://raw.githubusercontent.com/wezter96/spana/main/apps/docs/src/content/docs/writing-tests/platform-specific.md): Platform-aware flow patterns and config.
 - [Gherkin / BDD](https://raw.githubusercontent.com/wezter96/spana/main/apps/docs/src/content/docs/writing-tests/gherkin.md): `.feature` files and step-definition workflow.
 - [Varar (Markdown specs)](https://raw.githubusercontent.com/wezter96/spana/main/apps/docs/src/content/docs/writing-tests/varar.md): Run Varar Markdown documents in Vitest, with `connect()` driving the app.

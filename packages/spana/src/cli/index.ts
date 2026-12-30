@@ -635,6 +635,9 @@ if (command === "test") {
 } else if (command === "explore") {
   const { runExploreCommand } = await import("./explore-command.js");
   process.exit(await runExploreCommand(args.slice(1)));
+} else if (command === "fuzz") {
+  const { runFuzzCommand } = await import("./fuzz-command.js");
+  process.exit(await runFuzzCommand(args.slice(1)));
 } else if (command === "hierarchy" || command === "selectors") {
   let platform: Platform = "web";
   let pretty = false;
@@ -1147,6 +1150,9 @@ if (command === "test") {
   );
   console.log(
     "  spana explore <goal>           Explore toward a goal, report findings, emit a .flow.ts draft",
+  );
+  console.log(
+    "  spana fuzz [spec.fuzz.ts]      Zero-LLM property-based fuzzing with LTL checks & ddmin shrink",
   );
   console.log("  spana mcp [--compact]          Start stdio MCP server for coding agents");
   console.log("  spana hierarchy --platform <p> Dump element hierarchy as JSON");

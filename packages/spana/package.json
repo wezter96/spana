@@ -66,6 +66,10 @@
     "./component": {
       "types": "./dist/component/index.d.ts",
       "import": "./dist/component/index.js"
+    },
+    "./fuzz": {
+      "types": "./dist/fuzz/index.d.ts",
+      "import": "./dist/fuzz/index.js"
     }
   },
   "scripts": {
