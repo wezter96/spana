@@ -362,6 +362,13 @@ function getSlotSessions(slot: CdpContextSlot | undefined): Set<string> | null {
  *   built-in WebAuthn virtual passkeys, network mocking (`Fetch`), cookies/auth state,
  *   and single-round-trip MutationObserver actionability via `CdpDomChannel`.
  */
+function finiteCdpGestureValue(value: number): number {
+  if (!Number.isFinite(value)) {
+    throw new Error("CDP gesture coordinates and durations must be finite");
+  }
+  return value;
+}
+
 export const makeLightweightCdpDriver = Effect.fn("Spana.makeLightweightCdpDriver")(function* (
   options: LightweightCdpDriverOptions,
 ): Effect.fn.Return<RawDriverService, DriverError> {
@@ -3713,6 +3720,8 @@ export const makeLightweightCdpDriver = Effect.fn("Spana.makeLightweightCdpDrive
 
   let coverageSession: string | null | undefined;
   const tapAtCoordinateAsync = async (x: number, y: number): Promise<void> => {
+    finiteCdpGestureValue(x);
+    finiteCdpGestureValue(y);
     hydratedResetReadyOrigin = null;
     lastMouseX = x;
     lastMouseY = y;
@@ -3929,6 +3938,8 @@ export const makeLightweightCdpDriver = Effect.fn("Spana.makeLightweightCdpDrive
     doubleTapAtCoordinate: (x, y) =>
       Effect.tryPromise({
         try: async () => {
+          finiteCdpGestureValue(x);
+          finiteCdpGestureValue(y);
           hydratedResetReadyOrigin = null;
           lastMouseX = x;
           lastMouseY = y;
@@ -3989,6 +4000,9 @@ export const makeLightweightCdpDriver = Effect.fn("Spana.makeLightweightCdpDrive
     longPressAtCoordinate: (x, y, duration) =>
       Effect.tryPromise({
         try: async () => {
+          finiteCdpGestureValue(x);
+          finiteCdpGestureValue(y);
+          finiteCdpGestureValue(duration);
           hydratedResetReadyOrigin = null;
           lastMouseX = x;
           lastMouseY = y;
@@ -4029,6 +4043,11 @@ export const makeLightweightCdpDriver = Effect.fn("Spana.makeLightweightCdpDrive
     swipe: (startX, startY, endX, endY, duration) =>
       Effect.tryPromise({
         try: async () => {
+          finiteCdpGestureValue(startX);
+          finiteCdpGestureValue(startY);
+          finiteCdpGestureValue(endX);
+          finiteCdpGestureValue(endY);
+          finiteCdpGestureValue(duration);
           hydratedResetReadyOrigin = null;
           const totalSteps = Math.max(4, Math.min(20, Math.round((duration || 300) / 20)));
           const stepDelayMs = duration > 0 ? Math.max(0, Math.floor(duration / totalSteps)) : 0;
