@@ -627,7 +627,7 @@ export async function defaultReadJsonReport(reportJsonPath: string): Promise<Tes
   }
   const raw = decoded.value;
   if (!isRecord(raw) || !Array.isArray(raw["results"])) return [];
-  return raw["results"].filter(
+  const results = raw["results"].filter(
     (entry): entry is TestResult =>
       isRecord(entry) &&
       typeof entry["name"] === "string" &&
@@ -636,9 +636,12 @@ export async function defaultReadJsonReport(reportJsonPath: string): Promise<Tes
       typeof entry["status"] === "string" &&
       REPORT_STATUSES.has(entry["status"]) &&
       typeof entry["durationMs"] === "number" &&
-      Number.isFinite(entry["durationMs"]) &&
-      entry["durationMs"] >= 0,
+      Number.isFinite(entry["durationMs"]),
   );
+  for (const entry of results) {
+    if (entry.durationMs < 0) entry.durationMs = 0;
+  }
+  return results;
 }
 
 interface ShardSpawnResult {

@@ -430,7 +430,7 @@ describe("worker process command line", () => {
     });
   });
 
-  it("drops corrupt worker report entries instead of trusting them", async () => {
+  it("sanitizes corrupt worker report entries instead of trusting them", async () => {
     const dir = mkdtempSync(join(tmpdir(), "spana-worker-report-"));
     try {
       const reportPath = join(dir, "report.json");
@@ -448,6 +448,7 @@ describe("worker process command line", () => {
 
       expect(await defaultReadJsonReport(reportPath)).toEqual([
         { name: "valid", platform: "web", status: "passed", durationMs: 12.5 },
+        { name: "negative", platform: "web", status: "passed", durationMs: 0 },
       ]);
     } finally {
       rmSync(dir, { recursive: true, force: true });
