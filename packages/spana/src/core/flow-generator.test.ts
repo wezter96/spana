@@ -231,4 +231,12 @@ export default flow("Login Flow", async ({ app, expect }) => {
     expect(code).toContain('within: { testID: "settings-form" }');
     expect(code).toContain("nth: -1");
   });
+  test("recorded input without captured text replays as empty text", () => {
+    const code = generateFlowCode("Missing text", [
+      makeAction({ type: "inputText", selector: { testID: "field" }, params: {} }),
+    ]);
+
+    expect(code).toContain('await app.inputText("", { testID: "field" });');
+    expect(code).not.toContain("inputText(undefined");
+  });
 });

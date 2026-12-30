@@ -69,7 +69,7 @@ function formatSelector(selector: Selector): string {
 }
 
 function formatParamLiteral(params: RecordedActionParams, key: keyof RecordedActionParams): string {
-  return serializeJsValue(params[key]);
+  return serializeJsValue(params[key] ?? "");
 }
 
 function formatSelectorOrUndefined(selector: Selector | undefined): string {
