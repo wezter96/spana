@@ -164,7 +164,7 @@ describe("Hermes", () => {
   });
 
   test("waitForReactNativeIdle rejects malformed monitor counters fail-closed", async () => {
-    const snapshot = (timers: number, frames = 0) => ({
+    const snapshot = (timers: unknown, frames = 0) => ({
       timers,
       frames,
       fetches: 0,
@@ -181,6 +181,25 @@ describe("Hermes", () => {
     expect(await rejectionOf(waitForReactNativeIdle({ evaluate: infinite }))).toContain(
       "Unexpected idle monitor timers",
     );
+    const serializedNull = async () => snapshot(null);
+    expect(await rejectionOf(waitForReactNativeIdle({ evaluate: serializedNull }))).toContain(
+      "Unexpected idle monitor timers",
+    );
+  });
+
+  test("waitForReactNativeIdle treats a backward page-clock sample as still busy", async () => {
+    let idleCalls = 0;
+    const evaluate = async () => ({
+      timers: 0,
+      frames: 0,
+      fetches: 0,
+      xhrs: 0,
+      interactions: 0,
+      interactionManager: true,
+      idleForMs: idleCalls++ === 0 ? -1 : 100,
+    });
+    await waitForReactNativeIdle({ evaluate, stableMs: 50, timeoutMs: 500 });
+    expect(idleCalls).toBeGreaterThan(1);
   });
 
   test("waitForReactNativeIdle rejects invalid timing options before polling", async () => {
