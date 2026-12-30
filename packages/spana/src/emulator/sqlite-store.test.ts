@@ -230,7 +230,7 @@ describe("node sqlite fallback", () => {
         "  db.close();",
         "}",
       ].join("\n");
-      const result = spawnSync("node", ["--input-type=module", "-e", script], {
+      const result = spawnSync("node", ["--no-warnings", "--input-type=module", "-e", script], {
         encoding: "utf8",
       });
       stdout = result.stdout;
