@@ -209,17 +209,18 @@ function hitchFrames(
     const duration = durationMs(row);
     return Number.isFinite(duration) && duration > 0;
   };
-  const frameDurations = frames.filter(positiveDuration).map(durationMs);
-  const frameSamples = frames.flatMap((row) => {
+  const validFrame = (row: XmlValue[]) => {
+    const start = nsToMs(valueOf(row, "start-time")?.text);
+    const duration = durationMs(row);
+    return Number.isFinite(start) && Number.isFinite(duration) && duration > 0;
+  };
+  const validFrames = frames.filter(validFrame);
+  const frameDurations = validFrames.map(durationMs);
+  const frameSamples = validFrames.flatMap((row) => {
     const start = nsToMs(valueOf(row, "start-time")?.text);
     const duration = durationMs(row);
     const end = start + duration;
-    return Number.isFinite(start) &&
-      Number.isFinite(duration) &&
-      duration > 0 &&
-      Number.isFinite(end)
-      ? [{ start, end }]
-      : [];
+    return Number.isFinite(start) && Number.isFinite(end) ? [{ start, end }] : [];
   });
   let minStart = Number.POSITIVE_INFINITY;
   let maxEnd = 0;

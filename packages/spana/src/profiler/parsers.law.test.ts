@@ -402,16 +402,16 @@ describe("profiler parser corruption boundaries", () => {
     ].join("");
     const xml = `<x><schema name="hitches-lifetime-interval"/>${frames}<schema name="hitches-summary"/>${hitches}</x>`;
     expect(parseXctraceExportXml(xml).frames).toMatchObject({
-      total: 3,
-      janky: 3,
+      total: 2,
+      janky: 2,
       jankPercent: 100,
-      fps: 150,
+      fps: 100,
     });
     const corruptOnly = `<x><schema name="hitches-lifetime-interval"/><row><start-time>bad</start-time><duration>-1</duration></row><schema name="hitches-summary"/><row><duration>0</duration></row></x>`;
     expect(parseXctraceExportXml(corruptOnly).frames).toBeUndefined();
   });
 
-  test("invalid frame timestamps do not stretch span, but positive durations still count", () => {
+  test("invalid frame timestamps neither stretch span nor count as frame measurements", () => {
     const frames = [
       "<row><start-time>0</start-time><duration>10000000</duration></row>",
       "<row><start-time>20000000</start-time><duration>10000000</duration></row>",
@@ -421,10 +421,10 @@ describe("profiler parser corruption boundaries", () => {
     ].join("");
     const xml = `<x><schema name="hitches-lifetime-interval"/>${frames}<schema name="hitches-summary"/><row><duration>0</duration></row><row><duration>30000000</duration></row></x>`;
     expect(parseXctraceExportXml(xml).frames).toMatchObject({
-      total: 5,
+      total: 2,
       janky: 1,
-      jankPercent: 20,
-      fps: 166.67,
+      jankPercent: 50,
+      fps: 66.67,
     });
   });
 
