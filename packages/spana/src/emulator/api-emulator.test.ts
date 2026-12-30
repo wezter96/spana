@@ -1,0 +1,258 @@
+import { describe, expect, test } from "bun:test";
+import { uncheckedCast } from "../core/unchecked-generic.js";
+import { createAiChatEmulator } from "./ai-chat-mock.js";
+import { createApiEmulator, type ApiEmulator } from "./api-emulator.js";
+
+function req(
+  path: string,
+  init: { method?: string; body?: unknown; headers?: Record<string, string> } = {},
+) {
+  return {
+    method: init.method ?? "GET",
+    url: `http://emulator.test${path}`,
+    headers: init.headers ?? {},
+    ...(init.body === undefined ? {} : { bodyText: JSON.stringify(init.body) }),
+  };
+}
+
+function todoEmulator(): ApiEmulator {
+  return createApiEmulator({
+    resources: {
+      todos: {
+        seed: [
+          { id: "seed-a", title: "Alpha", done: false, owner: "member-id" },
+          { id: "seed-b", title: "Beta", done: true, owner: "admin-id" },
+        ],
+        permissions: {
+          list: ["admin", "member"],
+          create: ["admin"],
+          update: ({ actor, record }) => actor?.role === "admin" || record?.["owner"] === actor?.id,
+          delete: ({ actor }) =>
+            actor?.role === "admin" ? true : { status: 418, error: "custom delete denial" },
+        },
+        validate: (body) =>
+          typeof body["title"] === "string" && body["title"] ? null : "title required",
+      },
+    },
+  });
+}
+
+const admin = { "x-test-role": "admin", "x-test-user": "admin-id" };
+const member = { "x-test-role": "member", "x-test-user": "member-id" };
+
+describe("createApiEmulator resources", () => {
+  test("enforces array and callback RBAC with exact 401/403/custom errors", async () => {
+    const api = todoEmulator();
+    try {
+      expect(await (await api.handleRequest(req("/api/todos"))).json()).toEqual({
+        error: "Authentication required",
+      });
+      expect((await api.handleRequest(req("/api/todos"))).status).toBe(401);
+
+      const memberCreate = await api.handleRequest(
+        req("/api/todos", { method: "POST", headers: member, body: { title: "No" } }),
+      );
+      expect(memberCreate.status).toBe(403);
+      expect(await memberCreate.json()).toEqual({
+        error: 'Role "member" is not allowed to create',
+      });
+
+      const memberUpdateOwn = await api.handleRequest(
+        req("/api/todos/seed-a", {
+          method: "PATCH",
+          headers: member,
+          body: { title: "Owned update" },
+        }),
+      );
+      expect(memberUpdateOwn.status).toBe(200);
+      expect(await memberUpdateOwn.json()).toMatchObject({ id: "seed-a", title: "Owned update" });
+
+      const memberDelete = await api.handleRequest(
+        req("/api/todos/seed-a", { method: "DELETE", headers: member }),
+      );
+      expect(memberDelete.status).toBe(418);
+      expect(await memberDelete.json()).toEqual({ error: "custom delete denial" });
+    } finally {
+      await api.close();
+    }
+  });
+
+  test("supports exact CRUD, validation, filtering, sorting, pagination, and primary-key preservation", async () => {
+    const api = todoEmulator();
+    try {
+      const sorted = await api.handleRequest(
+        req("/api/todos?sort=title&order=desc&limit=1", { headers: admin }),
+      );
+      expect(await sorted.json()).toEqual([
+        { id: "seed-b", title: "Beta", done: true, owner: "admin-id" },
+      ]);
+      const filtered = await api.handleRequest(
+        req("/api/todos?done=false&q=alpha", { headers: admin }),
+      );
+      expect(await filtered.json()).toEqual([
+        { id: "seed-a", title: "Alpha", done: false, owner: "member-id" },
+      ]);
+
+      const invalid = await api.handleRequest(
+        req("/api/todos", { method: "POST", headers: admin, body: { title: "" } }),
+      );
+      expect(invalid.status).toBe(400);
+      expect(await invalid.json()).toEqual({ error: "title required" });
+
+      const created = await api.handleRequest(
+        req("/api/todos", {
+          method: "POST",
+          headers: admin,
+          body: { id: "created-id", title: "Created", extra: true },
+        }),
+      );
+      expect(created.status).toBe(201);
+      expect(await created.json()).toEqual({ id: "created-id", title: "Created", extra: true });
+
+      const patched = await api.handleRequest(
+        req("/api/todos/created-id", { method: "PATCH", headers: admin, body: { done: true } }),
+      );
+      expect(await patched.json()).toEqual({
+        id: "created-id",
+        title: "Created",
+        extra: true,
+        done: true,
+      });
+
+      const replaced = await api.handleRequest(
+        req("/api/todos/created-id", {
+          method: "PUT",
+          headers: admin,
+          body: { title: "Replacement" },
+        }),
+      );
+      expect(await replaced.json()).toEqual({ id: "created-id", title: "Replacement" });
+
+      const missing = await api.handleRequest(req("/api/todos/missing", { headers: admin }));
+      expect(missing.status).toBe(404);
+      expect(await missing.json()).toEqual({ error: "Not found" });
+
+      const deleted = await api.handleRequest(
+        req("/api/todos/created-id", { method: "DELETE", headers: admin }),
+      );
+      expect(await deleted.json()).toEqual({ deleted: true, id: "created-id" });
+    } finally {
+      await api.close();
+    }
+  });
+});
+
+describe("createApiEmulator routing and control", () => {
+  test("isolates slots and applies reset/snapshot/restore control endpoints exactly", async () => {
+    const api = todoEmulator();
+    try {
+      await api.handleRequest(
+        req("/api/todos", {
+          method: "POST",
+          headers: { ...admin, "x-spana-slot": "worker-1" },
+          body: { id: "worker-only", title: "Worker" },
+        }),
+      );
+      const defaultRows = await api.handleRequest(req("/api/todos", { headers: admin }));
+      expect(
+        uncheckedCast<Array<{ id: string }>>(await defaultRows.json()).map((row) => row.id),
+      ).toEqual(["seed-a", "seed-b"]);
+      const workerRows = await api.handleRequest(
+        req("/api/todos", { headers: { ...admin, "x-spana-slot": "worker-1" } }),
+      );
+      expect(
+        uncheckedCast<Array<{ id: string }>>(await workerRows.json()).map((row) => row.id),
+      ).toEqual(["seed-a", "seed-b", "worker-only"]);
+
+      expect(
+        await (
+          await api.handleRequest(
+            req("/__spana/snapshot/checkpoint?slot=worker-1", { method: "POST" }),
+          )
+        ).json(),
+      ).toEqual({ ok: true, snapshot: "checkpoint", slot: "worker-1" });
+      await api.handleRequest(
+        req("/api/todos/worker-only?slot=worker-1", { method: "DELETE", headers: admin }),
+      );
+      expect(
+        await (
+          await api.handleRequest(
+            req("/__spana/restore/checkpoint?slot=worker-1", { method: "POST" }),
+          )
+        ).json(),
+      ).toEqual({ ok: true, snapshot: "checkpoint", slot: "worker-1" });
+      expect(
+        (await api.handleRequest(req("/api/todos/worker-only?slot=worker-1", { headers: admin })))
+          .status,
+      ).toBe(200);
+
+      expect(
+        await (
+          await api.handleRequest(req("/__spana/reset?slot=worker-1", { method: "POST" }))
+        ).json(),
+      ).toEqual({ ok: true, slot: "worker-1" });
+      expect(
+        (await api.handleRequest(req("/api/todos/worker-only?slot=worker-1", { headers: admin })))
+          .status,
+      ).toBe(404);
+    } finally {
+      await api.close();
+    }
+  });
+
+  test("routes custom params, malformed encoded ids, AI mounts, CORS, and request history exactly", async () => {
+    const api = todoEmulator();
+    try {
+      api.route("GET", "/custom/:name", ({ params, actor }) => ({
+        status: 202,
+        json: { name: params["name"], role: actor?.role ?? null },
+      }));
+      const custom = await api.handleRequest(req("/custom/hello%20world", { headers: member }));
+      expect(custom.status).toBe(202);
+      expect(await custom.json()).toEqual({ name: "hello world", role: "member" });
+
+      const malformed = await api.handleRequest(req("/api/todos/%E0%A4%A", { headers: admin }));
+      expect(malformed.status).toBe(404);
+      expect(await malformed.json()).toEqual({ error: "No route for GET /api/todos/%E0%A4%A" });
+
+      api.mountAiChat(
+        "/api/chat",
+        createAiChatEmulator({ format: "ndjson", turns: [{ content: "ok" }] }),
+      );
+      const ai = await api.handleRequest(
+        req("/api/chat", { method: "POST", body: { prompt: "hi" } }),
+      );
+      expect(ai.headers.get("content-type")).toBe("application/x-ndjson; charset=utf-8");
+      expect(await ai.text()).toBe('{"type":"delta","text":"ok"}\n{"type":"done"}\n');
+
+      const preflight = await api.handleRequest(req("/api/todos", { method: "OPTIONS" }));
+      expect(preflight.status).toBe(204);
+      expect(preflight.headers.get("access-control-allow-origin")).toBe("*");
+      expect(preflight.headers.get("access-control-allow-methods")).toBe(
+        "GET,POST,PUT,PATCH,DELETE,OPTIONS",
+      );
+
+      expect(api.requests().map(({ timestampMs: _timestampMs, ...entry }) => entry)).toEqual([
+        {
+          method: "GET",
+          path: "/custom/hello%20world",
+          slot: "default",
+          status: 202,
+          actorRole: "member",
+        },
+        {
+          method: "GET",
+          path: "/api/todos/%E0%A4%A",
+          slot: "default",
+          status: 404,
+          actorRole: "admin",
+        },
+        { method: "POST", path: "/api/chat", slot: "default", status: 200 },
+      ]);
+      api.clearRequests();
+      expect(api.requests()).toEqual([]);
+    } finally {
+      await api.close();
+    }
+  });
+});
