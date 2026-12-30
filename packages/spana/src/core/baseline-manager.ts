@@ -1,5 +1,5 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 
 function toSafeName(flowName: string): string {
   return flowName
@@ -8,8 +8,17 @@ function toSafeName(flowName: string): string {
     .replaceAll(/^-|-$/g, "");
 }
 
-function toSafeScreenshotName(screenshotName: string): string {
-  return screenshotName.replaceAll(/[\\/]+/g, "-");
+function baselineFilePath(baseDir: string, screenshotName: string): string {
+  const fileName = `${screenshotName}.png`;
+  const resolvedBase = resolve(baseDir);
+  const resolvedCandidate = resolve(resolvedBase, fileName);
+  const inside = relative(resolvedBase, resolvedCandidate);
+  if (inside.startsWith("..") || isAbsolute(inside)) {
+    throw new Error(
+      `Screenshot baseline name escapes outside the baseline directory: ${screenshotName}`,
+    );
+  }
+  return join(baseDir, fileName);
 }
 
 /**
@@ -26,17 +35,11 @@ export function resolveBaselinePath(
 ): string {
   const safeName = toSafeName(flowName);
   if (baselinesDir) {
-    return join(
-      baselinesDir,
-      `${safeName}-${platform}`,
-      `${toSafeScreenshotName(screenshotName)}.png`,
-    );
+    return baselineFilePath(join(baselinesDir, `${safeName}-${platform}`), screenshotName);
   }
-  return join(
-    dirname(flowFilePath),
-    "__baselines__",
-    `${safeName}-${platform}`,
-    `${toSafeScreenshotName(screenshotName)}.png`,
+  return baselineFilePath(
+    join(dirname(flowFilePath), "__baselines__", `${safeName}-${platform}`),
+    screenshotName,
   );
 }
 

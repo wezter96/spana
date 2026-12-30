@@ -66,13 +66,21 @@ describe("resolveBaselinePath", () => {
     expect(path).toBe("/tmp/custom-baselines/checkout-flow-android/summary.png");
   });
 
-  test("keeps traversal screenshot names inside the baseline directory", () => {
-    expect(resolveBaselinePath("/flows/login.flow.ts", "Login Flow", "ios", "../../escape")).toBe(
-      "/flows/__baselines__/login-flow-ios/..-..-escape.png",
-    );
-    expect(
-      resolveBaselinePath("/flows/login.flow.ts", "Login Flow", "ios", "..\\windows\\escape"),
-    ).toBe("/flows/__baselines__/login-flow-ios/..-windows-escape.png");
+  test("rejects traversal screenshot names outside the baseline directory", () => {
+    expect(() =>
+      resolveBaselinePath("/flows/login.flow.ts", "Login Flow", "ios", "../../escape"),
+    ).toThrow("outside the baseline directory");
+    expect(() =>
+      resolveBaselinePath("/flows/login.flow.ts", "Login Flow", "ios", "/tmp/escape"),
+    ).toThrow("outside the baseline directory");
+  });
+
+  test("preserves nested baseline paths without collapsing distinct screenshot names", () => {
+    const nested = resolveBaselinePath("/flows/f.ts", "MyFlow", "web", "checkout/mobile");
+    const flat = resolveBaselinePath("/flows/f.ts", "MyFlow", "web", "checkout-mobile");
+    expect(nested).toBe("/flows/__baselines__/myflow-web/checkout/mobile.png");
+    expect(flat).toBe("/flows/__baselines__/myflow-web/checkout-mobile.png");
+    expect(nested).not.toBe(flat);
   });
 
   test("preserves ordinary spaces and case in screenshot names", () => {
