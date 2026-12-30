@@ -105,6 +105,23 @@ describe("waitUntil", () => {
     expect(result).toBe("done");
   });
 
+  test("does not start another poll after the timeout fires between attempts", async () => {
+    let calls = 0;
+    expect(
+      await rejectionOf(
+        waitUntil(
+          "backend job",
+          () => {
+            calls += 1;
+            return false;
+          },
+          { timeout: 5, interval: 100 },
+        ),
+      ),
+    ).toBe('waitUntil("backend job") timed out after 5ms');
+    expect(calls).toBe(1);
+  });
+
   test("times out with a rejected poll attempt as its cause", async () => {
     const cause = new Error("asynchronous backend failure");
     let caught: unknown;

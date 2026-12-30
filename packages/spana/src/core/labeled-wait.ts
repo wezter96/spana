@@ -96,18 +96,38 @@ export async function waitUntil<A>(
   }
   const interval = Math.max(1, rawInterval);
   return await timeSink.scope(label, async () => {
-    const deadline = performance.now() + timeout;
     const timedOut = Symbol("timedOut");
+    const startedAt = performance.now();
     const timeoutPromise = Promise.withResolvers<typeof timedOut>();
-    const cancelTimeout = setLongTimeout(() => timeoutPromise.resolve(timedOut), timeout);
     const timeoutReached = timeoutPromise.promise;
+    let timeoutFired = false;
+    const cancelTimeout = setLongTimeout(() => {
+      timeoutFired = true;
+      timeoutPromise.resolve(timedOut);
+    }, timeout);
     const timeoutError = (lastError: unknown) =>
       new Error(`waitUntil(${JSON.stringify(label)}) timed out after ${timeout}ms`, {
         cause: lastError,
       });
+    const slept = Symbol("slept");
+    const interruptibleSleep = async (ms: number) => {
+      const sleepPromise = Promise.withResolvers<typeof slept>();
+      const sleepReached = sleepPromise.promise;
+      const cancelSleep = setLongTimeout(() => sleepPromise.resolve(slept), ms);
+      try {
+        return await Promise.race([sleepReached, timeoutReached]);
+      } finally {
+        cancelSleep();
+      }
+    };
     try {
       let lastError: unknown;
+      let firstAttempt = true;
       for (;;) {
+        if (!firstAttempt && (timeoutFired || performance.now() - startedAt >= timeout)) {
+          throw timeoutError(lastError);
+        }
+        firstAttempt = false;
         let attempt: Promise<A>;
         try {
           attempt = Promise.resolve(fn());
@@ -124,9 +144,7 @@ export async function waitUntil<A>(
         if (outcome === timedOut) throw timeoutError(lastError);
         if (outcome.kind === "error") lastError = outcome.error;
         else if (outcome.value) return outcome.value;
-        const left = deadline - performance.now();
-        if (left <= 0) throw timeoutError(lastError);
-        await new Promise((r) => setTimeout(r, Math.min(interval, left)));
+        if ((await interruptibleSleep(interval)) === timedOut) throw timeoutError(lastError);
       }
     } finally {
       cancelTimeout();
