@@ -77,6 +77,46 @@
       {
         "fingerprint": "6cdc1b5c7b6e4c63",
         "reason": "Checked 2026-12-30: non-cryptographic cache key digest of mount shell HTML (packages/spana/src/component/mount.ts)."
+      },
+      {
+        "fingerprint": "a87b21dd507340e2",
+        "reason": "Checked 2026-12-30: documentation placeholder URI USER:KEY@ondemand.eu-central-1.saucelabs.com in generated apps/docs/public/llms-full.txt."
+      },
+      {
+        "fingerprint": "82a5da590b5af334",
+        "reason": "Checked 2026-12-30: documentation placeholder URI USER:KEY@ondemand.eu-central-1.saucelabs.com in generated apps/docs/public/search-index.json."
+      },
+      {
+        "fingerprint": "fe7842a9857657ae",
+        "reason": "Checked 2026-12-30: documentation placeholder URI USER:KEY@ondemand.eu-central-1.saucelabs.com (apps/docs/src/content/docs/guides/cloud-providers.md)."
+      },
+      {
+        "fingerprint": "91c7f04e44afb11b",
+        "reason": "Checked 2026-12-30: documentation placeholder URI USERNAME:ACCESS_KEY@hub-cloud.browserstack.com (docs/cloud/browserstack.md)."
+      },
+      {
+        "fingerprint": "3def2a06909da149",
+        "reason": "Checked 2026-12-30: documentation placeholder URI USERNAME:ACCESS_KEY@ondemand.us-west-1.saucelabs.com (docs/cloud/saucelabs.md)."
+      },
+      {
+        "fingerprint": "e1241456f04922a8",
+        "reason": "Checked 2026-12-30: unit test placeholder URI user:key@hub-cloud.browserstack.com (packages/spana/src/cloud/provider.test.ts)."
+      },
+      {
+        "fingerprint": "5c80866c9b569275",
+        "reason": "Checked 2026-12-30: unit test placeholder URI user:pass@example.com for URL attribute scrubbing (packages/spana/src/drivers/driver-tracing.test.ts)."
+      },
+      {
+        "fingerprint": "7bf3f26fe0c2d0cf",
+        "reason": "Checked 2026-12-30: unit test placeholder URI test:example-password@example.test for secret redaction (packages/spana/src/mcp/server.test.ts)."
+      },
+      {
+        "fingerprint": "5069a0a794615d28",
+        "reason": "Checked 2026-12-30: code comment illustrating URL credential redaction regex https://user:pass@host (packages/spana/src/report/redact.ts)."
+      },
+      {
+        "fingerprint": "79407f99fc68eb68",
+        "reason": "Checked 2026-12-30: unit test placeholder URI user%40domain:p%40ss@host.com for redactor coverage (packages/spana/src/report/redact.test.ts)."
       }
     ]
   },
