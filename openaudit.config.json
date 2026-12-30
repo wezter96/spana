@@ -112,7 +112,7 @@
       },
       {
         "fingerprint": "5069a0a794615d28",
-        "reason": "Checked 2026-12-30: code comment illustrating URL credential redaction regex https://user:pass@host (packages/spana/src/report/redact.ts)."
+        "reason": "Checked 2026-12-30: code comment illustrating URL credential redaction regex (packages/spana/src/report/redact.ts)."
       },
       {
         "fingerprint": "79407f99fc68eb68",
