@@ -59,6 +59,12 @@ describe("component server without Vite", () => {
     expect((await get(server.origin, "/a.js", "attacker.example")).status).toBe(403);
     expect(() => server.fileUrl(join(outer, "secret.txt"))).toThrow("outside rootDir");
   });
+
+  test("returns 404 for malformed percent-encoded paths", async () => {
+    expect((await get(server.origin, "/%")).status).toBe(404);
+    expect((await get(server.origin, "/%zz")).status).toBe(404);
+    expect((await get(server.origin, "/a.js")).status).toBe(200);
+  });
 });
 
 describe("toViteImportPath", () => {
