@@ -75,6 +75,9 @@ describe("O-negative protocol v1 helpers", () => {
     expect(mapKeyToONegative("Meta+n", "macos")).toEqual({ text: "n", mods: 1 });
     expect(mapKeyToONegative("Shift+Enter", "linux")).toEqual({ text: "enter", mods: 2 });
     expect(mapKeyToONegative("Alt+Tab", "linux")).toEqual({ text: "tab", mods: 4 });
+    expect(mapKeyToONegative("Control++", "linux")).toEqual({ text: "+", mods: 1 });
+    expect(mapKeyToONegative("Shift++", "linux")).toEqual({ text: "+", mods: 2 });
+    expect(mapKeyToONegative("++", "linux")).toEqual({ text: "+", mods: 0 });
   });
 
   it("reconstructs hierarchy and flags doubled test IDs", () => {

@@ -165,7 +165,9 @@ export function mapKeyToONegative(
   rawKey: string,
   platform: "linux" | "macos" | "ios" | "android" = "linux",
 ): { text: string; mods: number } {
-  const parts = rawKey.split("+").filter((p) => p.length > 0);
+  const plusKey = rawKey.length > 1 && rawKey.endsWith("++");
+  const parts = (plusKey ? rawKey.slice(0, -2) : rawKey).split("+").filter((p) => p.length > 0);
+  if (plusKey) parts.push("+");
   if (rawKey === "+" || parts.length === 0) {
     return { text: "+", mods: 0 };
   }
