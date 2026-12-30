@@ -652,12 +652,24 @@ export function createApiEmulator(options: ApiEmulatorOptions = {}): ApiEmulator
         })();
       });
       server = srv;
-      await new Promise<void>((resolve, reject) => {
-        srv.once("error", reject);
-        srv.listen(port, host, () => resolve());
-      });
+      try {
+        await new Promise<void>((resolve, reject) => {
+          srv.once("error", reject);
+          srv.listen(port, host, () => resolve());
+        });
+      } catch (error) {
+        if (server === srv) server = null;
+        try {
+          srv.close();
+        } catch {
+          // The failed server never started listening.
+        }
+        throw error;
+      }
       const addr = srv.address();
       if (!addr || typeof addr === "string") {
+        if (server === srv) server = null;
+        srv.close();
         throw new Error("ApiEmulator failed to bind TCP port");
       }
       const url = `http://${host}:${addr.port}`;

@@ -177,6 +177,22 @@ describe("createApiEmulator server lifecycle", () => {
     }
   });
 
+  test("allows restart after a failed bind", async () => {
+    const blocker = createApiEmulator();
+    const occupied = await blocker.start();
+    const api = createApiEmulator();
+    try {
+      expect(await rejectionOf(api.start({ port: occupied.port }))).toBeTruthy();
+      await occupied.close();
+      const retry = await api.start({ port: occupied.port });
+      expect(retry.port).toBe(occupied.port);
+      await retry.close();
+    } finally {
+      await blocker.close();
+      await api.close();
+    }
+  });
+
   test("rejects a second start while the first server is active", async () => {
     const api = createApiEmulator();
     const first = await api.start();
