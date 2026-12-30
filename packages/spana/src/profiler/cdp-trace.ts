@@ -52,15 +52,22 @@ const STOP_SCRIPT = `(() => {
 const CPU_METRICS = ["ScriptDuration", "LayoutDuration", "RecalcStyleDuration"];
 const round2 = (n: number) => Math.round(n * 100) / 100;
 const numbers = (value: unknown) =>
-  (Array.isArray(value) ? value : []).map(Number).filter(Number.isFinite);
+  (Array.isArray(value) ? value : []).map(Number).filter((n) => Number.isFinite(n) && n >= 0);
+
+function finiteNonNegative(value: unknown): number | undefined {
+  const n = asOptNumber(value);
+  return n !== undefined && Number.isFinite(n) && n >= 0 ? n : undefined;
+}
 
 async function readMetrics(cdp: CdpProfilerOptions["cdp"]): Promise<Map<string, number>> {
   const out = new Map<string, number>();
   if (!cdp) return out;
   const res = await cdp.send<unknown>("Performance.getMetrics");
   for (const m of isRecord(res) && Array.isArray(res["metrics"]) ? res["metrics"] : []) {
-    if (isRecord(m) && typeof m["name"] === "string")
-      out.set(m["name"], asOptNumber(m["value"]) ?? 0);
+    if (isRecord(m) && typeof m["name"] === "string") {
+      const value = finiteNonNegative(m["value"]);
+      if (value !== undefined) out.set(m["name"], value);
+    }
   }
   return out;
 }
@@ -80,9 +87,19 @@ export function createCdpProfiler(options: CdpProfilerOptions): Profiler {
       const raw = await options.evaluate(STOP_SCRIPT);
       const durationMs = Date.now() - startedAtMs;
       const after = await readMetrics(options.cdp);
-      const page: unknown = typeof raw === "string" ? JSON.parse(raw) : raw;
-      const sample = isRecord(page) ? page : {};
       const warnings: string[] = [];
+      let page: unknown = raw;
+      let malformedPagePayload = false;
+      if (typeof raw === "string") {
+        try {
+          page = JSON.parse(raw);
+        } catch {
+          page = {};
+          malformedPagePayload = true;
+          warnings.push("the page returned malformed profiler data");
+        }
+      }
+      const sample = isRecord(page) ? page : {};
       const report: ProfileReport = {
         source: "cdp",
         platform: options.platform ?? "web",
@@ -94,27 +111,31 @@ export function createCdpProfiler(options: CdpProfilerOptions): Profiler {
         // rAF gaps jitter around 16.7 ms at 60 Hz; a gap is janky once it misses a vsync.
         report.frames = summarizeFrames(
           numbers(sample["deltas"]),
-          asOptNumber(sample["span"]) ?? 0,
+          finiteNonNegative(sample["span"]) ?? 0,
           (1000 / 60) * 1.5,
         );
-      } else {
+      } else if (!malformedPagePayload) {
         warnings.push(
           "the page navigated while profiling, so frame and long-task samples were lost",
         );
       }
       const longTasks = numbers(sample["longTasks"]);
-      report.cpu = {
-        longTasks: longTasks.length,
-        maxLongTaskMs: round2(Math.max(0, ...longTasks)),
-      };
+      const cpu: NonNullable<ProfileReport["cpu"]> = {};
+      if (Array.isArray(sample["longTasks"])) {
+        let maxLongTask = 0;
+        for (const duration of longTasks) maxLongTask = Math.max(maxLongTask, duration);
+        cpu.longTasks = longTasks.length;
+        cpu.maxLongTaskMs = round2(maxLongTask);
+      }
       if (after.size > 0) {
         const cpuSeconds = CPU_METRICS.reduce(
           (sum, k) => sum + (after.get(k) ?? 0) - (before.get(k) ?? 0),
           0,
         );
-        report.cpu.totalCpuMs = round2(cpuSeconds * 1000);
+        cpu.totalCpuMs = round2(Math.max(0, cpuSeconds * 1000));
       }
-      const heapBytes = after.get("JSHeapUsedSize") ?? asOptNumber(sample["heap"]);
+      if (Object.keys(cpu).length > 0) report.cpu = cpu;
+      const heapBytes = finiteNonNegative(after.get("JSHeapUsedSize") ?? sample["heap"]);
       if (heapBytes === undefined)
         warnings.push("JS heap size is unavailable without a CDP session");
       else report.memory = { jsHeapMb: round2(heapBytes / 1024 / 1024) };
