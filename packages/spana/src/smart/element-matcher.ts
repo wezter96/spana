@@ -344,7 +344,7 @@ function compileSelectorResult(
     const compiled = compileTextSpec(selector, false);
     return {
       match: (el) => el.text !== undefined && matchCompiledTextSpec(el.text, compiled),
-      unevaluable: false,
+      unevaluable: Boolean(compiled.never),
     };
   }
   if (!isObjectSelector(selector) || visiting.has(selector) || depth >= 128) {

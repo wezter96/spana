@@ -104,6 +104,26 @@ describe("element-matcher", () => {
     expect(findElement(root, { type: "button", hasNot: { testID: "candidate" } })).toBe(candidate);
   });
 
+  test("blank shorthand descendant exclusions fail closed", () => {
+    const child: Element = {
+      text: "labeled",
+      bounds: { x: 0, y: 0, width: 5, height: 5 },
+      children: [],
+    };
+    const candidate: Element = {
+      elementType: "button",
+      bounds: { x: 0, y: 0, width: 10, height: 10 },
+      children: [child],
+    };
+    const root: Element = {
+      bounds: { x: 0, y: 0, width: 20, height: 20 },
+      children: [candidate],
+    };
+
+    expect(findElement(root, { type: "button", hasNot: "\u3000" })).toBeUndefined();
+    expect(findElement(root, { type: "button", hasNot: "" })).toBeUndefined();
+  });
+
   test("non-finite bounds are not visible on-screen matches or point hit targets", () => {
     for (const bounds of [
       { x: Infinity, y: 0, width: 10, height: 10 },
