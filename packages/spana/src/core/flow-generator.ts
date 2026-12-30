@@ -27,36 +27,49 @@ export interface RecordedAction {
   screenshotPath?: string;
 }
 
-function quoteString(value: string): string {
-  return JSON.stringify(value);
-}
-
-function quoteStringOrRegExp(value: string | RegExp): string {
-  return quoteString(typeof value === "string" ? value : String(value));
+function serializeJsValue(value: unknown, seen = new Set<object>()): string {
+  if (typeof value === "string") return JSON.stringify(value);
+  if (typeof value === "number") {
+    if (Number.isNaN(value)) return "Number.NaN";
+    if (value === Infinity) return "Infinity";
+    if (value === -Infinity) return "-Infinity";
+    return Object.is(value, -0) ? "-0" : String(value);
+  }
+  if (typeof value === "boolean" || value === null || value === undefined) return String(value);
+  if (typeof value === "bigint") return `${value}n`;
+  if (value instanceof RegExp) {
+    return `new RegExp(${JSON.stringify(value.source)}, ${JSON.stringify(value.flags)})`;
+  }
+  if (typeof value !== "object") {
+    throw new TypeError(`Cannot serialize ${typeof value} into a generated flow`);
+  }
+  if (seen.has(value)) throw new TypeError("Cannot serialize a cyclic value into a generated flow");
+  seen.add(value);
+  try {
+    if (Array.isArray(value)) {
+      return `[${value.map((item) => serializeJsValue(item, seen)).join(", ")}]`;
+    }
+    const entries = Object.entries(value).map(([key, entry]) => {
+      const serializedKey =
+        key === "__proto__"
+          ? `[${JSON.stringify(key)}]`
+          : /^[A-Za-z_$][A-Za-z0-9_$]*$/.test(key)
+            ? key
+            : JSON.stringify(key);
+      return `${serializedKey}: ${serializeJsValue(entry, seen)}`;
+    });
+    return entries.length === 0 ? "{}" : `{ ${entries.join(", ")} }`;
+  } finally {
+    seen.delete(value);
+  }
 }
 
 function formatSelector(selector: Selector): string {
-  if (typeof selector === "string") {
-    return quoteString(selector);
-  }
-  if ("testID" in selector) {
-    return `{ testID: ${quoteString(selector.testID)} }`;
-  }
-  if ("text" in selector) {
-    return `{ text: ${quoteStringOrRegExp(selector.text)} }`;
-  }
-  if ("accessibilityLabel" in selector) {
-    return `{ accessibilityLabel: ${quoteString(selector.accessibilityLabel)} }`;
-  }
-  if ("point" in selector) {
-    return `{ point: { x: ${selector.point.x}, y: ${selector.point.y} } }`;
-  }
-  return JSON.stringify(selector);
+  return serializeJsValue(selector);
 }
 
-function formatParamString(params: RecordedActionParams, key: keyof RecordedActionParams): string {
-  const value = params[key];
-  return quoteString(typeof value === "string" ? value : String(value));
+function formatParamLiteral(params: RecordedActionParams, key: keyof RecordedActionParams): string {
+  return serializeJsValue(params[key]);
 }
 
 function formatSelectorOrUndefined(selector: Selector | undefined): string {
@@ -79,16 +92,16 @@ const ACTION_FORMATTERS = {
   "expect.toBeVisible": (action: RecordedAction) =>
     `await expect(${formatSelectorOrUndefined(action.selector)}).toBeVisible();`,
   "expect.toHaveText": (action: RecordedAction) =>
-    `await expect(${formatSelectorOrUndefined(action.selector)}).toHaveText(${formatParamString(action.params, "expected")});`,
+    `await expect(${formatSelectorOrUndefined(action.selector)}).toHaveText(${formatParamLiteral(action.params, "expected")});`,
   back: () => "await app.back();",
   pressKey: (action: RecordedAction) =>
-    `await app.pressKey(${formatParamString(action.params, "key")});`,
+    `await app.pressKey(${formatParamLiteral(action.params, "key")});`,
   inputText: (action: RecordedAction) =>
-    formatAppCallWithArg("inputText", formatParamString(action.params, "text"), action.selector),
+    formatAppCallWithArg("inputText", formatParamLiteral(action.params, "text"), action.selector),
   scroll: (action: RecordedAction) =>
-    formatAppCallWithArg("scroll", formatParamString(action.params, "direction"), action.selector),
+    formatAppCallWithArg("scroll", formatParamLiteral(action.params, "direction"), action.selector),
   swipe: (action: RecordedAction) =>
-    formatAppCallWithArg("swipe", formatParamString(action.params, "direction"), action.selector),
+    formatAppCallWithArg("swipe", formatParamLiteral(action.params, "direction"), action.selector),
   tap: formatPointerAction,
   doubleTap: formatPointerAction,
   longPress: formatPointerAction,
@@ -104,5 +117,5 @@ export function generateFlowCode(flowName: string, actions: RecordedAction[]): s
 
   return `import { flow } from "spana-test";
 
-export default flow(${quoteString(flowName)}, async ({ app, expect }) => {${body}});`;
+export default flow(${JSON.stringify(flowName)}, async ({ app, expect }) => {${body}});`;
 }
