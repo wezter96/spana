@@ -305,24 +305,15 @@ export function within<T extends string = string>(
   return withinAtDepth(parent, child, 0);
 }
 
-function inFrameAtDepth<T extends string>(
-  frame: Selector<T>,
-  child: Selector<T>,
-  depth: number,
-): ObjectSelector<T> {
-  assertSelectorCompositionDepth(depth);
-  const obj = toObjectSelector(child);
-  if ("point" in obj) return obj;
-  const chainedFrame = obj.frame ? inFrameAtDepth(frame, obj.frame, depth + 1) : frame;
-  return { ...obj, frame: chainedFrame };
-}
-
 /** Scope `child` inside an `<iframe>` matching `frame` (`frameLocator(frame).locator(child)`). */
 export function inFrame<T extends string = string>(
   frame: Selector<T>,
   child: Selector<T>,
 ): ObjectSelector<T> {
-  return inFrameAtDepth(frame, child, 0);
+  const obj = toObjectSelector(child);
+  if ("point" in obj) return obj;
+  if (obj.frame) throw new Error("Nested inFrame selectors are not supported");
+  return { ...obj, frame };
 }
 
 /** Narrow a selector to the 0-based `index`-th match (negative counts from the end). */
