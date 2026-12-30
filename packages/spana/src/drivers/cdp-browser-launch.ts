@@ -349,6 +349,47 @@ export async function resolveDirectCdpExecutable(
 }
 
 /**
+ * Resolve the Chromium executable and launch flags for an external native runner (such as
+ * `spana-ftlc`) without spawning a process. Caller owns cleanup of `userDataDir`.
+ */
+export async function resolveCdpBrowserLaunchSpec(
+  options: Omit<
+    DirectCdpBrowserLaunchOptions,
+    "warmBrowser" | "warmBrowserScope" | "daemonStateFile"
+  > = {},
+): Promise<{ executablePath: string; args: string[] }> {
+  const execPath = await resolveDirectCdpExecutable(options);
+  const extraArgs = options.args ?? [];
+  const needNoSandbox = options.chromiumSandbox !== true && !extraArgs.includes("--no-sandbox");
+  const needDisableSetuidSandbox =
+    process.platform === "linux" &&
+    options.chromiumSandbox !== true &&
+    !extraArgs.includes("--disable-setuid-sandbox");
+  const hasBlinkSettings = extraArgs.some((a) => a.startsWith("--blink-settings="));
+  const isHeadless = options.headless !== false;
+  const headlessShell = !options.executablePath && isHeadlessShellPath(execPath);
+  const baseArgs = [
+    ...whenItems(isHeadless, ["--headless=new"]),
+    ...whenItems(needNoSandbox, ["--no-sandbox"]),
+    ...whenItems(needDisableSetuidSandbox, ["--disable-setuid-sandbox"]),
+    ...whenItems(!hasBlinkSettings, [
+      "--blink-settings=primaryHoverType=2,availableHoverTypes=2,primaryPointerType=4,availablePointerTypes=4",
+    ]),
+    ...whenItems(isHeadless && !extraArgs.includes("--hide-scrollbars"), ["--hide-scrollbars"]),
+    ...whenItems(isHeadless && !extraArgs.includes("--mute-audio"), ["--mute-audio"]),
+    ...BASE_AUTOMATION_FLAGS,
+    ...resolveChromiumGpuArgs(options),
+    ...EXTRA_PLAYWRIGHT_PARITY_FLAGS,
+    ...whenItemsLazy(headlessShell, () => headlessShellParityArgs(extraArgs)),
+    ...extraArgs,
+  ];
+  const args = options.extensions?.length
+    ? applyExtensionChromeArgs(baseArgs, resolveBrowserExtensions(options.extensions))
+    : baseArgs;
+  return { executablePath: execPath, args };
+}
+
+/**
  * Launch (or attach to a warm) Chromium process directly over raw CDP WebSocket —
  * completely bypassing Playwright's Node client↔server IPC pipe!
  */

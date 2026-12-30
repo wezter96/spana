@@ -134,6 +134,27 @@ describe("config schema parity with TypeScript types", () => {
     expect(() => validateConfig({ execution: { android: { launch: false } } })).toThrow();
   });
 
+  test("accepts execution.ftlc config options and rejects invalid values", () => {
+    const autoCfg = validateConfig({
+      execution: {
+        ftlc: { enabled: "auto", binaryPath: "/tmp/spana-ftlc", browsers: 2 },
+      },
+    });
+    expect(autoCfg.execution?.ftlc).toEqual({
+      enabled: "auto",
+      binaryPath: "/tmp/spana-ftlc",
+      browsers: 2,
+    });
+    expect(
+      validateConfig({ execution: { ftlc: { enabled: true } } }).execution?.ftlc?.enabled,
+    ).toBe(true);
+    expect(
+      validateConfig({ execution: { ftlc: { enabled: false } } }).execution?.ftlc?.enabled,
+    ).toBe(false);
+    expect(() => validateConfig({ execution: { ftlc: { enabled: "maybe" } } })).toThrow();
+    expect(() => validateConfig({ execution: { ftlc: { browsers: 0 } } })).toThrow();
+  });
+
   test("accepts web execution engine: bidi", () => {
     const parsed = validateConfig({
       execution: {

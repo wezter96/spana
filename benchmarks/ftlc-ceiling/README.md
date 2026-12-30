@@ -93,7 +93,58 @@ SHA-256 verified): `--self-test` passes (`parityOk: true`, `jsonOk: true`, `diff
 `diff_1080p_1pct_avx512` in `0.308 ms`, and `fingerprint_1080p_fast4_avx2_dhash` in `0.219 ms`
 (median of 200 iterations on Ryzen 7 255).
 
+## 7. FTLC `0.5.6` native API (`flowMatrix.batch` + automatic `spana test` handoff, 2026-12-30)
+
+`spana` now exposes `flow.batch()` and `flowMatrix.batch()` with static `compiledPlan` metadata
+that `spana test` executes automatically through `spana-ftlc cdp-batch` (stdin JSON, zero temp
+files) when `spana-ftlc` is installed (`spana install ftlc`), falling back transparently to
+`app.batch()` on JS/TS when absent or when `--no-ftlc` is passed.
+
+### Linux x64 (`minipc`, AMD Ryzen 7 255, 16T, AVX-512 + SHA-NI, Blood Browser `0.1.12`)
+
+Compile times with `ftlc-x64-linux 0.5.6`: `spana-ftlc` **67 ms** (285 KB static ELF),
+`spana-ftlc-server` **32 ms** (95 KB static ELF). `--self-test` passes (`hasFtlSha256: true`,
+`hasAvx512: true`). 40-iter RGBA medians: `diff_1080p_identical_avx512` **0.086 ms**,
+`diff_1080p_1pct_avx2` **0.300 ms**, `diff_1080p_1pct_avx512` **0.302 ms**,
+`fingerprint_1080p_fast4_avx2_dhash` **0.218 ms**, `annotate_1080p_rgba` **0.349 ms**.
+
+800 flows (`14,640` ops; `15,440` with JS `launch` step), `hydrated`, interleaved rounds (`load 6.03–9.25`), `800/800` passed in every run:
+
+| Runner (`Blood Browser 0.1.12`)                                 | Config      |             Runs (ms) |       Median | Runner median |          Speedup |
+| --------------------------------------------------------------- | ----------- | --------------------: | -----------: | ------------: | ---------------: |
+| `spana test --no-ftlc` (JS fallback)                            | `w=8, b=1`  | 1,739 / 1,663 / 1,721 |     1,721 ms |      1,526 ms |            1.00× |
+| **`spana test --ftlc` (native `spana-ftlc`)**                   | `w=8, b=1`  | 1,303 / 1,140 / 1,403 | **1,303 ms** |  **1,112 ms** |        **1.32×** |
+| `spana test --no-ftlc` (JS fallback)                            | `w=16, b=1` | 1,688 / 1,339 / 1,255 |     1,339 ms |      1,157 ms |            1.00× |
+| **`spana test --ftlc` (native `spana-ftlc`)**                   | `w=16, b=1` | 1,082 / 1,069 / 1,049 | **1,069 ms** |    **907 ms** |        **1.25×** |
+| **`spana test --ftlc` (`execution.ftlc.browsers: 2`)**          | `w=16, b=2` |             982 / 927 |   **955 ms** |   **785 ms*** |        **1.40×** |
+| `spana test --ftlc --result-cache` (warm 800/800 hit)           | `w=16, b=1` |                   199 |   **199 ms** |      **0 ms** |        **6.22×** |
+| Raw `spana-ftlc cdp-batch` + Bun SQLite/SSE server (Rung B)     | `w=8, b=1`  |                893.16 |   **893 ms** |     869.12 ms |     16,391 ops/s |
+| Raw `spana-ftlc cdp-batch` + Bun SQLite/SSE server (Rung B)     | `w=16, b=1` |                800.13 |   **800 ms** |     769.78 ms |     18,297 ops/s |
+| **Raw `spana-ftlc cdp-batch` + Bun SQLite/SSE server (Rung B)** | `w=16, b=2` |                794.35 |   **794 ms** |     762.89 ms | **18,430 ops/s** |
+| Raw `spana-ftlc cdp-batch` + `spana-ftlc-server` (Rung C)       | `w=8, b=1`  |              1,053.01 |     1,053 ms |   1,030.37 ms |     13,903 ops/s |
+| Raw `spana-ftlc cdp-batch` + `spana-ftlc-server` (Rung C)       | `w=16, b=1` |              1,105.58 |     1,106 ms |   1,084.00 ms |     13,242 ops/s |
+
+_\*Best `runnerMs` across the 2 runs (`831 / 785 ms`). Cold `--result-cache` seed ran in `1,237 ms` (`956 ms` runner). For Blood Browser at 16+ workers, setting `execution.ftlc.browsers: 2` lets `spana-ftlc` spawn both browsers directly in ~4 ms and breaks the 1-second CLI barrier (`927 ms` best, `863.0 flows/s`)._
+
+### macOS arm64 (Apple M4 Pro, 12 cores, macOS 27.3, Chromium `headless-shell 159`)
+
+Compiled natively with `ftlc-a64-macos 0.5.6` (`--self-test` passed, `hasFtlSha256: true`,
+`hasNeon: false` because FTLC `0.5.6` does not ship `<arm_neon.h>`, so RGBA diff/hash fall back to
+scalar: identical `1.610 ms`, 1% `1.651 ms`, annotate `0.187 ms`, FNV-1a+dHash `12.883 ms`,
+SHA-256+dHash `33.498 ms`).
+
+800 flows, `12w`, `hydrated`, interleaved rounds (`load 4.46–7.86`), `800/800` passed:
+
+| Runner (`Chromium headless-shell 159`)                | Config      |             Runs (ms) |       Median | Runner median |   Speedup |
+| ----------------------------------------------------- | ----------- | --------------------: | -----------: | ------------: | --------: |
+| `spana test --no-ftlc` (JS fallback)                  | `w=12, b=1` | 1,685 / 1,624 / 1,729 |     1,685 ms |      1,380 ms |     1.00× |
+| **`spana test --ftlc` (native `spana-ftlc`)**         | `w=12, b=1` | 1,236 / 1,450 / 1,310 | **1,310 ms** |  **1,081 ms** | **1.29×** |
+| `spana test --ftlc` (`execution.ftlc.browsers: 2`)    | `w=12, b=2` |         1,485 / 1,293 |     1,389 ms |             — |     1.21× |
+| `spana test --ftlc --result-cache` (warm 800/800 hit) | `w=12, b=1` |                   150 |   **150 ms** |      **0 ms** | **9.05×** |
+
+_Cold `--result-cache` seed ran in `1,358 ms`. On Chromium 12w, keeping `execution.ftlc.browsers: 1` (default) outperformed `browsers: 2`._
+
 ## Where FTLC Fits — and Where It Doesn't
 
-- **Best fit:** Optional standalone static accelerator (`packages/spana-ftlc/`, wrapped by `src/core/ftlc-accel.ts`) for sub-10 ms cold-process 800-flow SHA-256 cache checks, ultra-fast compiles (44 ms vs 2.6–3.2 s), `--facts` vectorization diagnostics, and native C++23 multi-threaded CDP batch execution.
-- **Does NOT replace Rust `spana-native`:** FTLC emits **static executables only** (no `.so`/`.dylib`/`.dll` shared libraries for `bun:ffi` `dlopen`), and only `x64-linux` is stable (arm64 Linux, macOS, Windows, and WASI are marked experimental). Spana keeps Rust for cross-platform in-process FFI and ships FTLC strictly as an optional zero-runtime-dependency sidecar.
+- **Best fit:** Native execution engine behind `flow.batch()` and `flowMatrix.batch()` (`execution.ftlc: "auto"`, default when `spana-ftlc` is installed), parallel SHA-256 `--result-cache` checks, ultra-fast compiles (67 ms on Ryzen 7 255), `--facts` vectorization diagnostics, and optional C++23 header SDK (`packages/spana-ftlc/include/spana/ftlc.hpp`).
+- **Does NOT replace Rust `spana-native` or dynamic JS flows:** FTLC emits **static executables only** (no `.so`/`.dylib`/`.dll` for `bun:ffi` `dlopen`) and cannot execute arbitrary JavaScript closures/assertions inside normal `flow()` bodies. Spana keeps Rust for cross-platform in-process FFI and automatically falls back to the JS/TS runner whenever a flow is dynamic or `spana-ftlc` is absent.
