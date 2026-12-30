@@ -104,6 +104,61 @@ describe("W3C desktop client laws", () => {
     expect(body(calls[2])).toEqual({ script: "return 2", args: [] });
   });
 
+  test("concurrent session creation shares one in-flight POST", async () => {
+    const calls: FetchCall[] = [];
+    let finishCreate: ((response: Response) => void) | undefined;
+    const fetchFn: DesktopFetchFn = (url, init) => {
+      calls.push({ url, init });
+      if (url.endsWith("/session")) {
+        return new Promise<Response>((resolve) => {
+          finishCreate = resolve;
+        });
+      }
+      return Promise.resolve(jsonResponse({ value: null }));
+    };
+    const client = new W3CDesktopClient({ baseUrl: "http://driver", capabilities: {}, fetchFn });
+    const first = client.ensureSession();
+    const second = client.ensureSession();
+    await Promise.resolve();
+    expect(calls.filter((call) => call.url === "http://driver/session")).toHaveLength(1);
+    if (!finishCreate) throw new Error("session creation did not start");
+    finishCreate(jsonResponse({ value: { sessionId: "shared" } }));
+    expect(await first).toBe("shared");
+    expect(await second).toBe("shared");
+  });
+
+  test("deleting during session creation invalidates and cleans up without leaking", async () => {
+    const calls: FetchCall[] = [];
+    let finishCreate: ((response: Response) => void) | undefined;
+    let creates = 0;
+    const fetchFn: DesktopFetchFn = (url, init) => {
+      calls.push({ url, init });
+      if (url === "http://driver/session" && init?.method === "POST") {
+        creates++;
+        if (creates === 1) {
+          return new Promise<Response>((resolve) => {
+            finishCreate = resolve;
+          });
+        }
+        return Promise.resolve(jsonResponse({ value: { sessionId: "live" } }));
+      }
+      return Promise.resolve(jsonResponse({ value: null }));
+    };
+    const client = new W3CDesktopClient({ baseUrl: "http://driver", capabilities: {}, fetchFn });
+    const created = client.ensureSession();
+    await Promise.resolve();
+    await client.deleteSession();
+    if (!finishCreate) throw new Error("session creation did not start");
+    finishCreate(jsonResponse({ value: { sessionId: "stale" } }));
+    expect(await rejectionOf(created)).toBe("W3C session creation was invalidated");
+    expect(await client.ensureSession()).toBe("live");
+    expect(calls.map((call) => `${call.init?.method} ${call.url}`)).toEqual([
+      "POST http://driver/session",
+      "DELETE http://driver/session/stale",
+      "POST http://driver/session",
+    ]);
+  });
+
   test("missing session ids and transport or protocol errors have exact messages", async () => {
     const missing = harness([jsonResponse({ value: {} })]);
     expect(await rejectionOf(missing.client.getSource())).toBe(
@@ -127,6 +182,58 @@ describe("W3C desktop client laws", () => {
     expect(await rejectionOf(protocol.client.getSource())).toBe(
       "W3C error: stale element reference",
     );
+  });
+
+  test("a stale creation failure does not clear its replacement session", async () => {
+    const calls: FetchCall[] = [];
+    let creates = 0;
+    let rejectFirst: ((error: Error) => void) | undefined;
+    let resolveSecond: ((response: Response) => void) | undefined;
+    const fetchFn: DesktopFetchFn = (url, init) => {
+      calls.push({ url, init });
+      if (url === "http://driver/session" && init?.method === "POST") {
+        creates++;
+        if (creates === 1) {
+          return new Promise<Response>((_resolve, reject) => {
+            rejectFirst = reject;
+          });
+        }
+        if (creates === 2) {
+          return new Promise<Response>((resolve) => {
+            resolveSecond = resolve;
+          });
+        }
+      }
+      return Promise.resolve(jsonResponse({ value: null }));
+    };
+    const client = new W3CDesktopClient({ baseUrl: "http://driver", capabilities: {}, fetchFn });
+    const first = client.ensureSession();
+    await Promise.resolve();
+    await client.deleteSession();
+    const second = client.ensureSession();
+    await Promise.resolve();
+    expect(creates).toBe(2);
+    if (!rejectFirst || !resolveSecond) throw new Error("session creations did not start");
+    rejectFirst(new Error("first failed"));
+    expect(await rejectionOf(first)).toBe("first failed");
+    const third = client.ensureSession();
+    await Promise.resolve();
+    expect(creates).toBe(2);
+    resolveSecond(jsonResponse({ value: { sessionId: "replacement" } }));
+    expect(await second).toBe("replacement");
+    expect(await third).toBe("replacement");
+  });
+
+  test("failed session creation can be retried", async () => {
+    const { client, calls } = harness([
+      jsonResponse({ value: {} }),
+      jsonResponse({ value: { sessionId: "retry" } }),
+    ]);
+    expect(await rejectionOf(client.ensureSession())).toBe(
+      "W3C session creation returned no sessionId",
+    );
+    expect(await client.ensureSession()).toBe("retry");
+    expect(calls.filter((call) => call.url === "http://driver/session")).toHaveLength(2);
   });
 
   test("getSource returns strings and serializes object values", async () => {

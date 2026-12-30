@@ -55,6 +55,8 @@ export class W3CDesktopClient {
   private readonly capabilities: Record<string, unknown>;
   private readonly fetchFn: DesktopFetchFn;
   private sessionId: string | undefined;
+  private sessionPromise: Promise<string> | undefined;
+  private sessionEpoch: object = {};
 
   constructor(options: W3CDesktopClientOptions) {
     this.baseUrl = options.baseUrl.replace(/\/+$/, "");
@@ -87,13 +89,12 @@ export class W3CDesktopClient {
     }
     const value = extractValue(parsed);
     if (isRecord(value) && typeof value["error"] === "string") {
-      throw new Error(`W3C error: ${extractErrorMessage(parsed, value["error"])}`);
+      throw new Error(`W3C error: ${value["error"]}`);
     }
     return parsed;
   }
 
-  async ensureSession(): Promise<string> {
-    if (this.sessionId) return this.sessionId;
+  private async createSession(): Promise<string> {
     const payload = await this.request("POST", "/session", {
       capabilities: { alwaysMatch: this.capabilities },
     });
@@ -101,7 +102,27 @@ export class W3CDesktopClient {
     if (!sid) {
       throw new Error("W3C session creation returned no sessionId");
     }
+    return sid;
+  }
+
+  async ensureSession(): Promise<string> {
+    if (this.sessionId) return this.sessionId;
+    const epoch = this.sessionEpoch;
+    this.sessionPromise ??= this.createSession();
+    const pending = this.sessionPromise;
+    let sid: string;
+    try {
+      sid = await pending;
+    } catch (error) {
+      if (this.sessionPromise === pending) this.sessionPromise = undefined;
+      throw error;
+    }
+    if (epoch !== this.sessionEpoch) {
+      await this.request("DELETE", `/session/${encodeURIComponent(sid)}`).catch(() => undefined);
+      throw new Error("W3C session creation was invalidated");
+    }
     this.sessionId = sid;
+    this.sessionPromise = undefined;
     return sid;
   }
 
@@ -229,9 +250,11 @@ export class W3CDesktopClient {
   }
 
   async deleteSession(): Promise<void> {
-    if (!this.sessionId) return;
+    this.sessionEpoch = {};
+    this.sessionPromise = undefined;
     const sid = this.sessionId;
     this.sessionId = undefined;
+    if (!sid) return;
     await this.request("DELETE", `/session/${encodeURIComponent(sid)}`).catch(() => undefined);
   }
 }
