@@ -39,18 +39,72 @@ interface EnginePlanDetails {
   notes: string;
 }
 
+function parseRemoteDebuggingPort(arg: string): number | undefined {
+  const match = /^--remote-debugging-port=(\d+)$/.exec(arg);
+  if (!match) return undefined;
+  const port = Number(match[1]);
+  return Number.isInteger(port) && port > 0 && port <= 65535 ? port : undefined;
+}
+
+function splitWebView2BrowserArguments(args: string): string[] {
+  const tokens: string[] = [];
+  let current = "";
+  let quote: '"' | "'" | undefined;
+  let hasToken = false;
+  for (let i = 0; i < args.length; i++) {
+    const char = args.charAt(i);
+    if (quote !== undefined && char === "\\" && args.charAt(i + 1) === quote) {
+      current += quote;
+      hasToken = true;
+      i++;
+      continue;
+    }
+    if (quote !== undefined) {
+      if (char === quote) quote = undefined;
+      else current += char;
+      continue;
+    }
+    if (char === '"' || char === "'") {
+      quote = char;
+      hasToken = true;
+      continue;
+    }
+    if (/\s/.test(char)) {
+      if (hasToken) tokens.push(current);
+      current = "";
+      hasToken = false;
+      continue;
+    }
+    current += char;
+    hasToken = true;
+  }
+  if (hasToken) tokens.push(current);
+  return tokens;
+}
+
+function parseWebView2RemoteDebuggingPort(args: string): number | undefined {
+  let port: number | undefined;
+  for (const token of splitWebView2BrowserArguments(args)) {
+    const parsed = parseRemoteDebuggingPort(token);
+    if (parsed !== undefined) port = parsed;
+  }
+  return port;
+}
+
 function configureCefEngine(
   env: Record<string, string>,
   args: string[],
   cdpPort: number,
   existingCdpUrl: string | undefined,
 ): EnginePlanDetails {
-  env["ELECTROBUN_CDP_PORT"] = String(cdpPort);
-  if (!args.some((a) => a.startsWith("--remote-debugging-port"))) {
+  const existingPort = args.map(parseRemoteDebuggingPort).find((port) => port !== undefined);
+  const effectivePort = existingPort ?? cdpPort;
+  env["ELECTROBUN_CDP_PORT"] = String(effectivePort);
+  if (existingPort === undefined) {
     args.push(`--remote-debugging-port=${cdpPort}`);
   }
   return {
-    cdpUrl: existingCdpUrl ?? `http://127.0.0.1:${cdpPort}`,
+    cdpUrl: existingCdpUrl ?? `http://127.0.0.1:${effectivePort}`,
     notes:
       "CEF renderer: connects via CDP. Ensure build.<os>.chromiumFlags['remote-debugging-port'] is set in electrobun.config.ts for packaged builds.",
   };
@@ -62,15 +116,16 @@ function configureWebView2Engine(
   existingCdpUrl: string | undefined,
 ): EnginePlanDetails {
   const existingWebView2Args = env["WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS"] ?? "";
+  const existingPort = parseWebView2RemoteDebuggingPort(existingWebView2Args);
+  const effectivePort = existingPort ?? cdpPort;
   const debugFlag = `--remote-debugging-port=${cdpPort}`;
-  env["WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS"] = existingWebView2Args.includes(
-    "--remote-debugging-port",
-  )
-    ? existingWebView2Args
-    : `${existingWebView2Args} ${debugFlag}`.trim();
-  env["ELECTROBUN_CDP_PORT"] = String(cdpPort);
+  env["WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS"] =
+    existingPort !== undefined
+      ? existingWebView2Args
+      : `${existingWebView2Args} ${debugFlag}`.trim();
+  env["ELECTROBUN_CDP_PORT"] = String(effectivePort);
   return {
-    cdpUrl: existingCdpUrl ?? `http://127.0.0.1:${cdpPort}`,
+    cdpUrl: existingCdpUrl ?? `http://127.0.0.1:${effectivePort}`,
     notes:
       "Windows WebView2 native renderer: injects WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS for CDP.",
   };
