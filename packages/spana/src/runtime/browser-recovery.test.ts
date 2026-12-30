@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { Effect } from "effect";
+import { ifDefined } from "../core/compact.js";
 import { uncheckedCast } from "../core/unchecked-generic.js";
 import type { RawDriverService } from "../drivers/raw-driver.js";
 import { runEffectPromise } from "../effect/runtime.js";
@@ -112,6 +113,98 @@ describe("withBrowserRecovery", () => {
       "spana: the browser connection was lost; starting a new browser for the next flow.",
       "spana: the browser connection was lost; starting a new browser for the next flow.",
     ]);
+  });
+
+  test("does not recover drivers without a callable connection-loss probe", async () => {
+    for (const domChannel of [undefined, null, {}, { isConnectionLost: "yes" }]) {
+      const driver = uncheckedCast<RawDriverService>({
+        marker: "plain",
+        ...ifDefined(domChannel, (defined) => ({ domChannel: defined })),
+      });
+      let relaunches = 0;
+      const wrapped = withBrowserRecovery(driver, async () => {
+        relaunches += 1;
+        return { driver };
+      });
+      await beginFlow(wrapped.driver, "flow");
+      expect(relaunches).toBe(0);
+    }
+  });
+
+  test("exposes a stable beginFlow descriptor and works when close hooks are absent", async () => {
+    const initial = fakeDriver("initial", false);
+    const wrapped = withBrowserRecovery(initial.driver, async () => ({
+      driver: initial.driver,
+    }));
+
+    expect(Object.getOwnPropertyDescriptor(wrapped.driver, "beginFlow")).toMatchObject({
+      configurable: true,
+      enumerable: true,
+      writable: false,
+    });
+    expect(await wrapped.close()).toBeUndefined();
+  });
+
+  test("coalesces concurrent recovery into one relaunch and closes the replaced browser once", async () => {
+    const initial = fakeDriver("initial", true);
+    const replacement = fakeDriver("replacement", false);
+    const gate = Promise.withResolvers<void>();
+    const closes: string[] = [];
+    let attempts = 0;
+    const wrapped = withBrowserRecovery(initial.driver, async () => {
+      attempts += 1;
+      await gate.promise;
+      return {
+        driver: replacement.driver,
+        close: async () => {
+          closes.push("replacement");
+        },
+      };
+    });
+
+    const first = beginFlow(wrapped.driver, "flow-1");
+    const second = beginFlow(wrapped.driver, "flow-2");
+    await Promise.resolve();
+    expect(attempts).toBe(1);
+
+    gate.resolve();
+    await Promise.all([first, second]);
+    expect(wrapped.relaunches()).toBe(1);
+    expect(replacement.beginCalls).toEqual(["flow-1", "flow-2"]);
+    expect(closes).toEqual([]);
+
+    await wrapped.close();
+    expect(closes).toEqual(["replacement"]);
+  });
+
+  test("close waits for an in-flight relaunch instead of leaking its replacement", async () => {
+    const initial = fakeDriver("initial", true);
+    const replacement = fakeDriver("replacement", false);
+    const gate = Promise.withResolvers<void>();
+    const closes: string[] = [];
+    const wrapped = withBrowserRecovery(initial.driver, async () => {
+      await gate.promise;
+      return {
+        driver: replacement.driver,
+        close: async () => {
+          closes.push("replacement");
+        },
+      };
+    });
+
+    const recovering = beginFlow(wrapped.driver, "flow-1");
+    await Promise.resolve();
+    let closeSettled = false;
+    const closing = wrapped.close().then(() => {
+      closeSettled = true;
+    });
+    await Promise.resolve();
+    expect(closeSettled).toBe(false);
+
+    gate.resolve();
+    await Promise.all([recovering, closing]);
+    expect(closeSettled).toBe(true);
+    expect(closes).toEqual(["replacement"]);
   });
 
   test("fails beginFlow with the exact DriverError and retries the relaunch on the next flow", async () => {
