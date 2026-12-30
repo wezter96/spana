@@ -341,6 +341,7 @@ export function suite<T extends string = string, R extends string = string>(
       const lifecycle = lifecycleFor(ctx.platform);
       let flowError: unknown;
       let threw = false;
+      let beforeEachStarted = false;
       try {
         throwIfFlowAborted(ctx);
         if (beforeAllHooks.length > 0) {
@@ -358,6 +359,7 @@ export function suite<T extends string = string, R extends string = string>(
           await setupPromise;
         }
         throwIfFlowAborted(ctx);
+        beforeEachStarted = true;
         await runHooksSequentially(beforeEachHooks, ctx);
         throwIfFlowAborted(ctx);
         await innerFn(ctx);
@@ -366,7 +368,7 @@ export function suite<T extends string = string, R extends string = string>(
         flowError = err;
       } finally {
         try {
-          await runHooksSequentially(afterEachHooks, ctx);
+          if (beforeEachStarted) await runHooksSequentially(afterEachHooks, ctx);
         } finally {
           lifecycle.completedFlows.add(entry);
           const expectedRunCount = expectedRunCounts.get(ctx.platform) ?? defaultExpectedRunCount;

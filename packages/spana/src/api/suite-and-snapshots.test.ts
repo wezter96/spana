@@ -2,6 +2,7 @@ import { describe, expect, it } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { FlowSkippedError } from "./flow.js";
 import { step, suite, withActiveStepRecorder } from "./suite.js";
 import { assertDataSnapshot, matchDataSnapshot } from "./snapshots.js";
 import { Effect } from "effect";
@@ -300,6 +301,30 @@ describe("suite() grouping, nested step() & structured snapshots", () => {
     expect(await rejectionOf(firstFlow.fn(ctx))).toBe("setup not ready");
     await secondFlow.fn(ctx);
     expect(events).toEqual(["second", "teardown"]);
+  });
+
+  it("does not run fixture cleanup when setup skips before beforeEach", async () => {
+    const events: string[] = [];
+    const flows = suite("Skipped setup", (s) => {
+      s.beforeAll(async (ctx) => {
+        ctx.skip("setup unavailable");
+      });
+      s.afterEach(async () => {
+        events.push("afterEach");
+        throw new Error("cleanup failed");
+      });
+      s.flow("body", async () => {
+        events.push("body");
+      });
+    });
+    const [flowDef] = flows;
+    if (!flowDef) throw new Error("expected a generated flow");
+    const skip = (reason?: string): never => {
+      throw new FlowSkippedError(reason);
+    };
+    const ctx = uncheckedCast<FlowContext>({ platform: "web", skip });
+    expect(await rejectionOf(flowDef.fn(ctx))).toBe("Flow skipped: setup unavailable");
+    expect(events).toEqual([]);
   });
 
   it("records named step() calls onto the active StepRecorder", async () => {
