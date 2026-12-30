@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, relative } from "node:path";
 import { Effect } from "effect";
 import { PNG } from "pngjs";
 import {
@@ -97,6 +97,35 @@ describe("Native Rust filmstrip helpers & step filmstrip recorder", () => {
     );
     expect(formatStepHudLabel("fill", { label: "Search" })).toBe("Fill: Search");
     expect(formatStepHudLabel("openLink", "/context")).toBe("Navigate: /context");
+  });
+
+  test("keeps hostile platform names inside the filmstrip output directory", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "spana-filmstrip-path-"));
+    try {
+      const outputDir = join(dir, "output");
+      const recorder = createStepFilmstripRecorder(
+        makeFrameDriver([makeSolidPng(4, 4, [1, 2, 3])]),
+        outputDir,
+        { enabled: true, mode: "all", format: "png" },
+        "checkout",
+        "../../../../outside",
+      );
+
+      await recorder.capture({
+        stepIndex: 1,
+        command: "tap",
+        status: "passed",
+        durationMs: 1,
+        isAction: true,
+      });
+      const entries = await recorder.flush();
+      const framePath = entries[0]?.framePath;
+      if (!framePath) throw new Error("expected captured frame");
+
+      expect(relative(outputDir, framePath).startsWith("..")).toBe(false);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   test("captures actions & assertions, deduplicates identical frames, annotates, diffs, and writes filmstrip.html", async () => {
