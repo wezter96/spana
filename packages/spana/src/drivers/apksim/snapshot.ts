@@ -17,7 +17,7 @@ const ROLE_ELEMENT_TYPES: Record<string, string> = {
 };
 
 function num(v: unknown, fallback: number): number {
-  return typeof v === "number" ? v : fallback;
+  return typeof v === "number" && Number.isFinite(v) ? v : fallback;
 }
 
 /** apksim bounds are `[left, top, right, bottom]`. */
@@ -27,11 +27,13 @@ function parseBoundsTuple(raw: unknown): Bounds {
   const top = num(raw[1], 0);
   const right = num(raw[2], left);
   const bottom = num(raw[3], top);
+  const width = right - left;
+  const height = bottom - top;
   return {
     x: Math.round(left),
     y: Math.round(top),
-    width: Math.max(0, Math.round(right - left)),
-    height: Math.max(0, Math.round(bottom - top)),
+    width: Number.isFinite(width) ? Math.max(0, Math.round(width)) : 0,
+    height: Number.isFinite(height) ? Math.max(0, Math.round(height)) : 0,
   };
 }
 
@@ -77,11 +79,6 @@ function resolveEnabled(sem: Node | undefined, node: Node): boolean {
   return !(asOptBoolean(sem?.["disabled"]) ?? false) && (asOptBoolean(node["enabled"]) ?? true);
 }
 
-function convertChildren(node: Node): Element[] {
-  const raw = Array.isArray(node["children"]) ? node["children"] : [];
-  return raw.filter(isRecord).map(convertApkSimNode);
-}
-
 /** Identity fields: Compose `testTag` wins for `id`, Android View `resId` for `resourceId`. */
 function identityFields(sem: Node | undefined, node: Node): Partial<Element> {
   const testTag = asOptString(sem?.["testTag"]) || undefined;
@@ -94,7 +91,14 @@ function identityFields(sem: Node | undefined, node: Node): Partial<Element> {
   };
 }
 
-function convertApkSimNode(node: Node): Element {
+interface NodeFrame {
+  readonly element: Element;
+  readonly rawChildren: readonly Node[];
+  readonly children: Element[];
+  index: number;
+}
+
+function convertApkSimNodeShallow(node: Node): Element {
   const sem = isRecord(node["semantics"]) ? node["semantics"] : undefined;
   const bounds = parseBoundsTuple(node["bounds"]);
   const text = pick([
@@ -114,7 +118,6 @@ function convertApkSimNode(node: Node): Element {
   const className = asOptString(node["class"]);
   const editable = asOptBoolean(sem?.["editable"]) ?? className === "android.widget.EditText";
   const checked = resolveChecked(sem, node);
-  const children = convertChildren(node);
 
   return {
     ...identityFields(sem, node),
@@ -129,8 +132,42 @@ function convertApkSimNode(node: Node): Element {
     clickable: resolveClickable(sem, node),
     ...whenObj(editable, { editable: true }),
     ...ifDefined(checked, (v) => ({ checked: v })),
-    ...whenObj(children.length > 0, { children }),
   };
+}
+
+function nodeFrame(node: Node): NodeFrame {
+  const raw = Array.isArray(node["children"]) ? node["children"] : [];
+  return {
+    element: convertApkSimNodeShallow(node),
+    rawChildren: raw.filter(isRecord),
+    children: [],
+    index: 0,
+  };
+}
+
+function convertApkSimNode(node: Node): Element {
+  const root = nodeFrame(node);
+  const stack: NodeFrame[] = [root];
+  while (stack.length > 0) {
+    const frame = stack[stack.length - 1];
+    if (!frame) break;
+    if (frame.index < frame.rawChildren.length) {
+      const childNode = frame.rawChildren[frame.index];
+      frame.index++;
+      if (childNode === undefined) continue;
+      const child = nodeFrame(childNode);
+      if (child.rawChildren.length > 0) stack.push(child);
+      else frame.children.push(child.element);
+      continue;
+    }
+    const completed =
+      frame.children.length > 0 ? { ...frame.element, children: frame.children } : frame.element;
+    stack.pop();
+    const parent = stack[stack.length - 1];
+    if (parent) parent.children.push(completed);
+    else return completed;
+  }
+  return root.element;
 }
 
 function parseJsonRecord(raw: string): Node | undefined {
