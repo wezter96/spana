@@ -109,6 +109,7 @@ export function formatCodeFrame(
   contextLines = 3,
 ): string {
   const lines = source.split(/\r?\n/);
+  if (!Number.isInteger(line) || !Number.isInteger(contextLines) || contextLines < 0) return "";
   if (line < 1 || line > lines.length) return "";
   const startLine = Math.max(1, line - contextLines);
   const endLine = Math.min(lines.length, line + contextLines);
