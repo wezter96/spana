@@ -334,6 +334,7 @@ export async function buildLocalAndroidRuntime(
       bridge,
       resolvePath: resolveFromConfig,
       defaultParse: parseAndroidHierarchy,
+      includeDriverType: true,
     });
   }
   if (config.apps?.android?.engine === "apksim") {
@@ -662,6 +663,7 @@ export async function buildLocalIOSRuntime(
       bridge,
       resolvePath: resolveFromConfig,
       defaultParse: parseIOSHierarchy,
+      includeDriverType: true,
     });
   }
 
