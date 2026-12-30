@@ -46,11 +46,49 @@ function parseRemoteDebuggingPort(arg: string): number | undefined {
   return Number.isInteger(port) && port > 0 && port <= 65535 ? port : undefined;
 }
 
+function splitWebView2BrowserArguments(args: string): string[] {
+  const tokens: string[] = [];
+  let current = "";
+  let quote: '"' | "'" | undefined;
+  let hasToken = false;
+  for (let i = 0; i < args.length; i++) {
+    const char = args.charAt(i);
+    if (quote !== undefined && char === "\\" && args.charAt(i + 1) === quote) {
+      current += quote;
+      hasToken = true;
+      i++;
+      continue;
+    }
+    if (quote !== undefined) {
+      if (char === quote) quote = undefined;
+      else current += char;
+      continue;
+    }
+    if (char === '"' || char === "'") {
+      quote = char;
+      hasToken = true;
+      continue;
+    }
+    if (/\s/.test(char)) {
+      if (hasToken) tokens.push(current);
+      current = "";
+      hasToken = false;
+      continue;
+    }
+    current += char;
+    hasToken = true;
+  }
+  if (hasToken) tokens.push(current);
+  return tokens;
+}
+
 function parseWebView2RemoteDebuggingPort(args: string): number | undefined {
-  const match = /(?:^|\s)--remote-debugging-port=(\d+)(?=\s|$)/.exec(args);
-  if (!match) return undefined;
-  const port = Number(match[1]);
-  return Number.isInteger(port) && port > 0 && port <= 65535 ? port : undefined;
+  let port: number | undefined;
+  for (const token of splitWebView2BrowserArguments(args)) {
+    const parsed = parseRemoteDebuggingPort(token);
+    if (parsed !== undefined) port = parsed;
+  }
+  return port;
 }
 
 function configureCefEngine(

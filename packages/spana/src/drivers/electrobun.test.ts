@@ -101,6 +101,56 @@ describe("resolveElectrobunLaunchPlan", () => {
     );
     expect(plan.cdpUrl).toBe("http://127.0.0.1:9444");
   });
+
+  test("uses the last repeated WebView2 debugging port", () => {
+    const plan = resolveElectrobunLaunchPlan(
+      {
+        renderer: "native",
+        cdpPort: 9444,
+        env: {
+          WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS:
+            "--remote-debugging-port=9777 --remote-debugging-port=9888",
+        },
+      },
+      "win32",
+    );
+
+    expect(plan.cdpUrl).toBe("http://127.0.0.1:9888");
+  });
+
+  test("ignores debugging-flag text inside another quoted WebView2 value", () => {
+    const plan = resolveElectrobunLaunchPlan(
+      {
+        renderer: "native",
+        cdpPort: 9444,
+        env: {
+          WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: '--custom-flag="x --remote-debugging-port=9111 y"',
+        },
+      },
+      "win32",
+    );
+
+    expect(plan.env["WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS"]).toBe(
+      '--custom-flag="x --remote-debugging-port=9111 y" --remote-debugging-port=9444',
+    );
+    expect(plan.cdpUrl).toBe("http://127.0.0.1:9444");
+  });
+
+  test("recognizes a quoted WebView2 debugging flag", () => {
+    const plan = resolveElectrobunLaunchPlan(
+      {
+        renderer: "native",
+        cdpPort: 9444,
+        env: { WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: '"--remote-debugging-port=9777"' },
+      },
+      "win32",
+    );
+
+    expect(plan.env["WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS"]).toBe(
+      '"--remote-debugging-port=9777"',
+    );
+    expect(plan.cdpUrl).toBe("http://127.0.0.1:9777");
+  });
 });
 
 describe("makeElectrobunDriver process lifecycle", () => {
