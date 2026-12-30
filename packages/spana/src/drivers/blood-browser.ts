@@ -149,8 +149,11 @@ function parseDevToolsActivePort(
   const portRaw = lines[0];
   const wsPath = lines[1];
   if (!portRaw || !wsPath) return null;
-  const port = Number.parseInt(portRaw, 10);
-  if (!Number.isInteger(port) || port <= 0 || !wsPath.startsWith("/")) return null;
+  if (!/^\d+$/.test(portRaw)) return null;
+  const port = Number(portRaw);
+  if (!Number.isSafeInteger(port) || port <= 0 || port > 65_535 || !wsPath.startsWith("/")) {
+    return null;
+  }
   return {
     httpEndpoint: `http://127.0.0.1:${port}`,
     browserWsUrl: `ws://127.0.0.1:${port}${wsPath}`,
@@ -175,6 +178,13 @@ function tryReadActivePort(activePortFile: string): string | undefined {
     if (isRecord(err) && err["code"] === "ENOENT") return undefined;
     throw err;
   }
+}
+
+function nonnegativeFiniteOption(name: string, value: number): number {
+  if (!Number.isFinite(value) || value < 0) {
+    throw new RangeError(`${name} must be a non-negative finite number, got ${String(value)}`);
+  }
+  return value;
 }
 
 async function waitForBloodBrowserEndpoint(
@@ -233,7 +243,7 @@ export async function launchBloodBrowser(
       'engine "blood-browser": the blood-browser binary was not found. Run `npx spana install blood-browser`, or put `blood-browser` on PATH.',
     );
   }
-  const timeoutMs = options.launchTimeout ?? 20_000;
+  const timeoutMs = nonnegativeFiniteOption("launchTimeout", options.launchTimeout ?? 20_000);
   const userDataDir = mkdtempSync(join(tmpdir(), "spana-blood-browser-"));
   const activePortFile = join(userDataDir, "DevToolsActivePort");
   const child = spawn(
