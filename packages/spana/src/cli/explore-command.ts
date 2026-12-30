@@ -160,12 +160,14 @@ function validateExploreArgs(
   }
   out.platform = platformRaw;
 
-  for (const [flag, v] of [
-    ["--max-steps", out.maxSteps],
-    ["--timeout", out.timeoutMs],
-  ] as const) {
-    if (v !== undefined && !(Number.isFinite(v) && v > 0)) {
-      return { error: `${flag} needs a positive number` };
+  if (out.maxSteps !== undefined) {
+    if (!Number.isInteger(out.maxSteps) || out.maxSteps < 1 || out.maxSteps > 100) {
+      return { error: "--max-steps must be between 1 and 100" };
+    }
+  }
+  if (out.timeoutMs !== undefined) {
+    if (!Number.isFinite(out.timeoutMs) || out.timeoutMs < 1 || out.timeoutMs > 7_200_000) {
+      return { error: "--timeout must be between 1 and 7200000 ms" };
     }
   }
   if (out.session && out.platform !== "web") {
@@ -187,7 +189,10 @@ export function parseExploreArgs(args: string[]): ParsedExploreArgs | { error: s
     if (arg === undefined) continue;
     const valueHandler = VALUE_FLAG_HANDLERS.get(arg);
     if (valueHandler) {
-      valueHandler(state, args[++i]);
+      const value = args[i + 1];
+      if (value === undefined) return { error: `Missing value for ${arg}` };
+      valueHandler(state, value);
+      i++;
       continue;
     }
     const boolHandler = BOOL_FLAG_HANDLERS.get(arg);
