@@ -1,4 +1,4 @@
-import { Option, Schema } from "effect";
+import { Option, Predicate, Schema } from "effect";
 import { ifDefined } from "./compact.js";
 /**
  * Change-based flow selection (`spana test --record-impact` / `--changed`).
@@ -42,18 +42,25 @@ function decodeVlqSegment(segment: string): number[] {
   const fields: number[] = [];
   let value = 0;
   let shift = 0;
+  let continued = false;
   for (const ch of segment) {
     const digit = B64_INDEX.get(ch);
     if (digit === undefined) throw new Error(`Invalid source map mappings character "${ch}"`);
-    value += (digit & 31) << shift;
+    value += (digit & 31) * 2 ** shift;
+    if (!Number.isSafeInteger(value)) throw new Error("Source map VLQ value too large");
     if (digit & 32) {
+      continued = true;
       shift += 5;
     } else {
-      fields.push(value & 1 ? -(value >>> 1) : value >>> 1);
+      continued = false;
+      const negative = value % 2 === 1;
+      const magnitude = Math.floor(value / 2);
+      fields.push(negative ? -magnitude : magnitude);
       value = 0;
       shift = 0;
     }
   }
+  if (continued) throw new Error("Unterminated source map VLQ value");
   return fields;
 }
 
@@ -279,7 +286,17 @@ function recordEntrySources(
     files.add(unknownSources(new URL(entry.url)));
     return;
   }
-  for (const index of executedSourceIndices(script.text, entry, script.map)) {
+  let indices: Set<number>;
+  try {
+    indices = executedSourceIndices(script.text, entry, script.map);
+  } catch (error) {
+    files.add(`url:${new URL(entry.url).pathname}`);
+    console.warn(
+      `spana --record-impact: malformed source map in ${entry.url}; flows that ran it will run on any change (${Predicate.isError(error) ? error.message : String(error)})`,
+    );
+    return;
+  }
+  for (const index of indices) {
     const source = script.map.sources[index];
     if (source && !/node_modules\//.test(source)) {
       files.add(normalizeSourcePath(source, script.map.sourceRoot));
