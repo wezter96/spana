@@ -5,6 +5,7 @@ import { createBidiBrowserDriver, resolveFirefoxExecutable } from "./bidi-browse
 import { runEffectPromise } from "../effect/runtime.js";
 import { resolveWebEngine } from "../runtime/web-prelaunch.js";
 import { isRecord } from "../core/type-guards.js";
+import { rejectionOf } from "../testing/rejection-of.js";
 
 interface RecordedCommand {
   id: number;
@@ -251,6 +252,31 @@ describe("standalone direct WebDriver BiDi Firefox driver", () => {
     while (servers.length > 0) {
       servers.pop()?.close();
     }
+  });
+
+  it("rejects non-finite gesture input before performing actions", async () => {
+    const mock = createMockBidiServer();
+    const driver = await runEffectPromise(createBidiBrowserDriver({ wsEndpoint: mock.wsEndpoint }));
+    mock.commands.length = 0;
+
+    expect(await rejectionOf(runEffectPromise(driver.tapAtCoordinate(Number.NaN, 20)))).toContain(
+      "finite",
+    );
+    expect(
+      await rejectionOf(runEffectPromise(driver.doubleTapAtCoordinate(10, Infinity))),
+    ).toContain("finite");
+    expect(
+      await rejectionOf(runEffectPromise(driver.longPressAtCoordinate(10, 20, Number.NaN))),
+    ).toContain("finite");
+    expect(await rejectionOf(runEffectPromise(driver.swipe(10, 20, Infinity, 40, 100)))).toContain(
+      "finite",
+    );
+    expect(await rejectionOf(runEffectPromise(driver.swipe(10, 20, 30, 40, Infinity)))).toContain(
+      "finite",
+    );
+    expect(mock.commands.filter((cmd) => cmd.method === "input.performActions")).toEqual([]);
+
+    await runEffectPromise(driver.killApp(""));
   });
 
   it("executes session handshake, navigation, evaluate, domChannel, input actions, screenshot, cookies, viewport, and tabs", async () => {

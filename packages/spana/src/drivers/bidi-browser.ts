@@ -1218,6 +1218,8 @@ const makeBidiBrowserDriver = Effect.fn("Spana.makeBidiBrowserDriver")(function*
 
     tapAtCoordinate: (x, y) =>
       tryBidi("tapAtCoordinate", async () => {
+        finiteBidiGestureValue(x);
+        finiteBidiGestureValue(y);
         const px = Math.round(x);
         const py = Math.round(y);
         lastMouseX = px;
@@ -1231,6 +1233,8 @@ const makeBidiBrowserDriver = Effect.fn("Spana.makeBidiBrowserDriver")(function*
 
     doubleTapAtCoordinate: (x, y) =>
       tryBidi("doubleTapAtCoordinate", async () => {
+        finiteBidiGestureValue(x);
+        finiteBidiGestureValue(y);
         const px = Math.round(x);
         const py = Math.round(y);
         lastMouseX = px;
@@ -1246,6 +1250,9 @@ const makeBidiBrowserDriver = Effect.fn("Spana.makeBidiBrowserDriver")(function*
 
     longPressAtCoordinate: (x, y, duration) =>
       tryBidi("longPressAtCoordinate", async () => {
+        finiteBidiGestureValue(x);
+        finiteBidiGestureValue(y);
+        finiteBidiGestureValue(duration);
         const px = Math.round(x);
         const py = Math.round(y);
         lastMouseX = px;
@@ -1260,6 +1267,11 @@ const makeBidiBrowserDriver = Effect.fn("Spana.makeBidiBrowserDriver")(function*
 
     swipe: (startX, startY, endX, endY, duration) =>
       tryBidi("swipe", async () => {
+        finiteBidiGestureValue(startX);
+        finiteBidiGestureValue(startY);
+        finiteBidiGestureValue(endX);
+        finiteBidiGestureValue(endY);
+        finiteBidiGestureValue(duration);
         const sx = Math.round(startX);
         const sy = Math.round(startY);
         const ex = Math.round(endX);
@@ -1696,6 +1708,13 @@ const makeBidiBrowserDriver = Effect.fn("Spana.makeBidiBrowserDriver")(function*
  * Create a standalone direct W3C WebDriver BiDi browser driver (zero `playwright-core`
  * dependency) targeting Firefox or any WebDriver BiDi endpoint.
  */
+function finiteBidiGestureValue(value: number): number {
+  if (!Number.isFinite(value)) {
+    throw new Error("BiDi gesture coordinates and durations must be finite");
+  }
+  return value;
+}
+
 export function createBidiBrowserDriver(
   options: BidiBrowserDriverOptions = {},
 ): Effect.Effect<RawDriverService, DriverError> {
