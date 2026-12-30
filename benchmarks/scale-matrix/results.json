@@ -138,5 +138,33 @@
     }
   },
   "bloodVsRustSummaryFile": "blood-vs-rust.json",
-  "demoRecording": "spana-ceiling-demo.mp4"
+  "demoRecording": "spana-ceiling-demo.mp4",
+  "ftlcNativeApi20261230": {
+    "recordedAt": "2026-12-30T11:26:32Z",
+    "ftlcVersion": "0.5.6",
+    "flowFile": "scale-matrix-compiled.flow.ts (flowMatrix.batch)",
+    "macosArm64M4ProChromium": {
+      "workers": 12,
+      "noFtlcMedianMs": 1685,
+      "noFtlcRunsMs": [1685, 1624, 1729],
+      "ftlcMedianMs": 1310,
+      "ftlcRunsMs": [1236, 1450, 1310],
+      "ftlcBrowsers2RunsMs": [1485, 1293],
+      "warmResultCacheFtlcMs": 150,
+      "speedupVsJs": 1.29,
+      "passed": 800
+    },
+    "linuxX64Ryzen7255BloodBrowser": {
+      "browser": "blood-browser 0.1.12",
+      "w8NoFtlcMedianMs": 1721,
+      "w8FtlcMedianMs": 1303,
+      "w16NoFtlcMedianMs": 1339,
+      "w16FtlcB1MedianMs": 1069,
+      "w16FtlcB2RunsMs": [982, 927],
+      "w16FtlcB2BestMs": 927,
+      "warmResultCacheFtlcMs": 199,
+      "rawCdpBatchB2W16Ms": 794.35,
+      "passed": 800
+    }
+  }
 }

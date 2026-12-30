@@ -22,7 +22,7 @@ export default effectFlow("Checkout", ({ app, expect }) =>
     yield* Effect.tryPromise(() => order.toBeVisible());
   }),
 );`;
-const targets = ["Web", "iOS", "Android", "Electron", "Electrobun"];
+const targets = ["Web", "iOS", "Android", "macOS", "Windows", "Linux"];
 ---
 
 <div class="home not-content">
@@ -61,7 +61,7 @@ const targets = ["Web", "iOS", "Android", "Electron", "Electrobun"];
       width="1920"
       height="1080"
       poster={base + "/assets/spana-enterprise-poster.png"}
-      aria-label="Spana enterprise scale film, 43.5 seconds"
+      aria-label="Spana product film — enterprise capabilities, startup speed, 43.5 seconds"
     >
       <source src={base + "/assets/spana-enterprise.mp4"} type="video/mp4" />
       <track
@@ -73,7 +73,7 @@ const targets = ["Web", "iOS", "Android", "Electron", "Electrobun"];
       />
     </video>
     <div>
-      <p class="eyebrow">Enterprise scale film <span>/</span> 43.5 s</p>
+      <p class="eyebrow">Enterprise capabilities, startup speed <span>/</span> 43.5 s</p>
       <h2>800 flows in 4.49&nbsp;seconds<span>.</span></h2>
       <p>
         Watch Spana’s experimental runner capture all 14,640 steps in Blood Browser.
@@ -85,7 +85,7 @@ const targets = ["Web", "iOS", "Android", "Electron", "Electrobun"];
   </section>
   <section class="split example" id="example">
     <div>
-      <h2>One flow, five targets.</h2>
+      <h2>One flow, six platforms.</h2>
       <p>
         Use <code>effectFlow</code> for typed driver errors and composable actions, or write the
         same test with <code>async/await</code>. Both use the same test IDs across platforms.
@@ -174,6 +174,8 @@ const targets = ["Web", "iOS", "Android", "Electron", "Electrobun"];
     <a class="primary" href={base + "/getting-started/quick-start/"}>
       Get started →
     </a>
+    <a href={base + "/getting-started/fastest-path/"}>Optimize your suite</a>
+    <a href={base + "/guides/migrating-from-playwright/"}>Migrate from Playwright</a>
     <a href="https://www.npmjs.com/package/spana-test">npm</a>
     <a href={base + "/llms.txt"}>llms.txt</a>
     <a href={base + "/llms-full.txt"}>llms-full.txt</a>

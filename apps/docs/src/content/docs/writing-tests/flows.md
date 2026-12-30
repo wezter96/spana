@@ -208,6 +208,47 @@ export default flow(
 );
 ```
 
+## Compiled batch flows (`flow.batch` & `flowMatrix.batch`)
+
+For deterministic DOM flows and large combinatorial matrices, declare a static `BatchStepOp[]` plan
+(or `BatchBuilder` callback) with `flow.batch()` or `flowMatrix.batch()`. Spana compiles the plan
+once and automatically hands compatible runs to the native `spana-ftlc` binary (`spana install ftlc`,
+FTLC `0.5.6`) over stdin JSON, falling back transparently to the JS/TS Direct CDP runner (`--no-ftlc`)
+when `spana-ftlc` is absent or a flow uses unsupported options:
+
+```ts
+import { flow, flowMatrix } from "spana-test";
+
+export const smoke = flow.batch("create context", { url: "/" }, [
+  { op: "expectVisible", selector: { testID: "cm-title" } },
+  { op: "tap", selector: { testID: "btn-add-context" } },
+  { op: "fill", selector: { testID: "input-ctx-title" }, text: "Spec #1" },
+  { op: "tap", selector: { testID: "btn-save-context" } },
+  { op: "expectText", selector: { testID: "toast" }, text: "Spec #1", exact: false },
+]);
+
+export default flowMatrix.batch(
+  "Context Manager",
+  {
+    axes: {
+      workspace: ["weyland", "tyrell"] as const,
+      role: ["admin", "viewer"] as const,
+    },
+    affinityBy: "workspace",
+  },
+  ({ case: c }) => [
+    { op: "evaluate", label: "bootCase", expr: `window.__spanaBoot(${JSON.stringify(c)})` },
+    { op: "expectVisible", selector: { testID: "cm-title" } },
+    { op: "expectText", selector: { testID: "role-badge" }, text: c.role, exact: true },
+  ],
+);
+```
+
+Force the native runner with `spana test --ftlc`, bypass it with `--no-ftlc`, or configure
+`execution.ftlc: { enabled: true, browsers: 2 }` (`browsers: 2` helps Blood Browser at 16+ workers;
+keep `1` on Chromium). See
+[High-Scale Matrices, Emulators & Filmstrips](/guides/scale-matrices-and-emulators/).
+
 ## The `app` API
 
 All methods return `Promise<void>` unless noted.

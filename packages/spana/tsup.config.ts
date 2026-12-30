@@ -125,6 +125,7 @@ export default defineConfig({
     "agent/index": "src/agent/index.ts",
     "effect/index": "src/effect/index.ts",
     "component/index": "src/component/index.ts",
+    "fuzz/index": "src/fuzz/index.ts",
     cli: "src/cli/bin.ts",
     "visual-worker": "src/core/visual-worker.ts",
   },

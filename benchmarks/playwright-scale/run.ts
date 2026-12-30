@@ -209,6 +209,7 @@ async function runSpana(v: Variant, url: string, out: string): Promise<Run> {
         headless: true,
         contextIsolation: v.mode === "fresh" ? "fresh" : "hydrated",
         freshContextPerFlow: true,
+        readyExpression: "typeof window.__spanaBoot === 'function'",
         ...(v.engine === "chromium" ? { warmBrowser: false } : {}),
       },
     },

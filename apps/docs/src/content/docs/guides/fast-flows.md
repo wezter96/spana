@@ -3,10 +3,18 @@ title: Write fast flows
 description: How to make a Spana suite run as fast as possible, with the lessons from moving real Playwright suites to Spana.
 ---
 
-[Run it the fastest way](/getting-started/fastest-path/) tells you which run mode to pick. This page
-tells you how to write and set up your flows so that each run is fast and stable. It comes from
-moving five real Playwright suites (500+ flows) to Spana 0.15–0.29, and from profiling two of them
-flow by flow.
+[Optimize your E2E suite](/getting-started/fastest-path/) gives the 5-step team playbook and
+copy-paste configs. This page goes deeper into writing fast, flake-free flows — built from moving
+five real Playwright suites (500+ flows) to Spana and profiling two of them flow by flow.
+
+### Quick checklist (ordered by payoff)
+
+1. **Read the time-sink report** printed at the end of `spana test` and remove every fixed `sleep()` ([section 4](#4-wait-for-the-right-signal-never-for-time)).
+2. **Skip page timers with [`--virtual-clock`](/guides/virtual-clock/)** when your app uses client debounces, toasts, or session timeouts.
+3. **Skip repeated UI sign-ins** with `execution.web.storageState` ([section 3](#3-do-not-sign-in-through-the-ui-in-every-flow)).
+4. **Scale workers & processes** on `"hot-cache"` isolation, and isolate per-worker data or servers above ~16 workers ([sections 2 & 2b](#2-run-more-workers)).
+5. **Turn on `instantAnimations: true`** (~6% faster per test with zero behavior change unless testing motion) ([section 7](#7-turn-off-what-you-do-not-test)).
+6. **Filter & shard CI runs** with `--changed-since origin/main`, `--timings`, `--shard`, and cross-process `--bail` ([CI/CD guide](/guides/ci-integration/)).
 
 In the suites we profiled, most flow time was **not** the app and not Spana: it was the test code
 waiting on fixed timers. In a 468-flow suite, 56% of all flow time was sleeps and waits that always
@@ -227,6 +235,11 @@ deleted under it.
     outer one. In JSON they are `timeSinks.waits` and `labeledWaitMs`, and per flow
     `timings.sinks.waits`. Outside a flow, `timeSink.scope` just runs the function.
 
+- **Skip client-side debounces, toasts, and session timeouts with [`--virtual-clock`](/guides/virtual-clock/).**
+  When the wait lives inside your page's JavaScript (e.g., a 500 ms search debounce, a 3 s toast, or
+  a 15-minute idle logout), pass `--virtual-clock` (or set `defaults.virtualClock: true`) so
+  `app.waitForIdle()` jumps client timers automatically, or call `app.clock.fastForwardIdle()` /
+  `app.clock.flushTimers()` inside a flow. Spana's own wait timeouts stay on real time.
 - **Waiting for images:** use `app.waitForImages()`, not a race of `img.decode()` against a timer.
   It skips `loading="lazy"` images outside the viewport, which the browser loads only when they
   are scrolled to. One suite's accessibility flows each sat out a 5 s timer for two lazy partner

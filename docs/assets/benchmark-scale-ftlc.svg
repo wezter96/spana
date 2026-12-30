@@ -1,0 +1,111 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="632" viewBox="0 0 960 632" role="img" aria-labelledby="title desc">
+  <title id="title">Scale &amp; FTLC 0.5.6 Native Batch API — 800 Compiled Flows</title>
+  <desc id="desc">Wall-clock medians for 800 compiled flows (14,640 ops, hydrated, 800/800 passing) on Linux Blood Browser 0.1.12 and macOS Apple M4 Pro Chromium 159 with FTLC 0.5.6. Shorter bars are faster.</desc>
+  <rect x="0" y="0" width="960" height="632" rx="10" fill="#151616"/>
+  <rect x="1" y="1" width="958" height="630" rx="9" fill="none" stroke="#343534" stroke-width="1.5"/>
+
+  <!-- Brand mark + Header -->
+  <path fill="#f34120" transform="translate(34 28) scale(0.72)" d="M1 10 18 1l17 9-7 4-10-5-3 1.6 20 10.5v5L18 35 1 26l7-4 10 5 3-1.6L1 15z"/>
+  <text x="70" y="47" fill="#fcfcf9" font-family="'Hanken Grotesk',system-ui,-apple-system,'Segoe UI',Arial,sans-serif" font-size="22" font-weight="700">Scale &amp; FTLC 0.5.6 Native Batch API (800 Flows)</text>
+  <text x="34" y="72" fill="#babbb7" font-family="'Hanken Grotesk',system-ui,-apple-system,'Segoe UI',Arial,sans-serif" font-size="12.5">30 Dec 2026 · flowMatrix.batch() · 14,640 ops · hydrated · 800/800 pass · shorter bars are faster</text>
+
+  <!-- Legend -->
+  <g transform="translate(34, 92)" font-family="'Hanken Grotesk',system-ui,-apple-system,'Segoe UI',Arial,sans-serif" font-size="11" fill="#babbb7">
+    <rect x="0" y="0" width="10" height="10" rx="2" fill="#f34120"/>
+    <text x="15" y="9">Fastest / FTLC 2b / Cache</text>
+    <rect x="166" y="0" width="10" height="10" rx="2" fill="#ff6a47"/>
+    <text x="181" y="9">CLI --ftlc (1b)</text>
+    <rect x="278" y="0" width="10" height="10" rx="2" fill="#686965"/>
+    <text x="293" y="9">CLI --no-ftlc (JS fallback)</text>
+  </g>
+
+  <!-- Section 1: Linux x64 Blood Browser 0.1.12 (scale: 1,721 ms -> 460 px) -->
+  <text x="34" y="130" fill="#fcfcf9" font-family="'Hanken Grotesk',system-ui,-apple-system,'Segoe UI',Arial,sans-serif" font-size="13.5" font-weight="700">Linux x64 · AMD Ryzen 7 255 (16t) · Blood Browser 0.1.12 · FTLC 0.5.6</text>
+  <g stroke="#2a2b2a" stroke-width="1" stroke-dasharray="3,4">
+    <line x1="252" y1="142" x2="252" y2="338"/>
+    <line x1="386" y1="142" x2="386" y2="338"/>
+    <line x1="519" y1="142" x2="519" y2="338"/>
+    <line x1="653" y1="142" x2="653" y2="338"/>
+  </g>
+  <g font-family="'JetBrains Mono',ui-monospace,SFMono-Regular,Menlo,monospace" font-size="11.5">
+    <text x="240" y="159" text-anchor="end" fill="#babbb7">CLI --no-ftlc JS (8w, 1b)</text>
+    <rect x="252" y="146" width="460" height="18" rx="4" fill="#686965"/>
+    <text x="926" y="159" text-anchor="end" fill="#babbb7">1,721 ms</text>
+
+    <text x="240" y="187" text-anchor="end" fill="#babbb7">CLI --no-ftlc JS (16w, 1b)</text>
+    <rect x="252" y="174" width="358" height="18" rx="4" fill="#686965"/>
+    <text x="926" y="187" text-anchor="end" fill="#babbb7">1,339 ms</text>
+
+    <text x="240" y="215" text-anchor="end" fill="#fcfcf9">CLI --ftlc (8w, 1b)</text>
+    <rect x="252" y="202" width="348" height="18" rx="4" fill="#ff6a47"/>
+    <text x="926" y="215" text-anchor="end" fill="#ff9a7d" font-weight="700">1,303 ms · 1.32× JS</text>
+
+    <text x="240" y="243" text-anchor="end" fill="#fcfcf9">CLI --ftlc (16w, 1b)</text>
+    <rect x="252" y="230" width="286" height="18" rx="4" fill="#ff6a47"/>
+    <text x="926" y="243" text-anchor="end" fill="#ff9a7d" font-weight="700">1,069 ms · 1.25× JS</text>
+
+    <text x="240" y="271" text-anchor="end" fill="#fcfcf9" font-weight="700">CLI --ftlc (16w, 2b)</text>
+    <rect x="252" y="258" width="255" height="18" rx="4" fill="#f34120"/>
+    <text x="926" y="271" text-anchor="end" fill="#fcfcf9" font-weight="700">954.5 ms (927 best · 1.40× JS)</text>
+
+    <text x="240" y="299" text-anchor="end" fill="#fcfcf9" font-weight="700">Raw cdp-batch (16w, 2b)</text>
+    <rect x="252" y="286" width="212" height="18" rx="4" fill="#f34120"/>
+    <text x="926" y="299" text-anchor="end" fill="#ff9076" font-weight="700">794.35 ms · 1,007 fl/s</text>
+
+    <text x="240" y="327" text-anchor="end" fill="#fcfcf9" font-weight="700">Warm --result-cache (FTLC)</text>
+    <rect x="252" y="314" width="53" height="18" rx="4" fill="#f34120"/>
+    <text x="926" y="327" text-anchor="end" fill="#ff9076" font-weight="700">199 ms · 6.22× cold</text>
+  </g>
+
+  <line x1="34" y1="354" x2="926" y2="354" stroke="#343534" stroke-width="1"/>
+
+  <!-- Section 2: Apple M4 Pro Chromium 159 (same scale: 1,721 ms -> 460 px) -->
+  <text x="34" y="382" fill="#fcfcf9" font-family="'Hanken Grotesk',system-ui,-apple-system,'Segoe UI',Arial,sans-serif" font-size="13.5" font-weight="700">macOS arm64 · Apple M4 Pro (12c) · Chromium headless-shell 159 · FTLC 0.5.6</text>
+  <g stroke="#2a2b2a" stroke-width="1" stroke-dasharray="3,4">
+    <line x1="252" y1="394" x2="252" y2="508"/>
+    <line x1="386" y1="394" x2="386" y2="508"/>
+    <line x1="519" y1="394" x2="519" y2="508"/>
+    <line x1="653" y1="394" x2="653" y2="508"/>
+  </g>
+  <g font-family="'JetBrains Mono',ui-monospace,SFMono-Regular,Menlo,monospace" font-size="11.5">
+    <text x="240" y="412" text-anchor="end" fill="#babbb7">CLI --no-ftlc JS (12w, 1b)</text>
+    <rect x="252" y="399" width="450" height="18" rx="4" fill="#686965"/>
+    <text x="926" y="412" text-anchor="end" fill="#babbb7">1,685 ms</text>
+
+    <text x="240" y="440" text-anchor="end" fill="#fcfcf9">CLI --ftlc (12w, 2b)</text>
+    <rect x="252" y="427" width="371" height="18" rx="4" fill="#ff9a7d"/>
+    <text x="926" y="440" text-anchor="end" fill="#ff9a7d" font-weight="700">1,389 ms · 1.21× JS</text>
+
+    <text x="240" y="468" text-anchor="end" fill="#fcfcf9" font-weight="700">CLI --ftlc (12w, 1b)</text>
+    <rect x="252" y="455" width="350" height="18" rx="4" fill="#ff6a47"/>
+    <text x="926" y="468" text-anchor="end" fill="#ff9076" font-weight="700">1,310 ms · 1.29× JS</text>
+
+    <text x="240" y="496" text-anchor="end" fill="#fcfcf9" font-weight="700">Warm --result-cache (FTLC)</text>
+    <rect x="252" y="483" width="40" height="18" rx="4" fill="#f34120"/>
+    <text x="926" y="496" text-anchor="end" fill="#ff9076" font-weight="700">150 ms · 9.05× cold</text>
+  </g>
+  <g fill="#8a8b87" font-family="'JetBrains Mono',ui-monospace,SFMono-Regular,Menlo,monospace" font-size="10" text-anchor="middle">
+    <text x="252" y="522">0 ms</text>
+    <text x="386" y="522">500 ms</text>
+    <text x="519" y="522">1,000 ms</text>
+    <text x="653" y="522">1,500 ms</text>
+  </g>
+
+  <!-- Bottom KPI strip -->
+  <g transform="translate(34, 540)">
+    <rect x="0" y="0" width="286" height="66" rx="6" fill="#1c1d1d" stroke="#343534"/>
+    <text x="16" y="23" fill="#8a8b87" font-family="'Hanken Grotesk',system-ui,Arial,sans-serif" font-size="10" font-weight="700" letter-spacing="0.6">BEST 800-FLOW COLD CLI</text>
+    <text x="16" y="50" fill="#f34120" font-family="'JetBrains Mono',ui-monospace,Menlo,monospace" font-size="20" font-weight="700">927 ms</text>
+    <text x="270" y="50" text-anchor="end" fill="#babbb7" font-family="'JetBrains Mono',ui-monospace,Menlo,monospace" font-size="10.5">1,007 fl/s raw</text>
+
+    <rect x="303" y="0" width="286" height="66" rx="6" fill="#1c1d1d" stroke="#343534"/>
+    <text x="319" y="23" fill="#8a8b87" font-family="'Hanken Grotesk',system-ui,Arial,sans-serif" font-size="10" font-weight="700" letter-spacing="0.6">WARM --RESULT-CACHE (M4 PRO)</text>
+    <text x="319" y="50" fill="#fcfcf9" font-family="'JetBrains Mono',ui-monospace,Menlo,monospace" font-size="20" font-weight="700">150 ms</text>
+    <text x="573" y="50" text-anchor="end" fill="#ff9076" font-family="'JetBrains Mono',ui-monospace,Menlo,monospace" font-size="10.5">9.05× vs cold</text>
+
+    <rect x="606" y="0" width="286" height="66" rx="6" fill="#1c1d1d" stroke="#343534"/>
+    <text x="622" y="23" fill="#8a8b87" font-family="'Hanken Grotesk',system-ui,Arial,sans-serif" font-size="10" font-weight="700" letter-spacing="0.6">FTLC 0.5.6 STATIC COMPILE</text>
+    <text x="622" y="50" fill="#fcfcf9" font-family="'JetBrains Mono',ui-monospace,Menlo,monospace" font-size="20" font-weight="700">67 ms</text>
+    <text x="876" y="50" text-anchor="end" fill="#babbb7" font-family="'JetBrains Mono',ui-monospace,Menlo,monospace" font-size="10.5">285 KB ELF</text>
+  </g>
+</svg>

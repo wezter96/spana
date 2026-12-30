@@ -1,0 +1,84 @@
+{
+  "$schema": "https://openaudit.se/schema/config.json",
+  "ignore": {
+    "fingerprints": [
+      {
+        "fingerprint": "dd51ac75c877bd8d",
+        "reason": "Checked 2026-12-30: audited runtime JS-string evaluation boundary in packages/spana-bridge/src/eval-script.ts (WebView/Capacitor/Electron renderer without CDP Runtime.evaluate); scoped in .oxlintrc.json."
+      },
+      {
+        "fingerprint": "e354eaa8f10e05d9",
+        "reason": "Checked 2026-12-30: audited runtime JS-string evaluation boundary in packages/spana-bridge/src/eval-script.ts (WebView/Capacitor/Electron renderer without CDP Runtime.evaluate); scoped in .oxlintrc.json."
+      },
+      {
+        "fingerprint": "9fd7ed8d5195a319",
+        "reason": "Checked 2026-12-30: audited runtime JS-string evaluation boundary in packages/spana-bridge/src/eval-script.ts (WebView/Capacitor/Electron renderer without CDP Runtime.evaluate); scoped in .oxlintrc.json."
+      },
+      {
+        "fingerprint": "0028a2952249d457",
+        "reason": "Checked 2026-12-30: audited runtime JS-string evaluation boundary in packages/spana/src/drivers/wasm-eval.ts (headless WASM driver evaluate() with no browser Runtime.evaluate); scoped in .oxlintrc.json."
+      },
+      {
+        "fingerprint": "e55f7114faa8662e",
+        "reason": "Checked 2026-12-30: opt-in ignoreHTTPSErrors test-harness option (defaults to false) in packages/spana/src/api/request-context.ts, matching Playwright APIRequestContext for self-signed local/staging servers."
+      },
+      {
+        "fingerprint": "a5bdc0e33a00108b",
+        "reason": "Checked 2026-12-30: local test API emulator (packages/spana/src/emulator/api-emulator.ts); table name comes exclusively from tableNameFor() ([a-zA-Z0-9_] stripped, prefixed _spana_res_) and all values are bound with ?."
+      },
+      {
+        "fingerprint": "626ffbace81d0858",
+        "reason": "Checked 2026-12-30: local test API emulator (packages/spana/src/emulator/api-emulator.ts); table name comes exclusively from tableNameFor() ([a-zA-Z0-9_] stripped, prefixed _spana_res_) and all values are bound with ?."
+      },
+      {
+        "fingerprint": "45e7a48eda913e90",
+        "reason": "Checked 2026-12-30: local test API emulator (packages/spana/src/emulator/api-emulator.ts); table name comes exclusively from tableNameFor() ([a-zA-Z0-9_] stripped, prefixed _spana_res_) and all values are bound with ?."
+      },
+      {
+        "fingerprint": "c8e2f7468c88f6cb",
+        "reason": "Checked 2026-12-30: local test API emulator (packages/spana/src/emulator/api-emulator.ts); table name comes exclusively from tableNameFor() ([a-zA-Z0-9_] stripped, prefixed _spana_res_) and all values are bound with ?."
+      },
+      {
+        "fingerprint": "4793ec4aebce79f8",
+        "reason": "Checked 2026-12-30: local test SQLite store (packages/spana/src/emulator/sqlite-store.ts); table name comes directly from sqlite_master filtered to LIKE '_spana_res_%'."
+      },
+      {
+        "fingerprint": "b122a06bd257d51e",
+        "reason": "Checked 2026-12-30: local test SQLite store (packages/spana/src/emulator/sqlite-store.ts); tableName is validated against /^_spana_res_[a-zA-Z0-9_]+$/ on the preceding line."
+      },
+      {
+        "fingerprint": "71afd21cc97acb82",
+        "reason": "Checked 2026-12-30: local test SQLite store (packages/spana/src/emulator/sqlite-store.ts); tableName is validated against /^_spana_res_[a-zA-Z0-9_]+$/ on the preceding line and all values are bound with ?."
+      },
+      {
+        "fingerprint": "6cccbb0b3993b947",
+        "reason": "Checked 2026-12-30: intentionally broken WCAG fixture in renderP8A11yBroken() (benchmarks/stress-profiles/server.mjs) used to test Spana accessibility auditing."
+      },
+      {
+        "fingerprint": "968f9e38c6bddc1d",
+        "reason": "Checked 2026-12-30: intentionally broken WCAG fixture in renderP8A11yBroken() (benchmarks/stress-profiles/server.mjs) used to test Spana accessibility auditing."
+      },
+      {
+        "fingerprint": "9bbcd1e2c063b517",
+        "reason": "Checked 2026-12-30: intentional pointer-interception blocker div (.w3-clip-blocker) in benchmarks/stress-profiles/server.mjs used to test hit-target checks."
+      },
+      {
+        "fingerprint": "3b3b109bcf666a1d",
+        "reason": "Checked 2026-12-30: intentionally broken WCAG fixture in renderP8A11yBroken() (benchmarks/stress-profiles/server.mjs) omits lang on <html> to test Spana accessibility auditing."
+      },
+      {
+        "fingerprint": "ed485b65a1d2c092",
+        "reason": "Checked 2026-12-30: RFC 6455 WebSocket handshake Sec-WebSocket-Accept requires SHA-1 (packages/spana/src/channels/loopback-websocket.ts)."
+      },
+      {
+        "fingerprint": "fb78be872006aac8",
+        "reason": "Checked 2026-12-30: RFC 6455 WebSocket handshake Sec-WebSocket-Accept requires SHA-1 (packages/spana/src/channels/ws-server.ts)."
+      },
+      {
+        "fingerprint": "6cdc1b5c7b6e4c63",
+        "reason": "Checked 2026-12-30: non-cryptographic cache key digest of mount shell HTML (packages/spana/src/component/mount.ts)."
+      }
+    ]
+  },
+  "exclude": ["code.health", "code.history"]
+}

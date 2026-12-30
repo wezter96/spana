@@ -63,7 +63,11 @@
     "css-select": "^7.0.0",
     "css-what": "^8.1.0",
     "esbuild": "^0.28.2",
-    "plist": "^5.2.2"
+    "minimatch": "11.0.22",
+    "node-forge": "1.4.5",
+    "plist": "^5.2.2",
+    "semver": "7.8.6",
+    "ua-parser-js": "1.0.42"
   },
   "engines": {
     "node": ">=22"

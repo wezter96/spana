@@ -1,6 +1,6 @@
 # spana docs
 
-> spana — One test. Every screen. A TypeScript E2E testing framework: one test file runs on Web, iOS, Android (Capacitor / React Native), Electron and Electrobun, and an MCP server your coding agent can drive.
+> spana — One test. Every screen. A TypeScript E2E testing framework: one test file runs on Web, iOS, Android, macOS, Windows, and Linux (plus WASM, Android TV, tvOS, and HarmonyOS), with an MCP server your coding agent can drive.
 >
 > For full inlined documentation (all content in one file), see: llms-full.txt
 
@@ -22,11 +22,14 @@ Running tests:
 4. Hybrid (Capacitor / WebView), Electron or Electrobun apps you can change: enable `execution.bridge.enabled` and configure the loopback-only authenticated bridge as described in the fastest-path page. Skip it for pure native screens or apps you cannot change.
 5. Skip UI sign-in: `execution.web.storageState` on web; the bridge on mobile and desktop.
 6. Keep drivers warm: `execution.web.warmBrowser: true` (Chromium) and `execution.warmDaemons.enabled: true` (iOS / Android).
-7. Slowest fallback: a remote Appium server or device cloud (BrowserStack, Sauce Labs), only for devices you do not have locally.
+7. High-scale compiled matrices (100s–1,000s of flows): declare flows with `flow.batch()` / `flowMatrix.batch()`, install `spana-ftlc` (`spana install ftlc`, FTLC `0.5.6`), and run `spana test --ftlc` (automatic handoff with transparent `--no-ftlc` JS fallback). Pair with `--result-cache` for 150–199 ms warm 800-flow hits.
+8. Slowest fallback: a remote Appium server or device cloud (BrowserStack, Sauce Labs), only for devices you do not have locally.
+
+For zero-LLM property-based UI regression discovery (temporal LTL invariants + `ddmin` shrink-to-`.flow.ts`), run `spana fuzz --url http://127.0.0.1:3000 --steps 200 --export-flow flows/fuzz-repro.flow.ts` or write a `.fuzz.ts` spec with `spana-test/fuzz`.
 
 Writing and setting up flows so each run is fast (no UI sign-in per flow, ready signals instead of sleeps, more workers, production test server, Spana's own APIs instead of Playwright ports): [Write fast flows](https://raw.githubusercontent.com/wezter96/spana/main/apps/docs/src/content/docs/guides/fast-flows.md).
 
-Making a large suite faster: first remove fixed sleeps (in measured suites they were 56–69% of flow time). Since 0.29 every run ends with a time-sink report (also `timeSinks` in the JSON report) listing the most idle flows with the `file:line` of each sleep, wait that ran to its timeout, or slow `app.evaluate`. Use `app.waitForImages()` (skips lazy offscreen images) instead of racing `img.decode()` against a timer. Then raise `--workers` (default on 0.29: half the CPUs for headless local web runs) and give each flow that writes its own data (Postgres `CREATE DATABASE … TEMPLATE`, Redis key prefix). Virtual time and a microVM per flow did not help.
+Making a large suite faster: first remove fixed sleeps (in measured suites they were 56–69% of flow time). Every run ends with a time-sink report (also `timeSinks` in the JSON report) listing the most idle flows with the `file:line` of each sleep, wait that ran to its timeout, or slow `app.evaluate`. Use `app.waitForImages()` (skips lazy offscreen images) instead of racing `img.decode()` against a timer, and pass `--virtual-clock` (or `defaults.virtualClock: true`) when pages wait on client-side debounces or toasts. Then raise `--workers` / `--processes` (and `--max-contexts-per-browser` / `--bail`) and give each flow that writes its own data (Postgres `CREATE DATABASE … TEMPLATE`, Redis key prefix, or per-worker `webServer`). Chrome's raw `Emulation.setVirtualTimePolicy` and a microVM per flow did not help.
 
 Coding agents exploring an app: use `spana mcp` first (one live session). Fall back to `spana selectors` / `spana hierarchy` (a new session per call), then to `connect()` from `spana-test/agent` for custom scripts. Save the result as a `.flow.ts` file and run it with `spana test`.
 
@@ -37,7 +40,7 @@ Coding agents exploring an app: use `spana mcp` first (one live session). Fall b
 - [Configuration](https://raw.githubusercontent.com/wezter96/spana/main/apps/docs/src/content/docs/getting-started/configuration.md): `defineConfig()` reference and core runtime settings.
 - [Compare with other tools](https://raw.githubusercontent.com/wezter96/spana/main/apps/docs/src/content/docs/compare.mdx): Spana vs Playwright, WebdriverIO, Maestro, Detox and Appium, with benchmark numbers.
 - [Spana vs Playwright](https://raw.githubusercontent.com/wezter96/spana/main/apps/docs/src/content/docs/compare/spana-vs-playwright.md): Measured speed, isolation modes, platforms, scaling, and where Playwright is stronger.
-- [High-Scale & Blood Benchmarks](https://raw.githubusercontent.com/wezter96/spana/main/apps/docs/src/content/docs/compare/high-scale-and-blood.md): 800-flow / 16,240-state ceiling ladder, Rust vs Blood v0.0.22 raw-RGBA kernel shootout, and O-negative / WASM benchmarks.
+- [High-Scale & Blood Benchmarks](https://raw.githubusercontent.com/wezter96/spana/main/apps/docs/src/content/docs/compare/high-scale-and-blood.md): FTLC `0.5.6` native batch API results (800 flows in 927 ms best on Blood Browser `0.1.12` / 1,310 ms median on M4 Pro Chromium), historical `0.4.22` ceiling ladder, and O-negative / WASM benchmarks.
 
 ## Writing tests
 
@@ -45,6 +48,7 @@ Coding agents exploring an app: use `spana mcp` first (one live session). Fall b
 - [Selectors](https://raw.githubusercontent.com/wezter96/spana/main/apps/docs/src/content/docs/writing-tests/selectors.md): Selector types and cross-platform matching rules.
 - [Assertions](https://raw.githubusercontent.com/wezter96/spana/main/apps/docs/src/content/docs/writing-tests/assertions.md): `expect()` API and auto-wait behavior.
 - [Virtual Clock](https://raw.githubusercontent.com/wezter96/spana/main/apps/docs/src/content/docs/guides/virtual-clock.md): `--virtual-clock` and `app.clock`, to skip debounce, toast and session timers on web.
+- [Property Fuzzing](https://raw.githubusercontent.com/wezter96/spana/main/apps/docs/src/content/docs/guides/property-fuzzing.md): `spana fuzz` and `spana-test/fuzz`, extractors, 3-valued LTL temporal properties, weighted actions, and `ddmin` shrink-to-`.flow.ts`.
 - [Platform-Specific Tests](https://raw.githubusercontent.com/wezter96/spana/main/apps/docs/src/content/docs/writing-tests/platform-specific.md): Platform-aware flow patterns and config.
 - [Gherkin / BDD](https://raw.githubusercontent.com/wezter96/spana/main/apps/docs/src/content/docs/writing-tests/gherkin.md): `.feature` files and step-definition workflow.
 - [Varar (Markdown specs)](https://raw.githubusercontent.com/wezter96/spana/main/apps/docs/src/content/docs/writing-tests/varar.md): Run Varar Markdown documents in Vitest, with `connect()` driving the app.
@@ -73,7 +77,7 @@ Coding agents exploring an app: use `spana mcp` first (one live session). Fall b
 - [CI/CD Integration](https://raw.githubusercontent.com/wezter96/spana/main/apps/docs/src/content/docs/guides/ci-integration.md): CI patterns, artifacts, and structured output.
 - [Debugging](https://raw.githubusercontent.com/wezter96/spana/main/apps/docs/src/content/docs/guides/debugging.md): Interactive debugging and failure investigation.
 - [Blood & O-negative Apps](https://raw.githubusercontent.com/wezter96/spana/main/apps/docs/src/content/docs/guides/blood-and-onegative.md): Testing native Blood / O-negative binaries (`--platform linux`, `ONEG_TEST` v1) and Blood WASM modules (`snapshotMemory: true`).
-- [High-Scale Matrices, Emulators & Filmstrips](https://raw.githubusercontent.com/wezter96/spana/main/apps/docs/src/content/docs/guides/scale-matrices-and-emulators.md): `flowMatrix()`, compiled `app.batch()`, zero-dependency SQLite CRUD/RBAC & AI chat emulators, and `--filmstrip` raw-RGBA video export.
+- [High-Scale Matrices, Emulators & Filmstrips](https://raw.githubusercontent.com/wezter96/spana/main/apps/docs/src/content/docs/guides/scale-matrices-and-emulators.md): `flowMatrix.batch()` / `flow.batch()` with automatic `spana-ftlc` `0.5.6` handoff, `app.batch()`, zero-dependency SQLite CRUD/RBAC & AI chat emulators, and `--filmstrip` raw-RGBA video export.
 
 ## Optional
 

@@ -14,6 +14,8 @@ import {
   fingerprintRgbaNative,
 } from "../../packages/spana/src/core/native-accel.js";
 import { findBloodBrowserBinary } from "../../packages/spana/src/drivers/blood-browser.js";
+import { resolveCdpBrowserLaunchSpec } from "../../packages/spana/src/drivers/cdp-browser-launch.js";
+import { runCdpBatchWithFtlc } from "../../packages/spana/src/core/ftlc-accel.js";
 import {
   createFlowResultCache,
   computeFlowCacheKey,
@@ -145,26 +147,6 @@ function build800Flows() {
     }
   }
   return flows;
-}
-
-async function runJsonBinAsync(bin: string, args: string[]): Promise<Record<string, unknown>> {
-  const res = await new Promise<{ status: number | null; stdout: string; stderr: string }>(
-    (done, reject) => {
-      const child = spawn(bin, args, { stdio: ["ignore", "pipe", "pipe"] });
-      let stdout = "";
-      let stderr = "";
-      child.stdout.on("data", (d: Buffer) => (stdout += d.toString("utf8")));
-      child.stderr.on("data", (d: Buffer) => (stderr += d.toString("utf8")));
-      child.once("error", reject);
-      child.once("close", (status) => done({ status, stdout, stderr }));
-    },
-  );
-  if (res.status !== 0 && !res.stdout.trim().startsWith("{")) {
-    throw new Error(`${bin} ${args.join(" ")} failed (${res.status}): ${res.stderr}`);
-  }
-  const parsed: unknown = JSON.parse(res.stdout.trim());
-  if (!isRecord(parsed)) throw new Error(`Expected JSON object from ${bin}`);
-  return parsed;
 }
 
 function runJsonBin(bin: string, args: string[]): Record<string, unknown> {
@@ -348,24 +330,34 @@ try {
   };
   console.log("  ftlc cache-check 800 flows:", out["cacheCheck"]);
 
-  // 3. Bun Spana CLI sweep on Blood Browser (workers / maxContextsPerBrowser)
-  const bbBin = findBloodBrowserBinary();
-  if (!bbBin) throw new Error("blood-browser binary not found; run spana install blood-browser");
+  // 3. Interleaved `spana test` (flowMatrix.batch): FTLC-native vs --no-ftlc vs raw cdp-batch
+  const useEngine = process.env["BENCH_ENGINE"] === "cdp" ? "cdp" : "blood-browser";
+  const bbBin =
+    useEngine === "blood-browser"
+      ? findBloodBrowserBinary()
+      : (await resolveCdpBrowserLaunchSpec({ headless: true })).executablePath;
+  if (!bbBin) throw new Error(`${useEngine} binary not found`);
+  const bbArgs =
+    useEngine === "blood-browser"
+      ? []
+      : (await resolveCdpBrowserLaunchSpec({ headless: true })).args;
 
   const scaleServer = await startScaleMatrixServer();
   const flows800 = build800Flows();
 
   try {
-    console.log("[3/5] Bun Spana CLI Blood Browser sweep (workers × maxContextsPerBrowser)...");
+    console.log(`[3/5] Bun Spana CLI ${useEngine} sweep (FTLC-native vs --no-ftlc)...`);
     const bunSweep: Array<Record<string, unknown>> = [];
-    for (const [workers, maxCtx] of [
-      [16, 8],
-      [16, 16],
-      [32, 8],
-      [32, 32],
-    ] as const) {
+    const cliWorkers = Number(process.env["BENCH_WORKERS"] ?? 16);
+    const cliCacheDir = join(tempRoot, "result-cache");
+    const runCli = async (
+      workers: number,
+      maxCtx: number,
+      ftlcFlag: "--ftlc" | "--no-ftlc",
+      extraArgs: string[] = [],
+    ) => {
       scaleServer.emulator.reset();
-      const cfgPath = join(tempRoot, `bb-${workers}-${maxCtx}.mjs`);
+      const cfgPath = join(tempRoot, `cfg-${workers}-${maxCtx}-${ftlcFlag.slice(2)}.mjs`);
       writeFileSync(
         cfgPath,
         `export default ${JSON.stringify({
@@ -376,12 +368,16 @@ try {
           artifacts: { outputDir: join(tempRoot, `out-${workers}-${maxCtx}`), screenshot: false },
           execution: {
             web: {
-              engine: "blood-browser",
+              engine: useEngine,
               headless: true,
               contextIsolation: "hydrated",
               freshContextPerFlow: true,
               maxContextsPerBrowser: maxCtx,
+              readyExpression: "typeof window.__spanaBoot === 'function'",
+              ...(useEngine === "cdp" ? { warmBrowser: false } : {}),
             },
+            ftlc: { enabled: ftlcFlag === "--ftlc" },
+            resultCache: { enabled: extraArgs.includes("--result-cache"), dir: cliCacheDir },
           },
         })};`,
       );
@@ -400,6 +396,8 @@ try {
               String(workers),
               "--reporter",
               "json",
+              ftlcFlag,
+              ...extraArgs,
             ],
             { env: { ...process.env, CI: "" } },
           );
@@ -431,7 +429,10 @@ try {
           // continue
         }
       }
-      const entry = {
+      return {
+        engine: useEngine,
+        mode: ftlcFlag.slice(2),
+        extraArgs,
         workers,
         maxContextsPerBrowser: maxCtx,
         wallMs,
@@ -441,91 +442,136 @@ try {
         flowsPerSec: wallMs > 0 ? Math.round((passed / (wallMs / 1000)) * 10) / 10 : 0,
         statesPerSec: wallMs > 0 ? Math.round((totalSteps / (wallMs / 1000)) * 10) / 10 : 0,
       };
-      bunSweep.push(entry);
-      console.log(`  bun w=${workers} ctx=${maxCtx}:`, entry);
+    };
+
+    const rounds = Number(process.env["BENCH_ROUNDS"] ?? 3);
+    const ftlcRuns: number[] = [];
+    const jsRuns: number[] = [];
+    for (let r = 0; r < rounds; r++) {
+      const order: Array<"--no-ftlc" | "--ftlc"> =
+        r % 2 === 0 ? ["--no-ftlc", "--ftlc"] : ["--ftlc", "--no-ftlc"];
+      for (const flag of order) {
+        const entry = await runCli(cliWorkers, cliWorkers, flag);
+        bunSweep.push({ ...entry, round: r + 1 });
+        if (flag === "--ftlc") ftlcRuns.push(entry.wallMs);
+        else jsRuns.push(entry.wallMs);
+        console.log(`  round ${r + 1} ${flag} w=${cliWorkers}:`, entry);
+      }
     }
+    // Warm result-cache comparison (seed once, then measure --ftlc vs --no-ftlc warm hit).
+    await runCli(cliWorkers, cliWorkers, "--ftlc", ["--result-cache"]);
+    const warmFtlc = await runCli(cliWorkers, cliWorkers, "--ftlc", ["--result-cache"]);
+    const warmJs = await runCli(cliWorkers, cliWorkers, "--no-ftlc", ["--result-cache"]);
+    out["resultCacheCliComparison"] = { warmFtlc, warmJs };
+    out["ftlcNativeVsJsMedian"] = {
+      engine: useEngine,
+      workers: cliWorkers,
+      ftlcRunsMs: ftlcRuns,
+      jsRunsMs: jsRuns,
+    };
     out["bloodBrowserBunSweep"] = bunSweep;
 
-    // 4. Rung B: FTLC native C++23 cdp-batch + Blood Browser + Bun SQLite/SSE server
-    console.log("[4/5] Rung B: FTLC C++23 cdp-batch + Blood Browser + Bun SQLite/SSE server...");
+    // 4. Rung B: raw FTLC native C++23 cdp-batch over stdin + Bun SQLite/SSE server
+    console.log(`[4/5] Rung B: FTLC C++23 cdp-batch + ${useEngine} + Bun SQLite/SSE server...`);
     const rungB: Array<Record<string, unknown>> = [];
-    for (const [browsers, workers, extraArgs] of [
-      [1, 16, []],
-      [2, 16, []],
-      [4, 16, []],
-      [4, 32, []],
-    ] as const) {
+    for (const [browsers, workers] of [[1, cliWorkers]] as const) {
       scaleServer.emulator.reset();
-      const planPath = join(tempRoot, `plan-b-${browsers}-${workers}-${extraArgs.length}.json`);
-      writeFileSync(
-        planPath,
-        JSON.stringify({
+      const r = await runCdpBatchWithFtlc(
+        {
           url: scaleServer.url,
           browserBin: bbBin,
-          browserArgs: extraArgs,
+          browserArgs: bbArgs,
           browsers,
           workers,
+          contextIsolation: "hydrated",
+          readyExpression: "typeof window.__spanaBoot === 'function'",
           runtimeScript: SPANA_INJECTED_RUNTIME_SCRIPT,
           flows: flows800,
-        }),
+        },
+        ftlcBin,
       );
-      const r = await runJsonBinAsync(ftlcBin, ["cdp-batch", planPath]);
-      rungB.push({ ...r, extraArgs });
-      console.log(
-        `  Rung B b=${browsers} w=${workers} ${extraArgs.join(" ")}: wall=${Number(r["wallMs"])}ms launch=${Number(r["launchMs"])}ms run=${Number(r["runMs"])}ms ${Number(r["passed"])}/${Number(r["totalFlows"])} (${Number(r["statesPerSec"])} states/s)`,
-      );
+      if (r) {
+        const row = {
+          passed: r.passed ?? 0,
+          failed: r.failed ?? 0,
+          totalFlows: r.totalFlows ?? 0,
+          totalSteps: r.totalSteps ?? 0,
+          browsers: r.browsers ?? browsers,
+          workers: r.workers ?? workers,
+          launchMs: r.launchMs ?? 0,
+          runMs: r.runMs ?? 0,
+          wallMs: r.wallMs ?? 0,
+          flowsPerSec: r.flowsPerSec ?? 0,
+          statesPerSec: r.statesPerSec ?? 0,
+        };
+        rungB.push(row);
+        console.log(
+          `  Rung B b=${browsers} w=${workers}: wall=${row.wallMs}ms launch=${row.launchMs}ms run=${row.runMs}ms ${row.passed}/${row.totalFlows} (${row.statesPerSec} states/s)`,
+        );
+      }
     }
     out["ftlcCdpBatchRungB"] = rungB;
 
-    // Dump exact HTML served by app-server.ts for native FTLC HTTP/CRUD/SSE server
-    const htmlRes = await fetch(scaleServer.url);
-    const appHtml = await htmlRes.text();
-    const htmlPath = join(tempRoot, "app.html");
-    writeFileSync(htmlPath, appHtml, "utf8");
+    if (existsSync(ftlcServerBin)) {
+      // Dump exact HTML served by app-server.ts for native FTLC HTTP/CRUD/SSE server
+      const htmlRes = await fetch(scaleServer.url);
+      const appHtml = await htmlRes.text();
+      const htmlPath = join(tempRoot, "app.html");
+      writeFileSync(htmlPath, appHtml, "utf8");
 
-    // 5. Rung C: FTLC native C++23 cdp-batch + Blood Browser + FTLC native C++23 HTTP/CRUD/SSE server
-    console.log(
-      "[5/5] Rung C: FTLC C++23 cdp-batch + Blood Browser + FTLC native HTTP/CRUD/SSE server...",
-    );
-    const nativeSrv = spawn(ftlcServerBin, [htmlPath], { stdio: ["ignore", "pipe", "ignore"] });
-    const nativeUrl = await new Promise<string>((done, reject) => {
-      let buf = "";
-      nativeSrv.once("error", reject);
-      nativeSrv.stdout.on("data", (d: Buffer) => {
-        buf += d.toString("utf8");
-        const nl = buf.indexOf("\n");
-        if (nl >= 0) done(buf.slice(0, nl).trim());
+      // 5. Rung C: FTLC native C++23 cdp-batch + FTLC native C++23 HTTP/CRUD/SSE server
+      console.log(
+        `[5/5] Rung C: FTLC C++23 cdp-batch + ${useEngine} + FTLC native HTTP/CRUD/SSE server...`,
+      );
+      const nativeSrv = spawn(ftlcServerBin, [htmlPath], { stdio: ["ignore", "pipe", "ignore"] });
+      const nativeUrl = await new Promise<string>((done, reject) => {
+        let buf = "";
+        nativeSrv.once("error", reject);
+        nativeSrv.stdout.on("data", (d: Buffer) => {
+          buf += d.toString("utf8");
+          const nl = buf.indexOf("\n");
+          if (nl >= 0) done(buf.slice(0, nl).trim());
+        });
       });
-    });
-    try {
-      const rungC: Array<Record<string, unknown>> = [];
-      for (const [browsers, workers] of [
-        [1, 16],
-        [2, 16],
-        [4, 32],
-      ] as const) {
-        const planPath = join(tempRoot, `plan-c-${browsers}-${workers}.json`);
-        writeFileSync(
-          planPath,
-          JSON.stringify({
+      try {
+        const rungC: Array<Record<string, unknown>> = [];
+        const r = await runCdpBatchWithFtlc(
+          {
             url: nativeUrl,
             browserBin: bbBin,
-            browserArgs: [],
-            browsers,
-            workers,
+            browserArgs: bbArgs,
+            browsers: 1,
+            workers: cliWorkers,
+            contextIsolation: "hydrated",
+            readyExpression: "typeof window.__spanaBoot === 'function'",
             runtimeScript: SPANA_INJECTED_RUNTIME_SCRIPT,
             flows: flows800,
-          }),
+          },
+          ftlcBin,
         );
-        const r = await runJsonBinAsync(ftlcBin, ["cdp-batch", planPath]);
-        rungC.push(r);
-        console.log(
-          `  Rung C b=${browsers} w=${workers}: wall=${Number(r["wallMs"])}ms launch=${Number(r["launchMs"])}ms run=${Number(r["runMs"])}ms ${Number(r["passed"])}/${Number(r["totalFlows"])} (${Number(r["statesPerSec"])} states/s)`,
-        );
+        if (r) {
+          const row = {
+            passed: r.passed ?? 0,
+            failed: r.failed ?? 0,
+            totalFlows: r.totalFlows ?? 0,
+            totalSteps: r.totalSteps ?? 0,
+            browsers: r.browsers ?? 1,
+            workers: r.workers ?? cliWorkers,
+            launchMs: r.launchMs ?? 0,
+            runMs: r.runMs ?? 0,
+            wallMs: r.wallMs ?? 0,
+            flowsPerSec: r.flowsPerSec ?? 0,
+            statesPerSec: r.statesPerSec ?? 0,
+          };
+          rungC.push(row);
+          console.log(
+            `  Rung C b=1 w=${cliWorkers}: wall=${row.wallMs}ms launch=${row.launchMs}ms run=${row.runMs}ms ${row.passed}/${row.totalFlows} (${row.statesPerSec} states/s)`,
+          );
+        }
+        out["ftlcCdpBatchRungC"] = rungC;
+      } finally {
+        nativeSrv.kill("SIGTERM");
       }
-      out["ftlcCdpBatchRungC"] = rungC;
-    } finally {
-      nativeSrv.kill("SIGTERM");
     }
   } finally {
     await scaleServer.close();

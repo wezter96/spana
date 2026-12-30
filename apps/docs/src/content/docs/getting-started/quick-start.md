@@ -1,9 +1,17 @@
 ---
 title: Quick Start
-description: Install spana, configure it, and run your first flow.
+description: Install spana (zero runtime dependencies), configure it, and run your first fast flow in under 2 minutes.
 ---
 
-Start with a running web app and Node.js 20+ or [Bun](https://bun.sh). This guide runs a browser test first, then shows how to add mobile targets.
+Start with a running web app and Node.js 20+ or [Bun](https://bun.sh). `spana-test` ships with
+**zero required runtime dependencies** — no Playwright or Appium install is required for Chromium,
+Electron, Android, or iOS.
+
+:::tip[Already have a Playwright Test suite?]
+Skip manual rewrites: run `npx spana migrate --dry-run --out spana` to preview an automatic
+conversion of your specs and `playwright.config.ts`. See
+[Migrating from Playwright](/guides/migrating-from-playwright/).
+:::
 
 ## 1. Install
 
@@ -13,11 +21,19 @@ npm install -D spana-test
 bun add -d spana-test
 ```
 
+Need a headless browser binary? Spana can fetch Chromium's `headless-shell` (or Blood Browser) for
+you directly:
+
+```bash
+npx spana install
+```
+
 ## 2. Create a config file
 
-Create `spana.config.ts` at the root of your project. Set `url` to your running app.
+Create `spana.config.ts` at the root of your project (or run `npx spana init`). Set `url` to your
+running app:
 
-```ts
+```ts title="spana.config.ts"
 import { defineConfig } from "spana-test";
 
 export default defineConfig({
@@ -27,16 +43,21 @@ export default defineConfig({
     ios: { bundleId: "com.example.app" },
   },
   platforms: ["web"],
+  defaults: {
+    instantAnimations: true, // ~6% faster with zero behavior change unless testing motion
+  },
 });
 ```
 
-Start with `platforms: ["web"]` while getting familiar with the framework, then add `"android"` and `"ios"` once your device targets are set up.
+Start with `platforms: ["web"]`, then add `"android"` and `"ios"` once your emulator or simulator is
+ready.
 
 ## 3. Write a flow
 
-Create `flows/checkout.flow.ts`. Replace the test IDs with the IDs of a button in your app and an element that appears after you tap it.
+Create `flows/checkout.flow.ts`. Replace the test IDs with a button in your app and an element that
+appears after you tap it:
 
-```ts
+```ts title="flows/checkout.flow.ts"
 import { flow } from "spana-test";
 
 export default flow("Checkout", async ({ app, expect }) => {
@@ -45,7 +66,8 @@ export default flow("Checkout", async ({ app, expect }) => {
 });
 ```
 
-The `testID` selector maps to `data-testid` on web, `accessibilityIdentifier` on iOS, and `resource-id` on Android. It is the preferred selector type.
+The `testID` selector maps to `data-testid` on web, `accessibilityIdentifier` on iOS, and
+`resource-id` on Android. It is the fastest and most resilient selector across platforms.
 
 ## 4. Run
 
@@ -53,39 +75,37 @@ The `testID` selector maps to `data-testid` on web, `accessibilityIdentifier` on
 npx spana test
 ```
 
-This discovers all `*.flow.ts`, `*.test.ts`, and `*.feature` files under `./flows` (or the `flowDir` in your config) and runs them against the configured platforms. Other `.ts` files in the folder are not picked up as flows.
+Spana discovers all `*.flow.ts`, `*.test.ts`, and `*.feature` files under `./flows` (or `flowDir`
+in your config) and runs headless local web suites in parallel automatically using Direct CDP.
 
-### Run a single file
-
-```bash
-npx spana test flows/checkout.flow.ts
-```
-
-### Target a specific platform
+### Common commands
 
 ```bash
-npx spana test --platform android
+npx spana test flows/checkout.flow.ts       # Run a single flow
+npx spana test --platform android           # Target Android (no Appium needed)
+npx spana test --tag smoke --workers 4      # Filter by tag with 4 workers
+npx spana test --virtual-clock              # Skip page debounces & toast timers
+npx spana test --last-failed                # Rerun only failures
+npx spana test --debug-on-failure           # Open interactive REPL on first failure
 ```
 
-### Filter by tag
+## 5. View results & spot slow waits
+
+By default, results print to the console along with a **time-sink report** showing the exact
+`file:line` of any fixed sleeps or timed-out waits slowing your suite down.
 
 ```bash
-npx spana test --tag smoke
+npx spana test --reporter console,html,junit
 ```
 
-## 5. View results
-
-By default, results print to the console. To get structured JSON output:
-
-```bash
-npx spana test --reporter json
-```
-
-On failure, spana captures screenshots and diagnostics under `spana-output/` by default (configurable via `artifacts.outputDir`).
+On failure, Spana captures screenshots, DOM/accessibility hierarchies, console logs, and a
+structured `failure-bundle.json` under `spana-output/` (`artifacts.outputDir`).
 
 ## Next steps
 
-- [Configuration](/getting-started/configuration/) — all `defineConfig` options
-- [Flows](/writing-tests/flows/) — `flow()` API, tags, timeouts
-- [Selectors](/writing-tests/selectors/) — all selector types
-- [CLI Commands](/cli/commands/) — all flags
+- **[Optimize your E2E suite](/getting-started/fastest-path/)** — 5-step playbook and copy-paste fast configs
+- **[Write fast flows](/guides/fast-flows/)** — lessons from moving 500+ real Playwright flows to Spana
+- **[Migrating from Playwright](/guides/migrating-from-playwright/)** — convert existing suites with `spana migrate`
+- **[Virtual Clock](/guides/virtual-clock/)** — skip debounces, toasts, and session timeouts cleanly
+- **[CI/CD Integration](/guides/ci-integration/)** — PR filtering (`--changed-since`), balanced sharding, and GitHub summaries
+- **[Configuration](/getting-started/configuration/)** · **[Flows](/writing-tests/flows/)** · **[Selectors](/writing-tests/selectors/)** · **[CLI Commands](/cli/commands/)**

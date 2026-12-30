@@ -81,6 +81,8 @@ export interface TestCommandOptions {
   profile?: boolean;
   /** Override `execution.resultCache.enabled` (`--result-cache` / `--no-result-cache`). */
   resultCache?: boolean;
+  /** Override `execution.ftlc.enabled` (`--ftlc` / `--no-ftlc`). */
+  ftlc?: boolean;
   /** Named projects to run (expands transitive `dependencies`). */
   projects?: string[] | undefined;
   /** Dry-run: list matching flows without launching browsers/devices. */
@@ -336,6 +338,23 @@ function applyWebAndCacheOverrides(config: ProvConfig, opts: TestCommandOptions)
       execution: {
         ...nextConfig.execution,
         resultCache: { ...nextConfig.execution?.resultCache, enabled: opts.resultCache },
+      },
+    };
+  }
+  if (opts.ftlc !== undefined) {
+    nextConfig = {
+      ...nextConfig,
+      execution: {
+        ...nextConfig.execution,
+        ftlc: { ...nextConfig.execution?.ftlc, enabled: opts.ftlc },
+      },
+    };
+  } else if (process.env["SPANA_FTLC"] === "0") {
+    nextConfig = {
+      ...nextConfig,
+      execution: {
+        ...nextConfig.execution,
+        ftlc: { ...nextConfig.execution?.ftlc, enabled: false },
       },
     };
   }

@@ -1,0 +1,32 @@
+name: Bug report
+description: Report a reproducible bug in spana-test or a Spana driver
+labels: ["bug"]
+body:
+  - type: textarea
+    id: summary
+    attributes:
+      label: What happened?
+      description: Concise description of the bug and expected behavior.
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Reproduction
+      description: Minimal .flow.ts snippet, config, or CLI command (and output).
+      render: shell
+    validations:
+      required: true
+  - type: input
+    id: env
+    attributes:
+      label: Environment
+      description: "spana-test version, runtime (Bun/Node), OS, platform & engine (e.g. v0.46.0, Bun 1.5.0, macOS 27, web/cdp or android/lean-agent)"
+      placeholder: "v0.46.0 · Bun 1.5.0 · Linux x64 · web (cdp)"
+    validations:
+      required: true
+  - type: textarea
+    id: doctor
+    attributes:
+      label: "`spana doctor --json` output (optional)"
+      render: json

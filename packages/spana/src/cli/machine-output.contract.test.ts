@@ -80,6 +80,7 @@ describe("--json machine output contracts", () => {
     const cases: Array<readonly [string, readonly string[]]> = [
       ["migrate-success", ["migrate", "--dry-run", "--json"]],
       ["migrate-failure", ["migrate", "--from", "unknown", "--json"]],
+      ["fuzz-failure", ["fuzz", "--steps", "-1", "--json"]],
       ["devices", ["devices", "--json"]],
       ["validate-success", ["validate", flowsDir, "--json"]],
       ["validate-failure", ["validate", invalidFlowsDir, "--json"]],
@@ -112,6 +113,13 @@ describe("--json machine output contracts", () => {
     });
     expect(failure.status).toBe(1);
     expectStructuredFailure(parseMachineStdout(failure), "migrate");
+  });
+
+  test("fuzz emits structured argument failure envelope", () => {
+    const failure = results.get("fuzz-failure");
+    if (!failure) throw new Error("missing fuzz-failure result");
+    expect(failure.status).toBe(1);
+    expectStructuredFailure(parseMachineStdout(failure), "fuzz");
   });
 
   test("devices emits a versioned success envelope as JSON-only stdout", () => {

@@ -4,10 +4,16 @@ on:
   pull_request:
     paths:
       - "benchmarks/framework-comparison/**"
+      - "benchmarks/enterprise-repro/**"
+      - "benchmarks/cross-platform-suite/**"
+      - "benchmarks/visual-gpu/**"
       - "README.md"
       - "docs/assets/benchmark-20flows.svg"
+      - "docs/assets/benchmark-cross-platform.svg"
+      - "docs/assets/benchmark-scale-ftlc.svg"
       - "apps/docs/public/assets/benchmark-20flows.svg"
       - "apps/docs/src/content/docs/compare.mdx"
+      - "apps/docs/src/content/docs/compare/spana-vs-playwright.md"
       - ".github/workflows/benchmark-claims.yml"
 
 permissions:
@@ -24,4 +30,4 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
-      - run: bun test benchmarks/framework-comparison/claims.test.ts
+      - run: bun test benchmarks/framework-comparison/claims.test.ts benchmarks/enterprise-repro/verify.test.ts

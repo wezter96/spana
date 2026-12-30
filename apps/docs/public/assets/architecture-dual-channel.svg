@@ -90,26 +90,30 @@
   <!-- Column 4: 5 Targets -->
   <g transform="translate(726, 86)">
     <rect x="0" y="0" width="166" height="298" rx="6" fill="#1c1d1d" stroke="#41413f"/>
-    <text x="14" y="26" fill="#babbb7" font-family="'Hanken Grotesk',Arial,sans-serif" font-size="10.5" font-weight="700" letter-spacing="0.8">3. TARGETS</text>
+    <text x="14" y="24" fill="#babbb7" font-family="'Hanken Grotesk',Arial,sans-serif" font-size="10.5" font-weight="700" letter-spacing="0.8">3. TARGETS</text>
 
-    <rect x="12" y="40" width="142" height="42" rx="6" fill="#151616" stroke="#41413f"/>
-    <text x="24" y="58" fill="#fcfcf9" font-family="'Hanken Grotesk',Arial,sans-serif" font-size="12" font-weight="700">Web</text>
-    <text x="24" y="73" fill="#babbb7" font-family="'Hanken Grotesk',Arial,sans-serif" font-size="9.2">Playwright · CDP</text>
+    <rect x="12" y="38" width="142" height="36" rx="6" fill="#151616" stroke="#41413f"/>
+    <text x="22" y="53" fill="#fcfcf9" font-family="'Hanken Grotesk',Arial,sans-serif" font-size="11.5" font-weight="700">Web</text>
+    <text x="22" y="67" fill="#babbb7" font-family="'Hanken Grotesk',Arial,sans-serif" font-size="7.8">Direct CDP · Blood · BiDi · Safari</text>
 
-    <rect x="12" y="92" width="142" height="42" rx="6" fill="#151616" stroke="#41413f"/>
-    <text x="24" y="110" fill="#fcfcf9" font-family="'Hanken Grotesk',Arial,sans-serif" font-size="12" font-weight="700">Android</text>
-    <text x="24" y="125" fill="#babbb7" font-family="'Hanken Grotesk',Arial,sans-serif" font-size="9.5">Capacitor · WebView · RN</text>
+    <rect x="12" y="80" width="142" height="36" rx="6" fill="#151616" stroke="#41413f"/>
+    <text x="22" y="95" fill="#fcfcf9" font-family="'Hanken Grotesk',Arial,sans-serif" font-size="11.5" font-weight="700">iOS</text>
+    <text x="22" y="109" fill="#babbb7" font-family="'Hanken Grotesk',Arial,sans-serif" font-size="8">spana-ios-hid · agent-sim · WDA</text>
 
-    <rect x="12" y="144" width="142" height="42" rx="6" fill="#151616" stroke="#41413f"/>
-    <text x="24" y="162" fill="#fcfcf9" font-family="'Hanken Grotesk',Arial,sans-serif" font-size="12" font-weight="700">iOS</text>
-    <text x="24" y="177" fill="#babbb7" font-family="'Hanken Grotesk',Arial,sans-serif" font-size="9.5">WKWebView · RN</text>
+    <rect x="12" y="122" width="142" height="36" rx="6" fill="#151616" stroke="#41413f"/>
+    <text x="22" y="137" fill="#fcfcf9" font-family="'Hanken Grotesk',Arial,sans-serif" font-size="11.5" font-weight="700">Android</text>
+    <text x="22" y="151" fill="#babbb7" font-family="'Hanken Grotesk',Arial,sans-serif" font-size="8">Lean Agent · apksim · UA2</text>
 
-    <rect x="12" y="196" width="142" height="42" rx="6" fill="#151616" stroke="#41413f"/>
-    <text x="24" y="214" fill="#fcfcf9" font-family="'Hanken Grotesk',Arial,sans-serif" font-size="12" font-weight="700">Electron</text>
-    <text x="24" y="229" fill="#babbb7" font-family="'Hanken Grotesk',Arial,sans-serif" font-size="9.5">CDP + spana-bridge</text>
+    <rect x="12" y="164" width="142" height="36" rx="6" fill="#151616" stroke="#41413f"/>
+    <text x="22" y="179" fill="#fcfcf9" font-family="'Hanken Grotesk',Arial,sans-serif" font-size="11.5" font-weight="700">macOS</text>
+    <text x="22" y="193" fill="#babbb7" font-family="'Hanken Grotesk',Arial,sans-serif" font-size="7.8">Swift AX/CGEvent · JXA · o-neg</text>
 
-    <rect x="12" y="248" width="142" height="42" rx="6" fill="#151616" stroke="#41413f"/>
-    <text x="24" y="266" fill="#fcfcf9" font-family="'Hanken Grotesk',Arial,sans-serif" font-size="12" font-weight="700">Electrobun</text>
-    <text x="24" y="281" fill="#babbb7" font-family="'Hanken Grotesk',Arial,sans-serif" font-size="8.5">CEF · WKWebView · WebView2</text>
+    <rect x="12" y="206" width="142" height="36" rx="6" fill="#151616" stroke="#41413f"/>
+    <text x="22" y="221" fill="#fcfcf9" font-family="'Hanken Grotesk',Arial,sans-serif" font-size="11.5" font-weight="700">Windows</text>
+    <text x="22" y="235" fill="#babbb7" font-family="'Hanken Grotesk',Arial,sans-serif" font-size="7.8">PowerShell UIA · WinAppDriver</text>
+
+    <rect x="12" y="248" width="142" height="36" rx="6" fill="#151616" stroke="#41413f"/>
+    <text x="22" y="263" fill="#fcfcf9" font-family="'Hanken Grotesk',Arial,sans-serif" font-size="11.5" font-weight="700">Linux</text>
+    <text x="22" y="277" fill="#babbb7" font-family="'Hanken Grotesk',Arial,sans-serif" font-size="8">O-negative + Xvfb · WASM</text>
   </g>
 </svg>

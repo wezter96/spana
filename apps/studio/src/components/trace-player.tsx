@@ -2,7 +2,7 @@ import { useState, useRef } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { FileUp, Film, X } from "lucide-react";
 import { toast } from "sonner";
-import type { Attachment } from "./run-progress";
+import type { Attachment } from "./attachment-types";
 import { DomTimeTravel, type DomSnapshots, type DomStep } from "./dom-timetravel";
 import { parseDomSnapshots } from "../../../../packages/spana/src/core/dom-snapshot.js";
 

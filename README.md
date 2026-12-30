@@ -5,15 +5,16 @@
 
 <p align="center">
   <a href="https://raw.githubusercontent.com/wezter96/spana/main/docs/assets/spana-enterprise.mp4">
-    <img src="./docs/assets/spana-enterprise-poster.png" width="100%" alt="Watch the 43.5-second enterprise film. Spana ran 800 web flows with 14,640 steps in 4.49 seconds." />
+    <img src="./docs/assets/spana-enterprise-poster.png" width="100%" alt="Watch the 43.5-second Spana film: enterprise capabilities, startup speed. Spana ran 800 web flows with 14,640 steps in 4.49 seconds." />
   </a>
   <br />
-  <a href="https://raw.githubusercontent.com/wezter96/spana/main/docs/assets/spana-enterprise.mp4"><strong>▶ Watch the enterprise film (43.5 s)</strong></a> ·
+  <a href="https://raw.githubusercontent.com/wezter96/spana/main/docs/assets/spana-enterprise.mp4"><strong>▶ Watch the film (43.5 s)</strong></a> ·
   <a href="#inside-the-film">How we measured it</a> ·
   <a href="https://raw.githubusercontent.com/wezter96/spana/main/docs/assets/spana-launch.mp4">20 s speed reel</a>
 </p>
 
 <p align="center">
+  <a href="https://github.com/wezter96/spana/actions/workflows/ci.yml"><img src="https://github.com/wezter96/spana/actions/workflows/ci.yml/badge.svg" alt="CI status" /></a>
   <a href="https://www.npmjs.com/package/spana-test"><img src="https://img.shields.io/npm/v/spana-test?color=f34120&amp;label=spana-test" alt="spana-test on npm" /></a>
   <a href="./LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-151616" alt="Apache 2.0 license" /></a>
   <a href="https://effect.website/"><img src="https://img.shields.io/badge/built%20with-Effect-151616" alt="Built with Effect" /></a>
@@ -23,13 +24,15 @@
 <p align="center">
   <a href="#quick-start">Quick start</a> ·
   <a href="https://spana.antonwester.se/">Docs</a> ·
+  <a href="https://spana.antonwester.se/getting-started/fastest-path/">Optimize E2E</a> ·
+  <a href="https://spana.antonwester.se/guides/migrating-from-playwright/">Migrate from Playwright</a> ·
   <a href="#benchmarks">Benchmarks</a> ·
-  <a href="#architecture">Architecture</a> ·
   <a href="#agent-integration--mcp-server">MCP</a> ·
-  <a href="https://htmlpreview.github.io/?https://github.com/wezter96/spana/blob/main/docs/e2e-report.html">Sample report</a>
+  <a href="https://spana.antonwester.se/llms.txt">llms.txt</a> ·
+  <a href="./.agents/skills/spana-testing/SKILL.md">Agent Skill</a>
 </p>
 
-Write one end-to-end test in TypeScript for the web, iOS, Android, Electron and Electrobun. Use the same `testID` across platforms, or let a coding agent record a flow you can run in CI.
+Write one end-to-end test in TypeScript for **Web, iOS, Android, macOS, Windows, and Linux** (plus WASM, Android TV, tvOS, and HarmonyOS). Use the same `testID` across platforms, or let a coding agent record a flow you can run in CI.
 
 ## Quick Start
 
@@ -85,6 +88,8 @@ npx spana validate ./flows
 npx spana test
 ```
 
+**Coming from Playwright?** Preview automatic conversion with `npx spana migrate --dry-run --out spana` ([migration guide](https://spana.antonwester.se/guides/migrating-from-playwright/)). Want to cut your existing suite's runtime by 3–10×? See the [5-step optimization playbook](https://spana.antonwester.se/getting-started/fastest-path/).
+
 <details>
 <summary>Optional dependencies and Chromium sandbox settings</summary>
 
@@ -102,6 +107,7 @@ npx spana test
 ## v0.46.0 highlights
 
 - **Blood Browser 0.1.12.** Spana on Bun ran [60 fresh-context tests](./benchmarks/bloodwright/#follow-up-pass-on-blood-browser-0112-2026-12-29) in **327 ms** with four workers. Bloodwright on Node took 440 ms. That gives Spana **34.6% higher throughput** on this workload.
+- **FTLC-native batch API (`flow.batch()` / `flowMatrix.batch()`).** Statically compiled flows automatically execute through `spana-ftlc` (`spana install ftlc`, FTLC `0.5.6`) over stdin JSON with transparent JS/TS fallback (`--no-ftlc`). On 800 flows (`14,640` ops), `spana test --ftlc` hit **927 ms best / 955 ms median** on Ryzen 7 255 + Blood Browser `0.1.12` (`16w, browsers: 2`, **1.40× faster** than `--no-ftlc`) and **1,310 ms median** on Apple M4 Pro + Chromium (`12w`, **1.29× faster** than `--no-ftlc`; warm `--result-cache` **150 ms**). See [FTLC ceiling benchmarks](./benchmarks/ftlc-ceiling/README.md).
 - **Batch visual diffs.** On an Apple M4 Pro, multithreaded Rust SIMD compares **100 pairs of 1080p frames in 12.17 ms** at 1% changed (**34.70 ms** at 50% changed) end-to-end through the [batch API](./packages/spana/src/core/visual-gpu.ts) ([reproducible benchmark](./benchmarks/visual-gpu/README.md)). An experimental Metal compute helper (`preferGpu: true`) runs 64 frames in **4.33 ms** on GPU alone, but currently copies frames via temporary files, so Rust SIMD is the default.
 - **Faster startup.** The `flow-core` entry for ordinary flows shrank from 1,562 KB to **71.8 KB**. Browser startup now overlaps with loading the runner.
 - **Native XML indexing.** A zero-copy, 64-bit SWAR indexer scans an Android hierarchy of 2,000 nodes in **0.86 ms**.
@@ -111,7 +117,10 @@ npx spana test
 ## Features
 
 - **Effect-native core:** every driver operation returns an `Effect`, resources are acquired and released in `Scope`s, event sources are `Stream`s, and the Studio backend runs on `ManagedRuntime` + `Layer`; strict type-aware Effect lint keeps it idiomatic
-- **One suite across platforms:** Web (Direct CDP, Playwright or Lightpanda), Android (Capacitor/WebView & React Native), iOS (WKWebView & React Native), Electron, and Electrobun
+- **One suite across web, mobile, and native desktop:** Web (Direct CDP, Blood Browser, Firefox BiDi, Safari WebDriver, Obscura, Lightpanda, or Playwright), Android (Lean Agent, `apksim`, or UiAutomator2), iOS (`spana-ios-hid`, `agent-sim`, or WDA), **native macOS** (persistent Swift AX/CGEvent daemon, JXA, `computer-use`, Appium Mac2, or `o-negative`), **native Windows** (persistent PowerShell UIA daemon, UIA, or WinAppDriver), **native Linux** (`o-negative` / Blood apps + shared headless `Xvfb`; generic AT-SPI not yet added), **WebAssembly** (`in-process` linear-memory snapshots / `wasi` / `wasmtime`), plus `android-tv`, `tvos`, and `harmonyos`
+- **FTLC `0.5.6` native batch API (`flow.batch()` / `flowMatrix.batch()`):** compile deterministic flows once and stream them over stdin JSON to `spana-ftlc` (`spana install ftlc`), with automatic transparent JS/TS Direct CDP fallback (`--no-ftlc`)
+- **Zero-LLM property fuzzing (`spana fuzz` / `spana-test/fuzz`):** extract DOM/runtime state, check 3-valued LTL temporal properties (`always`, `eventually().within()`, `next`, `until`), pick novelty-weighted actions, and shrink violations via `ddmin` into standalone `.flow.ts` regression tests
+- **Playwright migration CLI (`spana migrate`):** zero-dep converter that turns Playwright suites into `.flow.ts` files and `spana.config.ts` with structured warnings and inline TODOs
 - **Dual-channel web-first engine (zero Appium required):** ~1 ms DOM queries via built-in `PlaywrightDomChannel`, `spana-bridge`, Android CDP, iOS WebKit Inspector, or Apple `webinspectord` (with Shadow DOM & same-origin `<iframe>` piercing), paired with direct UiAutomator2 / WebDriverAgent for real native touches and OS sheets (`systemUI()`)
 - **Engineered for raw speed:** `MutationObserver` reactive DOM waits + optional `failFastWhenIdle`, speculative CLI browser pre-launch, persistent warm Chromium / WDA / UiAutomator2 daemons (`spana daemon`), single-browser multi-context worker pools, `instantAnimations` / `blockResources`, auto-persisted longest-first `--parallel` scheduling, and byte-identical screenshot short-circuiting
 - **Pluggable CI Filters API (`--changed-since <ref>`):** `decisionFilter` (including native 1-token KV-cache logprob judge `createLogprobDecisionJudge` and local Ollama batch judge `createOllamaDecisionJudge`) + `pathRuleFilter` with fail-open safety defaults so PRs only run affected flows
@@ -130,7 +139,7 @@ npx spana test
 
 ### Inside the film
 
-The [enterprise film](https://raw.githubusercontent.com/wezter96/spana/main/docs/assets/spana-enterprise.mp4) opens with **800 web flows and 14,640 steps**. With a fresh browser context for each flow and a screenshot at every step, Spana finished in **4.49 s** and Playwright in **44.35 s**.
+The [product film](https://raw.githubusercontent.com/wezter96/spana/main/docs/assets/spana-enterprise.mp4) opens with **800 web flows and 14,640 steps**. With a fresh browser context for each flow and a screenshot at every step, Spana finished in **4.49 s** and Playwright in **44.35 s**.
 
 | Web workload                       |    Spana | Playwright | Throughput ratio |
 | ---------------------------------- | -------: | ---------: | ---------------: |
@@ -183,6 +192,30 @@ _\*`hydrated` is opt-in via reset hook. †`e2e` pins `playwright-core 1.65.1` (
 <p align="center">
   <img src="./docs/assets/benchmark-cross-platform.svg" alt="Cross-Platform E2E Benchmark — Spana vs Playwright Test vs WebdriverIO" width="100%" />
 </p>
+
+### Scale & FTLC `0.5.6` Native Batch API (800 Compiled Flows)
+
+Measured 2026-12-30 using `flowMatrix.batch()` (`800` flows, `14,640` ops, `hydrated`, `800/800` passing; raw JSON in [benchmarks/ftlc-ceiling/results.json](./benchmarks/ftlc-ceiling/results.json)):
+
+<p align="center">
+  <img src="./docs/assets/benchmark-scale-ftlc.svg" alt="Scale and FTLC 0.5.6 Native Batch API 800-flow benchmark chart" width="100%" />
+</p>
+
+| Host & Browser                                        | Mode                      | Workers / Browsers |        Median | Notes                                             |
+| ----------------------------------------------------- | ------------------------- | -----------------: | ------------: | ------------------------------------------------- |
+| **Linux x64 Ryzen 7 255** (`blood-browser 0.1.12`)    | `--no-ftlc` (JS fallback) |         `16w / 1b` |      1,339 ms | `1,721 ms` at `8w / 1b`                           |
+| **Linux x64 Ryzen 7 255** (`blood-browser 0.1.12`)    | `--ftlc` (`spana-ftlc`)   |         `16w / 1b` |  **1,069 ms** | **1.25×** vs JS (`1,303 ms` / **1.32×** at `8w`)  |
+| **Linux x64 Ryzen 7 255** (`blood-browser 0.1.12`)    | `--ftlc` (`spana-ftlc`)   |         `16w / 2b` |  **954.5 ms** | **927 ms best** (`785 ms` runner, **1.40×** JS)   |
+| **Linux x64 Ryzen 7 255** (`blood-browser 0.1.12`)    | Raw `cdp-batch` (Rung B)  |         `16w / 2b` | **794.35 ms** | **1,007.1 flows/s** · **18,430.1 states/s**       |
+| **Linux x64 Ryzen 7 255** (`blood-browser 0.1.12`)    | Warm `--result-cache`     |         `16w / 1b` |    **199 ms** | **6.22×** vs `1,237 ms` cold seed (`800/800` hit) |
+| **Apple M4 Pro** (`chrome-headless-shell 159`, `12c`) | `--no-ftlc` (JS fallback) |         `12w / 1b` |      1,685 ms | `1,380 ms` runner median                          |
+| **Apple M4 Pro** (`chrome-headless-shell 159`, `12c`) | `--ftlc` (`spana-ftlc`)   |         `12w / 1b` |  **1,310 ms** | **1.29×** vs JS (`1,389 ms` at `12w / 2b`)        |
+| **Apple M4 Pro** (`chrome-headless-shell 159`, `12c`) | Warm `--result-cache`     |         `12w / 1b` |    **150 ms** | **9.05×** vs `1,358 ms` cold seed (`800/800` hit) |
+
+```bash
+npx spana install ftlc
+bun run benchmarks/ftlc-ceiling/run.ts
+```
 
 All web benchmarks below are measured live on Apple M4 Pro (Bun 1.4.5, Headless Chrome) with **full actionability checks enabled** (visibility, enabled, scroll-into-view, hit-test unobstructed, stability). We separate **strict apples-to-apples** runs from **optional speed tiers** and **PR subset filtering** so every number is transparent and reproducible.
 
@@ -312,6 +345,42 @@ Use `scrollUntilVisible()` for off-screen targets instead of hand-written scroll
 | `artifacts`  | `ArtifactConfig` | config default | Per-flow artifact overrides                  |
 | `defaults`   | `FlowDefaults`   | config default | Per-flow wait / typing / stability overrides |
 
+### Compiled batch flows & zero-LLM fuzzing
+
+```ts
+import { flow, flowMatrix } from "spana-test";
+
+export const smoke = flow.batch("create context", { url: "/" }, [
+  { op: "expectVisible", selector: { testID: "cm-title" } },
+  { op: "tap", selector: { testID: "btn-add-context" } },
+  { op: "fill", selector: { testID: "input-ctx-title" }, text: "Spec #1" },
+  { op: "tap", selector: { testID: "btn-save-context" } },
+  { op: "expectText", selector: { testID: "toast" }, text: "Spec #1", exact: false },
+]);
+
+export default flowMatrix.batch(
+  "Context Manager",
+  {
+    axes: { workspace: ["weyland", "tyrell"] as const, role: ["admin", "viewer"] as const },
+    affinityBy: "workspace",
+  },
+  ({ case: c }) => [
+    { op: "evaluate", label: "bootCase", expr: `window.__spanaBoot(${JSON.stringify(c)})` },
+    { op: "expectVisible", selector: { testID: "cm-title" } },
+    { op: "expectText", selector: { testID: "role-badge" }, text: c.role, exact: true },
+  ],
+);
+```
+
+```bash
+# Auto-uses native spana-ftlc (0.5.6) when installed; transparent JS fallback via --no-ftlc
+npx spana install ftlc
+npx spana test --ftlc
+
+# Zero-LLM property fuzzing with automatic ddmin shrink to .flow.ts
+npx spana fuzz --url http://127.0.0.1:3000 --steps 200 --export-flow flows/fuzz-repro.flow.ts
+```
+
 ### BDD parity
 
 Spana can compile `.feature` files into the same runtime as `.flow.ts` files. Keep Gherkin scenarios for high-value readable coverage, and use step definitions for reuse:
@@ -328,22 +397,26 @@ Feature: Login
 
 ## CLI Commands
 
-| Command                        | Description                                         |
-| ------------------------------ | --------------------------------------------------- |
-| `spana test [path]`            | Run test flows (default: `./flows`)                 |
-| `spana mcp [--compact]`        | Start the model-free stdio MCP server for agents    |
-| `spana daemon [status\|stop]`  | Manage persistent warm Chromium / WDA / UA2 daemons |
-| `spana hierarchy`              | Dump full element hierarchy as JSON                 |
-| `spana selectors`              | List actionable elements with suggested selectors   |
-| `spana validate [path]`        | Validate flow files without a device connection     |
-| `spana validate-config [path]` | Validate `spana.config.ts` without running flows    |
-| `spana doctor`                 | Check environment readiness before a run            |
-| `spana test --ui`              | Run flows, play recordings and inspect Spana traces |
-| `spana studio`                 | Launch Spana Studio                                 |
-| `spana init`                   | Scaffold a new Spana project                        |
-| `spana init-flow <name>`       | Generate a starter `.flow.ts` file                  |
-| `spana devices`                | List connected devices across all platforms         |
-| `spana version`                | Show version                                        |
+| Command                                         | Description                                              |
+| ----------------------------------------------- | -------------------------------------------------------- |
+| `spana test [path]`                             | Run test flows (default: `./flows`)                      |
+| `spana migrate [--dry-run] [--out <dir>]`       | Convert an existing Playwright Test suite to `.flow.ts`  |
+| `spana install [chromium\|blood-browser\|ftlc]` | Install managed Chromium, Blood Browser, or `spana-ftlc` |
+| `spana fuzz --url <url> [--spec <file>]`        | Zero-LLM property fuzzing + `ddmin` shrink to `.flow.ts` |
+| `spana explore "<charter>"`                     | Autonomous charter-driven bug-bash explorer              |
+| `spana mcp [--compact]`                         | Start the model-free stdio MCP server for agents         |
+| `spana daemon [status\|stop]`                   | Manage persistent warm Chromium / WDA / UA2 daemons      |
+| `spana hierarchy`                               | Dump full element hierarchy as JSON                      |
+| `spana selectors`                               | List actionable elements with suggested selectors        |
+| `spana validate [path]`                         | Validate flow files without a device connection          |
+| `spana validate-config [path]`                  | Validate `spana.config.ts` without running flows         |
+| `spana doctor`                                  | Check environment readiness before a run                 |
+| `spana test --ui`                               | Run flows, play recordings and inspect Spana traces      |
+| `spana studio`                                  | Launch Spana Studio                                      |
+| `spana init`                                    | Scaffold a new Spana project                             |
+| `spana init-flow <name>`                        | Generate a starter `.flow.ts` file                       |
+| `spana devices`                                 | List connected devices across all platforms              |
+| `spana version`                                 | Show version                                             |
 
 ### test options
 
@@ -353,6 +426,10 @@ spana test --platform android,ios               # target platforms
 spana test --device emulator-5554               # target a specific local device
 spana test --tag smoke --grep "log in"          # filter flows
 spana test --changed-since origin/main          # run only PR-affected flows via CI filters
+spana test --ftlc / --no-ftlc                   # force or bypass native spana-ftlc batch runner
+spana test --virtual-clock                      # jump client debounces/toasts during waitForIdle()
+spana test --result-cache                       # fail-closed SHA-256 skip for unchanged flows
+spana test --processes 2 --max-contexts-per-browser 8  # multi-process scaling on large CI runners
 spana test --strict-cache                       # fail on replay cache miss (0 LLM calls in CI)
 spana test --reporter html,allure,github        # choose reporters (incl. GitHub PR summary)
 spana test --retries 2 --shard 1/3 --bail 5     # CI-friendly execution
@@ -626,9 +703,15 @@ Spana ships a few built-in workflows that are easy to miss from the minimal quic
 
 ## Agent Integration & MCP Server
 
+Machine-readable docs and agent skills:
+
+- **Concise LLM index:** [`https://spana.antonwester.se/llms.txt`](https://spana.antonwester.se/llms.txt)
+- **Full single-file docs:** [`https://spana.antonwester.se/llms-full.txt`](https://spana.antonwester.se/llms-full.txt)
+- **Agent skill (bundled in npm):** [`./.agents/skills/spana-testing/SKILL.md`](./.agents/skills/spana-testing/SKILL.md) (mirrored in `node_modules/spana-test/.agents/skills/spana-testing/SKILL.md`)
+
 Run `spana mcp --compact` to expose one tool, `spana_step`. Pass a platform on the first call, then send actions and the last screen revision. Spana returns changed rows when that saves space. Use `observe: "full"` to refresh the screen or `stop: true` to export the verified flow.
 
-- **`spana mcp`** starts a model-free stdio MCP server (`spana_session_start`, `spana_observe`, `spana_tap`, `spana_input_text`, `spana_assert_visible`, `spana_diagnostics`, `spana_screenshot`, `spana_export_flow`, etc.) that works with Claude Code, Codex, Cursor, and Antigravity across all 5 targets
+- **`spana mcp`** starts a model-free stdio MCP server (`spana_session_start`, `spana_observe`, `spana_tap`, `spana_input_text`, `spana_assert_visible`, `spana_diagnostics`, `spana_screenshot`, `spana_export_flow`, etc.) that works with Claude Code, Codex, Cursor, and Antigravity across web, mobile, and desktop
 - **CI Filters (`--changed-since <ref>`):** plug in `decisionFilter` with `createLogprobDecisionJudge()` (1-token calibrated logprobs with shared git-diff KV-cache prefix for OpenJev / JevK5 / Decider / Typesafe AI Jev) or `createOllamaDecisionJudge()`, plus deterministic `pathRuleFilter`
 - **Verified Replay Cache (`.spana/cache/`):** `ReplaySession` records actions only after real assertions pass and replays them deterministically with `--strict-cache` (0 LLM calls in CI)
 - **Structured CLI JSON:** `spana selectors`, `spana hierarchy`, `spana doctor`, and `spana validate` emit versioned JSON envelopes
@@ -769,26 +852,31 @@ See [ARCHITECTURE.md](https://github.com/wezter96/spana/blob/main/ARCHITECTURE.m
 ## Platforms
 
 <p align="center">
-  <img src="./docs/assets/architecture-dual-channel.svg" alt="Spana routes a single flow through DOM and native channels to web, Android, iOS, Electron and Electrobun targets" width="100%" />
+  <img src="./docs/assets/architecture-dual-channel.svg" alt="Spana routes a single flow through DOM and native channels to Web, iOS, Android, macOS, Windows, and Linux targets" width="100%" />
 </p>
 
-| Platform      | Driver / DOM Channel                                                                  | Companion binary                                           |
-| ------------- | ------------------------------------------------------------------------------------- | ---------------------------------------------------------- |
-| Web / RN Web  | Playwright (`PlaywrightDomChannel`, warm daemon, shared pool) or CDP / Lightpanda     | Chromium for Direct CDP, optional Playwright or Lightpanda |
-| Android       | Direct UiAutomator2 + Android CDP / `spana-bridge` (`adb reverse`)                    | Appium UiAutomator2 server APK (bundled, warm daemon)      |
-| iOS Simulator | Direct WDA (warm session reuse) + WebKit Inspector / `webinspectord` / `spana-bridge` | WDA XCTest bundle (bundled unsigned)                       |
-| iOS Device    | Same WDA bundle + `iproxy` + WebKit / `spana-bridge`                                  | Re-signed with `codesign`; requires `iproxy`               |
-| Electron      | Electron CDP (`--remote-debugging-port`) + `spana-bridge`                             | App binary / entry point                                   |
-| Electrobun    | CEF / WebView2 CDP / WebKit Inspector + `spana-bridge`                                | App binary / entry point                                   |
-| Appium cloud  | Direct W3C Appium client (no WebdriverIO required)                                    | BrowserStack, Sauce Labs, or another W3C-compatible grid   |
+| Platform             | Driver / DOM Channel                                                                                                           | Companion binary                                                   |
+| -------------------- | ------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------ |
+| Web / RN Web         | Direct CDP (default for Chromium), Firefox WebDriver BiDi, Safari WebDriver, Blood Browser, Obscura, Lightpanda, or Playwright | Headless Chromium (`spana install`), Blood Browser, Obscura, or PW |
+| Android              | Spana Lean Agent (`app_process`, default), Direct UiAutomator2, or zero-VM `apksim` + Android CDP / `spana-bridge`             | Bundled `spana-android-agent.jar` & UiAutomator2 APK (zero Appium) |
+| iOS Simulator        | Direct WDA + `spana-ios-hid` (macOS) or `agent-sim` (`x86Sim` on Linux CI) + WebKit Inspector / `spana-bridge`                 | Bundled unsigned WDA XCTest bundle; optional `simslim`             |
+| iOS Device           | Direct WDA + `iproxy` + WebKit / `spana-bridge`                                                                                | Re-signed with `codesign`; requires `iproxy`                       |
+| macOS (native)       | Persistent Swift AX/CGEvent daemon (`engine: "auto" \| "native"`), JXA, `computer-use`, Appium Mac2, or `o-negative`           | Bundled `SpanaMacDaemon.swift` + optional `spana-bridge`           |
+| Windows (native)     | Persistent PowerShell UI Automation daemon (`engine: "auto" \| "daemon"`), per-call UIA, or WinAppDriver (`.exe` / UWP / MSIX) | PowerShell UIA / WinAppDriver + optional `spana-bridge`            |
+| Linux (native)       | O-negative / Blood apps (`engine: "o-negative"`, `ONEG_TEST` v1) with shared headless `Xvfb` (generic AT-SPI not yet added)    | `Xvfb` + target binary + optional `spana-bridge`                   |
+| Electron             | Direct Electron CDP (`--remote-debugging-port`) + `spana-bridge`                                                               | App binary / entry point (zero ChromeDriver)                       |
+| Electrobun           | CEF / WebView2 CDP / WebKit Inspector + `spana-bridge`                                                                         | App binary / entry point                                           |
+| WebAssembly (`wasm`) | Cached `in-process` with linear-memory snapshots (`snapshotMemory: true`), `wasi`, or `wasmtime`                               | Compiled `.wasm` module                                            |
+| TV & HarmonyOS       | `android-tv` (`agent` / `uiautomator2`), `tvos` (`wda` / `simctl`), `harmonyos`                                                | Device / simulator + optional `spana-bridge`                       |
+| Appium cloud         | Direct W3C Appium client (no WebdriverIO required)                                                                             | BrowserStack, Sauce Labs, or another W3C-compatible grid           |
 
 ---
 
 ## Releasing
 
-Releases are gated on a client canary: the packed candidate runs a fixed subset of real client
-suites (Bolagy, wez-outreach Studio, lingo, wez) and only a signed passing result for the exact
-sources lets `bun run release:tag` and `release.yml` tag and publish. See [RELEASING.md](RELEASING.md).
+Releases are gated on a client canary: the packed candidate runs a fixed subset of real-world
+production suites and only a signed passing result for the exact sources lets `bun run release:tag`
+and `release.yml` tag and publish. See [RELEASING.md](RELEASING.md).
 
 ## Roadmap
 

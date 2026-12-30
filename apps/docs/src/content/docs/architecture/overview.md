@@ -9,22 +9,24 @@ spana uses a layered architecture where all logic lives in TypeScript on the hos
 
 ```mermaid
 graph TD
-    A[flow files .flow.ts] --> B[CLI: spana test]
-    B --> C[TestRunner / runner.ts]
-    C --> D[PlatformOrchestrator]
-    D --> E1[Web: Playwright, direct CDP, or Lightpanda]
-    D --> E2[Android: UiAutomator2]
-    D --> E3[iOS: WebDriverAgent]
-    D --> E4[Electron / Electrobun]
-    E1 --> F[Reporter]
+    A["flow() / flow.batch() / flowMatrix.batch()"] --> B["CLI: spana test / spana fuzz"]
+    B --> C["TestRunner / ftlc-runner (spana-ftlc)"]
+    B --> Z["Fuzz Runner (spana-test/fuzz + ddmin)"]
+    C --> D["PlatformOrchestrator"]
+    Z --> D
+    D --> E1["Web: Direct CDP, Blood Browser, Playwright, Lightpanda"]
+    D --> E2["Android: Lean Agent, apksim, UiAutomator2"]
+    D --> E3["iOS: spana-ios-hid, agent-sim, WebDriverAgent"]
+    D --> E4["Electron / Electrobun / O-negative / WASM"]
+    E1 --> F["Reporter"]
     E2 --> F
     E3 --> F
     E4 --> F
-    F --> G1[console]
-    F --> G2[json]
-    F --> G3[junit]
-    F --> G4[html]
-    F --> G5[allure / github]
+    F --> G1["console"]
+    F --> G2["json"]
+    F --> G3["junit"]
+    F --> G4["html"]
+    F --> G5["allure / github"]
 ```
 
 By default, platforms run one after another so each runtime has exclusive access to its simulator, emulator, or browser. They run concurrently when you pass `--parallel`, `--workers`, or `--devices`, or set `parallelPlatforms: true` in config. Within a platform, flows run serially on one worker, or are pulled from a shared queue when the platform has several workers (see [Parallel execution](#parallel-execution)). Results are collected and passed to the configured reporter(s).
@@ -34,36 +36,40 @@ By default, platforms run one after another so each runtime has exclusive access
 ```mermaid
 graph TD
     subgraph User API
-        A1["flow() — define test"]
-        A2["app — launch, tap, swipe, type"]
-        A3["expect — toBeVisible, toHaveText, toBeHidden"]
+        A1["flow() / flow.batch() / flowMatrix.batch()"]
+        A2["app - launch, tap, swipe, batch"]
+        A3["expect / spana-test/fuzz (LTL + ddmin)"]
     end
 
-    subgraph Smart Layer [Smart Layer — src/smart/]
-        B1[coordinator.ts — action dispatch]
-        B2[auto-wait.ts — poll until element appears]
-        B3[element-matcher.ts — client-side tree search + centerOf]
+    subgraph Smart Layer ["Smart Layer - src/smart/ + ftlc-runner"]
+        B1["coordinator.ts - action dispatch"]
+        B2["auto-wait.ts - poll until element appears"]
+        B3["element-matcher.ts - client-side tree search + centerOf"]
+        B4["ftlc-runner.ts - spana-ftlc stdin JSON handoff"]
     end
 
-    subgraph Raw Driver [Raw Driver — src/drivers/raw-driver.ts]
-        C[RawDriverService interface]
-        C1[tapAtCoordinate / swipe / inputText]
-        C2[dumpHierarchy — returns raw XML or JSON]
-        C3[launchApp / stopApp / takeScreenshot]
+    subgraph Raw Driver ["Raw Driver - src/drivers/raw-driver.ts"]
+        C["RawDriverService interface"]
+        C1["tapAtCoordinate / swipe / inputText"]
+        C2["dumpHierarchy - raw XML or JSON"]
+        C3["launchApp / stopApp / takeScreenshot"]
     end
 
     subgraph Companion Drivers
-        D1[playwright.ts / cdp-browser.ts — Playwright or direct CDP]
-        D2[uiautomator2/driver.ts — HTTP to APK server]
-        D3[wda/driver.ts — HTTP to XCTest runner]
+        D1["cdp-browser / blood-browser / playwright / lightpanda"]
+        D2["android-agent (Lean Agent) / apksim / uiautomator2"]
+        D3["spana-ios-hid / agent-sim / wda"]
+        D4["o-negative / wasm"]
     end
 
     subgraph Devices
-        E1[Browser / Chromium]
-        E2[Android emulator or device]
-        E3[iOS simulator or device]
+        E1["Browser / Blood Browser / Chromium"]
+        E2["Android emulator, apksim, or device"]
+        E3["iOS simulator, agent-sim, or device"]
+        E4["Native Linux / WASM target"]
     end
 
+    A1 --> B4
     A2 --> B1
     A3 --> B1
     B1 --> B2
@@ -71,12 +77,15 @@ graph TD
     B2 --> B3
     B3 --> B1
     B1 --> C1
+    B4 --> D1
     C --> D1
     C --> D2
     C --> D3
+    C --> D4
     D1 --> E1
     D2 --> E2
     D3 --> E3
+    D4 --> E4
 ```
 
 The Smart Layer resolves selectors to elements, derives center coordinates, then calls the thin `RawDriver` interface. The coordinate-level `RawDriver` methods know nothing about selectors. When a driver exposes an optional DOM channel (web drivers, or the in-app `spana-bridge` for webviews), the Smart Layer can resolve and act on selectors inside the page instead (`smart/channel-resolver.ts`).

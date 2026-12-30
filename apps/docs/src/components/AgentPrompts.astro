@@ -2,17 +2,38 @@
 const setupPrompt = `Set up spana (spana-test) for fast, TypeScript-native E2E testing in this repository.
 
 Follow these steps:
-1. Inspect the workspace to detect our targets (Web, Capacitor iOS/Android, React Native, Electron, or Electrobun) and package manager (bun / npm / pnpm).
-2. Install spana-test as a devDependency (\`bun add -d spana-test\` or \`npm install -D spana-test\`).
-3. Create \`spana.config.ts\` using \`defineConfig\` from \`spana-test\`:
+1. Inspect the workspace to detect our targets (Web, iOS, Android, macOS, Windows, or Linux) and package manager (bun / npm / pnpm).
+2. Install spana-test as a devDependency (\`bun add -d spana-test\` or \`npm install -D spana-test\`, zero required runtime dependencies). If no local Chromium is installed, run \`npx spana install\`.
+3. If an existing Playwright Test suite is present, preview automatic conversion first with \`npx spana migrate --dry-run --out spana\`. Otherwise create \`spana.config.ts\` using \`defineConfig\` from \`spana-test\`:
    - Configure \`apps\` for our detected targets (e.g. \`apps.web.url\`, \`apps.android\`, \`apps.ios\`).
-   - Enable fast web defaults: \`execution.web: { warmBrowser: true, instantAnimations: true }\`.
+   - Enable fast defaults: \`defaults: { instantAnimations: true, failFastWhenIdle: true, virtualClock: true }\` and \`execution.web: { warmBrowser: !process.env.CI, contextIsolation: "hot-cache" }\`.
    - Configure \`artifacts: { outputDir: ".spana/artifacts", captureOnFailure: true }\` and \`reporters: ["console", "html"]\`.
-   - If this repo uses GitHub Actions, also show how to add \`--changed-since origin/main --reporter console,github\` with \`decisionFilter\` / \`pathRuleFilter\`.
+   - If this repo uses GitHub Actions, also show how to add \`--changed-since origin/main --reporter console,junit,github\` with \`pathRuleFilter\` / \`decisionFilter\`.
 4. Add a first realistic smoke flow in \`flows/smoke.flow.ts\` using \`flow()\` and stable \`{ testID }\` selectors (use \`systemUI()\` only for native OS sheets/OAuth).
 5. Run \`npx spana doctor\`, \`npx spana validate-config\`, \`npx spana validate ./flows\`, and verify \`npx spana test\` passes.
 
 Docs & full LLM reference: https://spana.antonwester.se/llms-full.txt`;
+
+const optimizePrompt = `Audit and optimize this repository's E2E test suite using Spana's performance playbook.
+
+Follow these steps in order:
+1. If this repo currently uses Playwright Test, run \`npx spana migrate --dry-run --out spana\` to estimate migration effort and list any \`TODO(spana-migrate)\` items.
+2. Run the Spana suite once with \`npx spana test --reporter console,time-sinks:spana-output/sinks.json\` and record the baseline wall time and top idle time sinks.
+3. Eliminate dead waiting first:
+   - Replace every fixed \`sleep()\` / \`setTimeout\` flagged in the time-sink report with \`expect()\` assertions or \`app.waitForImages()\`.
+   - Enable \`defaults.virtualClock: true\` (or \`--virtual-clock\`) where pages wait on client debounces, toasts, or session timers.
+   - Reuse auth via \`execution.web.storageState\` instead of repeating UI sign-in on every flow.
+   - Turn on \`defaults.instantAnimations: true\` (or \`disableAnimations: true\` for mobile+web).
+4. Scale execution cleanly:
+   - Keep \`execution.web.contextIsolation: "hot-cache"\` (unless a flow explicitly needs cold HTTP/V8 cache).
+   - Tune \`--workers\`, \`--processes\`, and \`--max-contexts-per-browser\` for our CPU count, and add per-worker \`webServer\` or unique test data if flows collide at high concurrency.
+   - In CI, add \`--changed-since origin/main\` with \`pathRuleFilter\`, \`--timings\` + \`--shard\`, and \`--bail\`.
+   - For 100+ flow combinatorial matrices, convert deterministic flows to \`flow.batch()\` / \`flowMatrix.batch()\` and run \`npx spana install ftlc\` for automatic native \`spana-ftlc\` execution (with \`--no-ftlc\` JS fallback).
+   - For zero-LLM regression discovery on edge states, run \`npx spana fuzz --url http://127.0.0.1:3000 --steps 200 --export-flow flows/fuzz-repro.flow.ts\`.
+5. Re-run 3 times and report the before/after median wall time and pass rate (must be 100% passing).
+
+Optimization playbook: https://spana.antonwester.se/getting-started/fastest-path/
+Full LLM reference: https://spana.antonwester.se/llms-full.txt`;
 
 const skillsPrompt = `Install the Spana E2E agent skill and connect the Spana MCP server so you can drive live web/mobile/desktop sessions and export verified TypeScript flows.
 
@@ -32,9 +53,17 @@ const cards = [
   {
     id: "setup",
     title: "Set up Spana in your repo",
-    subtitle: "Install Spana, configure your targets, and run a first smoke test.",
+    subtitle: "Install Spana (0 runtime deps), configure your targets, and run a first smoke test.",
     buttonLabel: "Copy setup prompt",
     prompt: setupPrompt,
+  },
+  {
+    id: "optimize",
+    title: "Migrate & optimize your suite",
+    subtitle:
+      "Convert Playwright specs, cut fixed sleeps with time-sink profiling, and scale CI workers.",
+    buttonLabel: "Copy optimize prompt",
+    prompt: optimizePrompt,
   },
   {
     id: "skills",
