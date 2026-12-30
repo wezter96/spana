@@ -62,22 +62,28 @@ function profilerOptions(
 /** @internal Backs `app.profiler`. */
 export function createAppProfiler(ctx: AppProfilerContext): AppProfiler {
   let active: Profiler | undefined;
+  let starting = false;
   return {
     async start(opts = {}) {
-      if (active)
+      if (active || starting)
         throw new Error("app.profiler.start(): a profile is already running; stop it first");
-      const { platform, deviceId } = await ctx.device();
-      const source = opts.source ?? defaultSource(platform);
-      const { createProfiler } = await import("./index.js");
-      const profiler = createProfiler(profilerOptions(source, opts, ctx, platform, deviceId));
-      await profiler.start();
-      active = profiler;
-      // A flow that ends without stop() must not leave xctrace or perfetto running.
-      ctx.registerCleanup?.(async () => {
-        if (active !== profiler) return;
-        active = undefined;
-        await profiler.stop().then(ignoreBestEffortFailure, ignoreBestEffortFailure);
-      });
+      starting = true;
+      try {
+        const { platform, deviceId } = await ctx.device();
+        const source = opts.source ?? defaultSource(platform);
+        const { createProfiler } = await import("./index.js");
+        const profiler = createProfiler(profilerOptions(source, opts, ctx, platform, deviceId));
+        await profiler.start();
+        active = profiler;
+        // A flow that ends without stop() must not leave xctrace or perfetto running.
+        ctx.registerCleanup?.(async () => {
+          if (active !== profiler) return;
+          active = undefined;
+          await profiler.stop().then(ignoreBestEffortFailure, ignoreBestEffortFailure);
+        });
+      } finally {
+        starting = false;
+      }
     },
     async stop() {
       const profiler = active;
