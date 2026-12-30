@@ -127,6 +127,8 @@ function throwIfFlowAborted<T extends string, R extends string>(ctx: FlowContext
  */
 interface SuiteAfterAllController {
   setExpectedRunCount(count: number, platform?: string): void;
+  beginManagedRun(platform: string): void;
+  settleFlow(flow: object, platform: string): Promise<void>;
 }
 
 const suiteAfterAllControllers = new WeakMap<object, SuiteAfterAllController>();
@@ -159,6 +161,35 @@ export function reconcileSuiteAfterAllCounts(
   for (const [ctrl, count] of counts) {
     ctrl.setExpectedRunCount(count, platform);
   }
+}
+
+/**
+ * Switch selected suites into runner-managed teardown mode for `platform` so
+ * `afterAll` runs only after final flow outcomes settle (post-retries), while
+ * `afterEach` continues running per attempt.
+ */
+export function beginManagedSuiteLifecycle(
+  flows: readonly ReconcilableSuiteFlow[],
+  platform: string,
+): void {
+  const seen = new Set<SuiteAfterAllController>();
+  for (const flow of flows) {
+    const ctrl = suiteAfterAllControllers.get(flow);
+    if (!ctrl || seen.has(ctrl)) continue;
+    seen.add(ctrl);
+    ctrl.beginManagedRun(platform);
+  }
+}
+
+/**
+ * Mark a flow's final outcome (after all retries or skips) for `platform`.
+ * Fires the suite's `afterAll` hooks once when every selected runnable flow
+ * in that suite has settled.
+ */
+export async function settleSuiteFlow(flow: object, platform: string): Promise<void> {
+  const ctrl = suiteAfterAllControllers.get(flow);
+  if (!ctrl) return;
+  await ctrl.settleFlow(flow, platform);
 }
 
 interface SerialGroupCounter {
@@ -311,27 +342,73 @@ export function suite<T extends string = string, R extends string = string>(
 
   interface SuiteLifecycle {
     beforeAllPromise?: Promise<void> | undefined;
+    afterAllPromise?: Promise<void> | undefined;
     completedFlows: Set<object>;
+    settledFlows: Set<object>;
+    managed: boolean;
+    lastCtx?: FlowContext<T, R> | undefined;
   }
   const lifecycles = new Map<string, SuiteLifecycle>();
   const lifecycleFor = (platform: string): SuiteLifecycle => {
     const existing = lifecycles.get(platform);
     if (existing) return existing;
-    const created: SuiteLifecycle = { completedFlows: new Set<object>() };
+    const created: SuiteLifecycle = {
+      completedFlows: new Set<object>(),
+      settledFlows: new Set<object>(),
+      managed: false,
+    };
     lifecycles.set(platform, created);
     return created;
   };
   let defaultExpectedRunCount = rawFlows.filter((f) => !f.config.skip && !f.config.fixme).length;
   const expectedRunCounts = new Map<string, number>();
+  const entryByFlowDef = new WeakMap<object, object>();
   const controller: SuiteAfterAllController = {
     setExpectedRunCount(count: number, platform?: string) {
       if (platform === undefined) {
         defaultExpectedRunCount = count;
-        for (const lifecycle of lifecycles.values()) lifecycle.completedFlows.clear();
+        for (const lifecycle of lifecycles.values()) {
+          lifecycle.completedFlows.clear();
+          lifecycle.settledFlows.clear();
+          lifecycle.afterAllPromise = undefined;
+          lifecycle.lastCtx = undefined;
+        }
         return;
       }
       expectedRunCounts.set(platform, count);
-      lifecycles.get(platform)?.completedFlows.clear();
+      const lifecycle = lifecycles.get(platform);
+      if (lifecycle) {
+        lifecycle.completedFlows.clear();
+        lifecycle.settledFlows.clear();
+        lifecycle.afterAllPromise = undefined;
+        lifecycle.lastCtx = undefined;
+      }
+    },
+    beginManagedRun(platform: string) {
+      const lifecycle = lifecycleFor(platform);
+      lifecycle.managed = true;
+      lifecycle.beforeAllPromise = undefined;
+      lifecycle.afterAllPromise = undefined;
+      lifecycle.completedFlows.clear();
+      lifecycle.settledFlows.clear();
+      lifecycle.lastCtx = undefined;
+    },
+    async settleFlow(flow: object, platform: string) {
+      const lifecycle = lifecycles.get(platform);
+      if (!lifecycle || !lifecycle.managed) return;
+      const entry = entryByFlowDef.get(flow) ?? flow;
+      lifecycle.settledFlows.add(entry);
+      const expectedRunCount = expectedRunCounts.get(platform) ?? defaultExpectedRunCount;
+      if (
+        lifecycle.settledFlows.size >= Math.max(1, expectedRunCount) &&
+        afterAllHooks.length > 0 &&
+        lifecycle.lastCtx !== undefined
+      ) {
+        if (!lifecycle.afterAllPromise) {
+          lifecycle.afterAllPromise = runHooksSequentially(afterAllHooks, lifecycle.lastCtx);
+        }
+        await lifecycle.afterAllPromise;
+      }
     },
   };
 
@@ -339,6 +416,7 @@ export function suite<T extends string = string, R extends string = string>(
     const innerFn = entry.fn;
     const wrappedFn: FlowFn<T, R> = async (ctx) => {
       const lifecycle = lifecycleFor(ctx.platform);
+      lifecycle.lastCtx = ctx;
       let flowError: unknown;
       let threw = false;
       let beforeEachStarted = false;
@@ -370,13 +448,18 @@ export function suite<T extends string = string, R extends string = string>(
         try {
           if (beforeEachStarted) await runHooksSequentially(afterEachHooks, ctx);
         } finally {
-          lifecycle.completedFlows.add(entry);
-          const expectedRunCount = expectedRunCounts.get(ctx.platform) ?? defaultExpectedRunCount;
-          if (
-            lifecycle.completedFlows.size >= Math.max(1, expectedRunCount) &&
-            afterAllHooks.length > 0
-          ) {
-            await runHooksSequentially(afterAllHooks, ctx);
+          if (!lifecycle.managed) {
+            lifecycle.completedFlows.add(entry);
+            const expectedRunCount = expectedRunCounts.get(ctx.platform) ?? defaultExpectedRunCount;
+            if (
+              lifecycle.completedFlows.size >= Math.max(1, expectedRunCount) &&
+              afterAllHooks.length > 0
+            ) {
+              if (!lifecycle.afterAllPromise) {
+                lifecycle.afterAllPromise = runHooksSequentially(afterAllHooks, ctx);
+              }
+              await lifecycle.afterAllPromise;
+            }
           }
         }
       }
@@ -386,6 +469,7 @@ export function suite<T extends string = string, R extends string = string>(
     const flowDef: FlowDefinition<T, R> = Object.assign({}, entry, {
       fn: wrappedFn,
     });
+    entryByFlowDef.set(flowDef, entry);
     suiteAfterAllControllers.set(flowDef, controller);
     return flowDef;
   });

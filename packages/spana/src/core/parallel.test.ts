@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { Effect } from "effect";
 import { DriverError } from "../errors.js";
 import type { FlowDefinition } from "../api/flow.js";
+import { suite } from "../api/suite.js";
 import type { RawDriverService } from "../drivers/raw-driver.js";
 import type { DeviceInfo } from "../schemas/device.js";
 import { runParallel } from "./parallel.js";
@@ -297,5 +298,75 @@ describe("runParallel", () => {
       onFlowStart: (name) => startOrder.push(name),
     });
     expect(startOrder).toEqual(["slow", "medium", "fast", "unknown"]);
+  });
+
+  test("defers suite afterAll until after retries settle in parallel mode", async () => {
+    const events: string[] = [];
+    let fixtureOpen = false;
+    let lastFlowAttempts = 0;
+
+    const flows = suite("Parallel retry keeps fixture", (s) => {
+      s.beforeAll(async () => {
+        fixtureOpen = true;
+        events.push("beforeAll");
+      });
+      s.afterEach(async () => {
+        events.push(`afterEach:open=${fixtureOpen}`);
+      });
+      s.afterAll(async () => {
+        fixtureOpen = false;
+        events.push("afterAll");
+      });
+      s.flow("stable", async () => {
+        events.push(`stable:open=${fixtureOpen}`);
+        if (!fixtureOpen) throw new Error("fixture closed early");
+      });
+      s.flow("flaky-last", async () => {
+        lastFlowAttempts += 1;
+        events.push(`flaky:${lastFlowAttempts}:open=${fixtureOpen}`);
+        if (!fixtureOpen) throw new Error("fixture closed early");
+        if (lastFlowAttempts === 1) throw new Error("transient failure");
+      });
+    });
+
+    const result = await runParallel({
+      workers: [
+        {
+          id: "worker-a",
+          name: "A",
+          driver: createDriver("worker-a"),
+          engineConfig: {
+            appId: "com.example.app",
+            platform: "android",
+            autoLaunch: false,
+            coordinatorConfig: {
+              parse: () => ({ bounds: { x: 0, y: 0, width: 1, height: 1 }, children: [] }),
+            },
+          },
+        },
+        {
+          id: "worker-b",
+          name: "B",
+          driver: createDriver("worker-b"),
+          engineConfig: {
+            appId: "com.example.app",
+            platform: "android",
+            autoLaunch: false,
+            coordinatorConfig: {
+              parse: () => ({ bounds: { x: 0, y: 0, width: 1, height: 1 }, children: [] }),
+            },
+          },
+        },
+      ],
+      flows,
+      retries: 1,
+    });
+
+    expect(result.passed).toBe(2);
+    expect(result.flaky).toBe(1);
+    expect(events.filter((e) => e === "beforeAll")).toHaveLength(1);
+    expect(events.filter((e) => e === "afterAll")).toHaveLength(1);
+    expect(events.at(-1)).toBe("afterAll");
+    expect(events.filter((e) => e.startsWith("afterEach:"))).toHaveLength(3);
   });
 });

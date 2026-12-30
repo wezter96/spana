@@ -2,7 +2,11 @@ import { Predicate } from "effect";
 import { ifDefined, ifTruthy } from "./compact.js";
 import type { RawDriverService } from "../drivers/raw-driver.js";
 import type { FlowDefinition } from "../api/flow.js";
-import { reconcileSuiteAfterAllCounts } from "../api/suite.js";
+import {
+  beginManagedSuiteLifecycle,
+  reconcileSuiteAfterAllCounts,
+  settleSuiteFlow,
+} from "../api/suite.js";
 import { createPromiseApp } from "../api/app.js";
 import { createPromiseExpect } from "../api/expect.js";
 import type { Platform } from "../schemas/selector.js";
@@ -144,15 +148,24 @@ function makeBailSkipResult(
   return base;
 }
 
-function emitBailSkips(
+async function settleSuiteFlowSafely(flow: FlowDefinition, platform: Platform): Promise<void> {
+  try {
+    await settleSuiteFlow(flow, platform);
+  } catch (hookError) {
+    console.warn(`afterAll hook failed: ${formatError(hookError)}`);
+  }
+}
+
+async function emitBailSkips(
   flows: FlowDefinition[],
   platform: Platform,
   includeTags: boolean,
   results: TestResult[],
   onResult?: (result: TestResult) => void,
-): void {
+): Promise<void> {
   for (const flow of flows) {
     pushAndNotify(makeBailSkipResult(flow, platform, includeTags), results, onResult);
+    await settleSuiteFlowSafely(flow, platform);
   }
 }
 
@@ -323,11 +336,13 @@ async function executeSingleFlow(ctx: SingleWorkerContext, flow: FlowDefinition)
   const sg = flow.config.serialGroup;
   if (sg && ctx.failedSerialGroups.has(sg)) {
     pushAndNotify(makeSerialGroupSkip(flow, ctx.platform), ctx.results, ctx.options?.onResult);
+    await settleSuiteFlowSafely(flow, ctx.platform);
     return;
   }
   const skip = getFlowSkip(flow, ctx.platform);
   if (skip) {
     pushAndNotify(skip, ctx.results, ctx.options?.onResult);
+    await settleSuiteFlowSafely(flow, ctx.platform);
     return;
   }
   await ctx.workerHooks.start();
@@ -342,6 +357,7 @@ async function executeSingleFlow(ctx: SingleWorkerContext, flow: FlowDefinition)
     ctx.shouldBail,
   );
   pushAndNotify(result, ctx.results, ctx.options?.onResult);
+  await settleSuiteFlowSafely(flow, ctx.platform);
   if (result.status === "failed") {
     if (sg) ctx.failedSerialGroups.add(sg);
     ctx.noteFailure();
@@ -362,6 +378,7 @@ async function runClaimedUnit(
         ctx.results,
         ctx.options?.onResult,
       );
+      await settleSuiteFlowSafely(flow, ctx.platform);
       continue;
     }
     await executeSingleFlow(ctx, flow);
@@ -434,7 +451,7 @@ async function runSerialFlowsMode(
   ctx.expected.push(...platformFlows);
   for (const [index, flow] of platformFlows.entries()) {
     if (ctx.shouldBail()) {
-      emitBailSkips(
+      await emitBailSkips(
         platformFlows.slice(index),
         ctx.platform,
         true,
@@ -476,10 +493,10 @@ async function executeSingleWorkerLoop(
   }
 }
 
-function reconcilePlatformMissingResults(
+async function reconcilePlatformMissingResults(
   ctx: SingleWorkerContext,
   stopError: string | undefined,
-): void {
+): Promise<void> {
   const missing = missingResults(
     ctx.expected.map((flow) => ({ flow, platform: ctx.platform })),
     ctx.results,
@@ -491,6 +508,12 @@ function reconcilePlatformMissingResults(
   warnMissing(`${ctx.platform} run`, missing);
   for (const m of missing) {
     pushAndNotify(m, ctx.results, ctx.options?.onResult);
+  }
+  const missingNames = new Set(missing.map((m) => m.name));
+  for (const flow of ctx.expected) {
+    if (missingNames.has(flow.name)) {
+      await settleSuiteFlowSafely(flow, ctx.platform);
+    }
   }
   if (missing.length > 0) ctx.noteFailure(missing.length);
 }
@@ -509,10 +532,14 @@ async function runPlatform(
   const options = wrapReporterOptions(rawOptions);
   const results: TestResult[] = [];
   const platformFlows = filterPlatformFlows(flows, platform);
+  const hasRemoteQueue = Boolean(options?.claimNextWorkUnit || options?.claimNextFlow);
   reconcileSuiteAfterAllCounts(platformFlows, platform);
+  if (!hasRemoteQueue) {
+    beginManagedSuiteLifecycle(platformFlows, platform);
+  }
 
   if (shouldBail()) {
-    emitBailSkips(platformFlows, platform, false, results, options?.onResult);
+    await emitBailSkips(platformFlows, platform, false, results, options?.onResult);
     return { results };
   }
 
@@ -575,7 +602,7 @@ async function runPlatform(
 
   const stopError = await executeSingleWorkerLoop(ctx, platformFlows);
   await workerHooks.finish();
-  reconcilePlatformMissingResults(ctx, stopError);
+  await reconcilePlatformMissingResults(ctx, stopError);
   await runAfterAllHook(hooks, isChildWorkerProcess, createHookContext, results);
   return { results };
 }

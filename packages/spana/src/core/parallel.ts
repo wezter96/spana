@@ -2,6 +2,12 @@ import { ifDefined, ifTruthy } from "./compact.js";
 import { DriverError } from "../errors.js";
 import { runEffectPromise } from "../effect/runtime.js";
 import type { FlowDefinition } from "../api/flow.js";
+import {
+  beginManagedSuiteLifecycle,
+  reconcileSuiteAfterAllCounts,
+  settleSuiteFlow,
+} from "../api/suite.js";
+import { formatError } from "../errors.js";
 import { Cause, Duration, Effect, Predicate } from "effect";
 import type { RawDriverService } from "../drivers/raw-driver.js";
 import type { TestResult, EngineConfig } from "./engine.js";
@@ -204,6 +210,17 @@ function isBailed(state: ParallelRunState): boolean {
   return state.config.bail !== undefined && state.failureCount >= state.config.bail;
 }
 
+async function settleSuiteFlowSafely(
+  flow: FlowDefinition,
+  platform: EngineConfig["platform"],
+): Promise<void> {
+  try {
+    await settleSuiteFlow(flow, platform);
+  } catch (hookError) {
+    console.warn(`afterAll hook failed: ${formatError(hookError)}`);
+  }
+}
+
 function executeFlowWithRetries(
   flow: FlowDefinition,
   worker: DeviceWorkerConfig,
@@ -215,6 +232,7 @@ function executeFlowWithRetries(
     const skip = getFlowSkip(flow, workerEngineConfig.platform);
     if (skip) {
       recordCompletedFlow(state, skip, worker.name);
+      yield* tryAsDriverEffect(() => settleSuiteFlowSafely(flow, workerEngineConfig.platform));
       return skip;
     }
     const flowRetries = flow.config.retries ?? state.retries;
@@ -244,6 +262,7 @@ function executeFlowWithRetries(
       state.failureCount++;
     }
     recordCompletedFlow(state, result, worker.name);
+    yield* tryAsDriverEffect(() => settleSuiteFlowSafely(flow, workerEngineConfig.platform));
     return result;
   });
 }
@@ -272,6 +291,9 @@ function executeWorkUnit(
               buildSerialSkipResult(flow, workerEngineConfig.platform),
               worker.name,
             );
+            yield* tryAsDriverEffect(() =>
+              settleSuiteFlowSafely(flow, workerEngineConfig.platform),
+            );
             return;
           }
           if (isBailed(state)) {
@@ -279,6 +301,9 @@ function executeWorkUnit(
               state,
               buildBailSkipResult(flow, workerEngineConfig.platform),
               worker.name,
+            );
+            yield* tryAsDriverEffect(() =>
+              settleSuiteFlowSafely(flow, workerEngineConfig.platform),
             );
             return;
           }
@@ -392,10 +417,10 @@ function runSingleWorker(
   });
 }
 
-function markRemainingBailedUnits(
+async function markRemainingBailedUnits(
   state: ParallelRunState,
   primaryWorker: DeviceWorkerConfig | undefined,
-): void {
+): Promise<void> {
   if (!primaryWorker) return;
   for (const unit of state.scheduler.takeRemaining()) {
     for (const flow of unit) {
@@ -404,16 +429,17 @@ function markRemainingBailedUnits(
         buildBailSkipResult(flow, primaryWorker.engineConfig.platform),
         primaryWorker.name,
       );
+      await settleSuiteFlowSafely(flow, primaryWorker.engineConfig.platform);
     }
   }
 }
 
-function reconcileMissingResults(
+async function reconcileMissingResults(
   state: ParallelRunState,
   primaryWorker: DeviceWorkerConfig | undefined,
   hasRemoteQueue: boolean,
   workUnits: FlowDefinition[][],
-): void {
+): Promise<void> {
   if (!primaryWorker) return;
   const workerOf = new Map<object, string>(state.expected.map((e) => [e.flow, e.workerName]));
   const missing = missingResults(
@@ -448,6 +474,13 @@ function reconcileMissingResults(
   for (const m of missing) {
     state.failureCount++;
     recordCompletedFlow(state, m, primaryWorker.name);
+  }
+  const missingNames = new Set(missing.map((m) => m.name));
+  const candidates = hasRemoteQueue ? state.expected.map((e) => e.flow) : workUnits.flat();
+  for (const flow of candidates) {
+    if (missingNames.has(flow.name)) {
+      await settleSuiteFlowSafely(flow, primaryWorker.engineConfig.platform);
+    }
   }
 }
 
@@ -499,19 +532,25 @@ export async function runParallel(config: ParallelRunnerConfig): Promise<Paralle
     failureCount: 0,
   };
 
+  const primaryWorker = config.workers[0];
+  if (!hasRemoteQueue && primaryWorker) {
+    const platform = primaryWorker.engineConfig.platform;
+    reconcileSuiteAfterAllCounts(focusedFlows, platform);
+    beginManagedSuiteLifecycle(focusedFlows, platform);
+  }
+
   const workerResults = await runEffectPromise(
     Effect.forEach(config.workers, (worker, localIdx) => runSingleWorker(worker, localIdx, state), {
       concurrency: Math.max(1, config.workers.length),
     }).pipe(Effect.ensuring(Effect.sync(() => scheduler.close()))),
   );
 
-  const primaryWorker = config.workers[0];
   let bailedOut = false;
   if (!hasRemoteQueue && isBailed(state)) {
     bailedOut = true;
-    markRemainingBailedUnits(state, primaryWorker);
+    await markRemainingBailedUnits(state, primaryWorker);
   }
 
-  reconcileMissingResults(state, primaryWorker, hasRemoteQueue, workUnits);
+  await reconcileMissingResults(state, primaryWorker, hasRemoteQueue, workUnits);
   return summarizeParallelResult(state.results, start, bailedOut, workerResults);
 }
