@@ -276,30 +276,40 @@ function findNativeLibraryPath(): string | null {
 }
 
 function parseRawXmlNode(raw: Schema.Json): NativeXmlRawNode | null {
-  if (!isJsonObject(raw)) return null;
-  const tagName = raw["tagName"];
-  if (typeof tagName !== "string") return null;
+  if (!isJsonObject(raw) || typeof raw["tagName"] !== "string") return null;
+  const root: NativeXmlRawNode = { tagName: raw["tagName"], attrs: {}, children: [] };
+  const pending: Array<{ raw: Schema.JsonObject; node: NativeXmlRawNode }> = [{ raw, node: root }];
 
-  const attrs: Record<string, string> = {};
-  const rawAttrs = raw["attrs"];
-  if (isJsonObject(rawAttrs)) {
-    for (const [k, v] of Object.entries(rawAttrs)) {
-      if (typeof v === "string") attrs[k] = v;
+  while (pending.length > 0) {
+    const frame = pending.pop();
+    if (!frame) break;
+    const rawAttrs = frame.raw["attrs"];
+    if (isJsonObject(rawAttrs)) {
+      for (const [key, value] of Object.entries(rawAttrs)) {
+        if (typeof value === "string") {
+          Object.defineProperty(frame.node.attrs, key, {
+            value,
+            enumerable: true,
+            writable: true,
+            configurable: true,
+          });
+        }
+      }
+    }
+
+    const rawChildren = frame.raw["children"];
+    if (!Array.isArray(rawChildren)) continue;
+    for (const child of rawChildren) {
+      if (!isJsonObject(child) || typeof child["tagName"] !== "string") continue;
+      const node: NativeXmlRawNode = { tagName: child["tagName"], attrs: {}, children: [] };
+      frame.node.children.push(node);
+      pending.push({ raw: child, node });
     }
   }
-
-  const children: NativeXmlRawNode[] = [];
-  const rawChildren = raw["children"];
-  if (Array.isArray(rawChildren)) {
-    for (const c of rawChildren) {
-      const parsed = parseRawXmlNode(c);
-      if (parsed) children.push(parsed);
-    }
-  }
-  return { tagName, attrs, children };
+  return root;
 }
 
-function decodeNativeXmlJson(jsonStr: string): NativeXmlRawNode[] {
+export function decodeNativeXmlJson(jsonStr: string): NativeXmlRawNode[] {
   const decoded = Schema.decodeOption(JsonFromString)(jsonStr);
   if (Option.isNone(decoded) || !Array.isArray(decoded.value)) return [];
   const out: NativeXmlRawNode[] = [];
