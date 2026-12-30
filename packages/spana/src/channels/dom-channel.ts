@@ -1,4 +1,5 @@
 import { Predicate } from "effect";
+import { parse } from "acorn";
 import { ifDefined, whenObj } from "../core/compact.js";
 import type { Element, Bounds } from "../schemas/element.js";
 import type { Selector } from "../schemas/selector.js";
@@ -408,172 +409,35 @@ export function serializeEvaluateArg(val: unknown, seen: WeakSet<object> = new W
   return "undefined";
 }
 
-function skipLineComment(code: string, start: number): number {
-  let idx = start + 2;
-  while (idx < code.length && code.charAt(idx) !== "\n") idx++;
-  return idx;
-}
-
-function skipBlockComment(code: string, start: number): number {
-  let idx = start + 2;
-  while (idx + 1 < code.length && !(code.charAt(idx) === "*" && code.charAt(idx + 1) === "/")) {
-    idx++;
-  }
-  return idx + 1;
-}
-
-function skipStringLiteral(code: string, start: number, quote: string): number {
-  let idx = start + 1;
-  while (idx < code.length) {
-    const cur = code.charAt(idx);
-    if (cur === "\\") {
-      idx += 2;
-      continue;
-    }
-    if (cur === quote) break;
-    idx++;
-  }
-  return idx;
-}
-
-function skipRegexLiteral(code: string, start: number): number {
-  let inClass = false;
-  for (let idx = start + 1; idx < code.length; idx++) {
-    const cur = code.charAt(idx);
-    if (cur === "\\") {
-      idx++;
-    } else if (cur === "[" && !inClass) {
-      inClass = true;
-    } else if (cur === "]" && inClass) {
-      inClass = false;
-    } else if (cur === "/" && !inClass) {
-      idx++;
-      while (/[a-z]/i.test(code.charAt(idx))) idx++;
-      return idx - 1;
-    } else if (cur === "\n" || cur === "\r" || cur === "\u2028" || cur === "\u2029") {
-      return idx - 1;
-    }
-  }
-  return code.length;
-}
-
-function isIdentChar(ch: string): boolean {
-  return ch.length > 0 && /[A-Za-z0-9_$]/.test(ch);
-}
-
-function bracketDepthDelta(ch: string): number {
-  if (ch === "{" || ch === "(" || ch === "[") return 1;
-  if (ch === "}" || ch === ")" || ch === "]") return -1;
-  return 0;
+interface ScriptAnalysis {
+  hasTopLevelReturn: boolean;
+  expressionStart: number;
+  expressionEnd: number;
 }
 
 /**
- * Detect whether a JS snippet contains a top-level `return` outside string literals,
- * template literals, comments, regex literals, and nested blocks/parentheses.
- * Prevents string literals like `"Download the VAT return (file)"` inside serialized selectors
- * from being mistaken for a bare function body needing `(function(){ ... })()` wrapping.
+ * Analyze a user script with a real JavaScript parser. Regex/division ambiguity, comments,
+ * template interpolation, and string escapes are grammar-sensitive and cannot be scanned
+ * reliably with delimiter heuristics.
  */
-function skipCommentOrLiteral(code: string, index: number, ch: string): number | null {
-  if (ch === "/" && code.charAt(index + 1) === "/") {
-    return skipLineComment(code, index);
-  }
-  if (ch === "/" && code.charAt(index + 1) === "*") {
-    return skipBlockComment(code, index);
-  }
-  if (ch === '"' || ch === "'" || ch === "`") {
-    return skipStringLiteral(code, index, ch);
-  }
-  return null;
-}
-
-interface ScriptAnalysis {
-  hasTopLevelReturn: boolean;
-  topLevelSemicolonCount: number;
-  trailingSemicolonIndex: number;
-  significantEnd: number;
-}
-
-function regexCanFollowWord(word: string): boolean {
-  return /^(?:return|throw|case|yield|await|typeof|void|delete|in|of)$/.test(word);
-}
-
-function regexCanFollowPunctuation(ch: string): boolean {
-  return "=(:,!&|?{}[+*%~<>^-;".includes(ch);
-}
-
 function analyzeScript(code: string): ScriptAnalysis {
-  let depth = 0;
-  let canRegex = true;
-  let afterDot = false;
-  let topLevelSemicolonCount = 0;
-  let trailingSemicolonIndex = -1;
-  let significantEnd = 0;
-  const analysis = (hasTopLevelReturn: boolean): ScriptAnalysis => ({
-    hasTopLevelReturn,
-    topLevelSemicolonCount,
-    trailingSemicolonIndex,
-    significantEnd,
-  });
-  const breakTrailingSemicolon = () => {
-    if (depth === 0 && topLevelSemicolonCount > 0) trailingSemicolonIndex = -1;
-  };
-
-  for (let i = 0; i < code.length; i++) {
-    const ch = code.charAt(i);
-    if (/\s/.test(ch)) continue;
-    if (ch === "/" && (code.charAt(i + 1) === "/" || code.charAt(i + 1) === "*")) {
-      // Comments are whitespace for regex context: operators inside them must not leak out.
-      i = skipCommentOrLiteral(code, i, ch) ?? i;
-      continue;
-    }
-    if (ch === '"' || ch === "'" || ch === "`") {
-      breakTrailingSemicolon();
-      i = skipStringLiteral(code, i, ch);
-      significantEnd = Math.min(i + 1, code.length);
-      canRegex = false;
-      afterDot = false;
-      continue;
-    }
-    if (ch === "/" && canRegex) {
-      breakTrailingSemicolon();
-      i = skipRegexLiteral(code, i);
-      significantEnd = Math.min(i + 1, code.length);
-      canRegex = false;
-      afterDot = false;
-      continue;
-    }
-    if (isIdentChar(ch)) {
-      breakTrailingSemicolon();
-      let end = i + 1;
-      while (isIdentChar(code.charAt(end))) end++;
-      const word = code.slice(i, end);
-      if (depth === 0 && word === "return" && !afterDot) return analysis(true);
-      canRegex = regexCanFollowWord(word);
-      afterDot = false;
-      significantEnd = end;
-      i = end - 1;
-      continue;
-    }
-
-    const delta = bracketDepthDelta(ch);
-    if (depth === 0 && ch === ";") {
-      topLevelSemicolonCount++;
-      trailingSemicolonIndex = i;
-    } else {
-      breakTrailingSemicolon();
-    }
-    if (delta !== 0) depth = Math.max(0, depth + delta);
-
-    if ((ch === "+" || ch === "-") && code.charAt(i + 1) === ch) {
-      i++;
-      canRegex = false;
-    } else {
-      canRegex = regexCanFollowPunctuation(ch);
-    }
-    significantEnd = i + 1;
-    afterDot = ch === ".";
+  try {
+    const program = parse(code, {
+      ecmaVersion: "latest",
+      allowReturnOutsideFunction: true,
+      allowAwaitOutsideFunction: true,
+    });
+    const onlyStatement = program.body.length === 1 ? program.body[0] : undefined;
+    return {
+      hasTopLevelReturn: program.body.some((statement) => statement.type === "ReturnStatement"),
+      expressionStart:
+        onlyStatement?.type === "ExpressionStatement" ? onlyStatement.expression.start : -1,
+      expressionEnd:
+        onlyStatement?.type === "ExpressionStatement" ? onlyStatement.expression.end : -1,
+    };
+  } catch {
+    return { hasTopLevelReturn: false, expressionStart: -1, expressionEnd: -1 };
   }
-  return analysis(false);
 }
 
 /**
@@ -600,34 +464,28 @@ export function buildEvaluateExpression(
   return script;
 }
 
-function startsWithStatementKeyword(source: string): boolean {
-  const match = /^\s*([A-Za-z_$][A-Za-z0-9_$]*)/.exec(source);
-  return (
-    match !== null &&
-    /^(?:break|case|catch|class|const|continue|debugger|do|export|finally|for|function|if|import|let|switch|throw|try|var|while|with)$/.test(
-      match[1] ?? "",
-    )
-  );
+/**
+ * Build an expression suitable for hosts (WebDriver and frame invocations) that execute a
+ * function body rather than a top-level JavaScript program. Statement-only scripts become an
+ * IIFE, while expressions retain their value.
+ */
+export function buildEmbeddedEvaluateExpression(
+  script: string | ((...args: never[]) => unknown),
+  args: unknown[] = [],
+): string {
+  if (typeof script === "function") return buildEvaluateExpression(script, args);
+  const trimmed = script.trim();
+  const analysis = analyzeScript(trimmed);
+  if (analysis.hasTopLevelReturn) return buildEvaluateExpression(trimmed, args);
+  if (analysis.expressionStart >= 0) {
+    return trimmed.slice(analysis.expressionStart, analysis.expressionEnd);
+  }
+  const serializedArgs = args.map((a) => serializeEvaluateArg(a)).join(", ");
+  return `(function(){ ${trimmed} })(${serializedArgs})`;
 }
 
 function buildFrameStringInvocation(script: string): string {
-  const analysis = analyzeScript(script);
-  if (analysis.hasTopLevelReturn) {
-    return `(function(document, window){ ${script} })(fDoc, fWin)`;
-  }
-  const hasSimpleTrailingSemicolon =
-    analysis.topLevelSemicolonCount === 1 && analysis.trailingSemicolonIndex >= 0;
-  const expression = hasSimpleTrailingSemicolon
-    ? script.slice(0, analysis.trailingSemicolonIndex)
-    : script.slice(0, analysis.significantEnd);
-  const isExpression =
-    expression.trim().length > 0 &&
-    !expression.trimStart().startsWith("{") &&
-    !startsWithStatementKeyword(expression);
-  if (analysis.topLevelSemicolonCount === 0 || (hasSimpleTrailingSemicolon && isExpression)) {
-    return `(function(document, window){ return (${expression}); })(fDoc, fWin)`;
-  }
-  return `(function(document, window){ ${script} })(fDoc, fWin)`;
+  return `(function(document, window){ return (${buildEmbeddedEvaluateExpression(script)}); })(fDoc, fWin)`;
 }
 
 /**

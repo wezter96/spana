@@ -479,6 +479,15 @@ describe("Safari WebDriver standalone driver", () => {
     };
     expect(await runEffectPromise(driver.evaluate<number>("1 + 1"))).toBe(2);
 
+    const syncScripts: string[] = [];
+    mock.state.onSyncScript = (script) => {
+      syncScripts.push(script);
+      return script.includes("document.title") ? "the-title" : undefined;
+    };
+    expect(await runEffectPromise(driver.evaluate<string>("document.title;"))).toBe("the-title");
+    expect(syncScripts[0]).toBe("return (document.title);");
+    delete mock.state.onSyncScript;
+
     mock.state.onAsyncScript = () => ({ __spanaAsyncOk: true, value: "resolved-value" });
     expect(await runEffectPromise(driver.evaluate<string>("async () => 'resolved-value'"))).toBe(
       "resolved-value",

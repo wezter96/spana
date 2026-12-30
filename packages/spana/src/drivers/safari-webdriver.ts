@@ -11,7 +11,7 @@ import {
   buildDomWaitForHiddenScript,
   buildDomWaitForMatchScript,
   buildDomWaitForSelectorScript,
-  buildEvaluateExpression,
+  buildEmbeddedEvaluateExpression,
   buildInjectedCallScript,
   SPANA_INJECTED_RUNTIME_SCRIPT,
   SPANA_RUNTIME_MISSING_SENTINEL,
@@ -861,7 +861,7 @@ export function createSafariWebDriver(
         script: string | ((...args: never[]) => T),
         ...args: unknown[]
       ): Promise<T> => {
-        const expr = buildEvaluateExpression(script, args);
+        const expr = buildEmbeddedEvaluateExpression(script, args);
         if (isLikelyAsyncScript(script)) {
           return uncheckedCast<T>(await client.executeAsync(expr));
         }

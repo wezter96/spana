@@ -4,6 +4,7 @@ import vm from "node:vm";
 import { uncheckedCast } from "../core/unchecked-generic.js";
 import {
   buildDomFrameEvaluateScript,
+  buildEmbeddedEvaluateExpression,
   buildEvaluateExpression,
   domMatchToElement,
   serializeEvaluateArg,
@@ -173,6 +174,35 @@ describe("DOM channel serialization laws", () => {
     ]) {
       expect(buildEvaluateExpression(source)).toBe(source);
     }
+  });
+
+  test("division after a return property does not hide explicit returns", () => {
+    const source = "obj.return / 2; return x;";
+    expect(buildEvaluateExpression(source)).toBe(`(function(){ ${source} })()`);
+  });
+
+  test("nested templates with URL comments remain intact in frame scripts", () => {
+    for (const source of [
+      "`outer ${`https://example.com`}`;",
+      "`outer ${`https://example.com`} tail` // done",
+    ]) {
+      const frame = buildDomFrameEvaluateScript({ css: "iframe" }, source);
+      expect(() => new vm.Script(frame)).not.toThrow();
+      expect(buildEmbeddedEvaluateExpression(source)).toContain("https://example.com");
+    }
+    const nestedAssignment = "const url = `https://${`nested`}`; url;";
+    expect(
+      () => new vm.Script(buildDomFrameEvaluateScript({ css: "iframe" }, nestedAssignment)),
+    ).not.toThrow();
+    expect(buildEmbeddedEvaluateExpression(nestedAssignment)).toContain("https://${`nested`}");
+  });
+
+  test("embedded evaluation preserves expression values and wraps statement bodies", () => {
+    expect(buildEmbeddedEvaluateExpression("document.title;")).toBe("document.title");
+    expect(buildEmbeddedEvaluateExpression("document.title // done")).toBe("document.title");
+    expect(buildEmbeddedEvaluateExpression("const a = 1; a + 2;")).toBe(
+      "(function(){ const a = 1; a + 2; })()",
+    );
   });
 
   test("top-level returns outside comments and literals still wrap statements", () => {
