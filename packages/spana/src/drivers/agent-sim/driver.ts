@@ -119,6 +119,13 @@ async function withTempDir<T>(fn: (dir: string) => Promise<T>): Promise<T> {
   }
 }
 
+function finiteGestureValue(value: number): number {
+  if (!Number.isFinite(value)) {
+    throw new Error("agent-sim gesture coordinates and durations must be finite");
+  }
+  return value;
+}
+
 function agentSimEffect<A>(label: string, fn: () => Promise<A>): Effect.Effect<A, DriverError> {
   return Effect.tryPromise({
     try: fn,
@@ -277,8 +284,10 @@ function buildAgentSimService(state: AgentSimState): RawDriverService {
     }),
 
     tapAtCoordinate: (x, y) =>
-      agentSimEffect("tap", () =>
-        withSimHidFallback(
+      agentSimEffect("tap", () => {
+        finiteGestureValue(x);
+        finiteGestureValue(y);
+        return withSimHidFallback(
           state,
           (hid) =>
             hid.tap(x, y, state.screenSize.width, state.screenSize.height, {
@@ -287,12 +296,14 @@ function buildAgentSimService(state: AgentSimState): RawDriverService {
           async () => {
             await run(["tap", String(Math.round(x)), String(Math.round(y))]);
           },
-        ),
-      ),
+        );
+      }),
 
     doubleTapAtCoordinate: (x, y) =>
-      agentSimEffect("doubleTap", () =>
-        withSimHidFallback(
+      agentSimEffect("doubleTap", () => {
+        finiteGestureValue(x);
+        finiteGestureValue(y);
+        return withSimHidFallback(
           state,
           async (hid) => {
             const tapOpts = { orientation: state.currentOrientation };
@@ -307,11 +318,14 @@ function buildAgentSimService(state: AgentSimState): RawDriverService {
             await sleep(50);
             await run(["tap", rx, ry]);
           },
-        ),
-      ),
+        );
+      }),
 
     longPressAtCoordinate: (x, y, durationMs) =>
       agentSimEffect("longPress", () => {
+        finiteGestureValue(x);
+        finiteGestureValue(y);
+        finiteGestureValue(durationMs);
         const holdMs = Math.max(80, Math.round(durationMs));
         return withSimHidFallback(
           state,
@@ -333,8 +347,13 @@ function buildAgentSimService(state: AgentSimState): RawDriverService {
       }),
 
     swipe: (sx, sy, ex, ey, durationMs) =>
-      agentSimEffect("swipe", () =>
-        withSimHidFallback(
+      agentSimEffect("swipe", () => {
+        finiteGestureValue(sx);
+        finiteGestureValue(sy);
+        finiteGestureValue(ex);
+        finiteGestureValue(ey);
+        finiteGestureValue(durationMs);
+        return withSimHidFallback(
           state,
           (hid) =>
             hid.swipe(
@@ -358,18 +377,40 @@ function buildAgentSimService(state: AgentSimState): RawDriverService {
               String(Math.max(50, Math.round(durationMs))),
             ]);
           },
-        ),
-      ),
+        );
+      }),
 
     pinch: (cx, cy, scale, durationMs) =>
-      agentSimEffect("pinch", () =>
-        executePinchOrZoom(state, cx, cy, Math.max(20, Math.round(200 * scale)), 10, durationMs),
-      ),
+      agentSimEffect("pinch", () => {
+        finiteGestureValue(cx);
+        finiteGestureValue(cy);
+        finiteGestureValue(scale);
+        finiteGestureValue(durationMs);
+        return executePinchOrZoom(
+          state,
+          cx,
+          cy,
+          Math.max(20, Math.round(200 * scale)),
+          10,
+          durationMs,
+        );
+      }),
 
     zoom: (cx, cy, scale, durationMs) =>
-      agentSimEffect("zoom", () =>
-        executePinchOrZoom(state, cx, cy, 10, Math.max(20, Math.round(200 * scale)), durationMs),
-      ),
+      agentSimEffect("zoom", () => {
+        finiteGestureValue(cx);
+        finiteGestureValue(cy);
+        finiteGestureValue(scale);
+        finiteGestureValue(durationMs);
+        return executePinchOrZoom(
+          state,
+          cx,
+          cy,
+          10,
+          Math.max(20, Math.round(200 * scale)),
+          durationMs,
+        );
+      }),
 
     inputText: (text) =>
       agentSimEffect("type", async () => {
