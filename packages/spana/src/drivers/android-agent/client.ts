@@ -26,6 +26,28 @@ type AndroidAgentParamValue =
   | undefined;
 type AndroidAgentParams = Record<string, AndroidAgentParamValue>;
 
+function finiteGestureValue(value: number): number {
+  if (!Number.isFinite(value)) {
+    throw new Error("Android agent gesture coordinates and durations must be finite");
+  }
+  return value;
+}
+
+function validateTouchSequences(sequences: readonly TouchSequence[]): void {
+  for (const sequence of sequences) {
+    finiteGestureValue(sequence.id);
+    for (const action of sequence.actions) {
+      if (action.type === "move") {
+        finiteGestureValue(action.x);
+        finiteGestureValue(action.y);
+        if (action.duration !== undefined) finiteGestureValue(action.duration);
+      } else if (action.type === "pause") {
+        finiteGestureValue(action.duration);
+      }
+    }
+  }
+}
+
 const AgentResponseSchema = Schema.Struct({
   id: Schema.Finite,
   error: Schema.optional(Schema.NullOr(Schema.String)),
@@ -231,15 +253,20 @@ export class AndroidAgentClient {
   }
 
   async tap(x: number, y: number, sync = false): Promise<void> {
-    await this.call("tap", { x, y, sync });
+    await this.call("tap", { x: finiteGestureValue(x), y: finiteGestureValue(y), sync });
   }
 
   async doubleTap(x: number, y: number, sync = false): Promise<void> {
-    await this.call("doubleTap", { x, y, sync });
+    await this.call("doubleTap", { x: finiteGestureValue(x), y: finiteGestureValue(y), sync });
   }
 
   async longPress(x: number, y: number, duration: number, sync = false): Promise<void> {
-    await this.call("longPress", { x, y, duration, sync });
+    await this.call("longPress", {
+      x: finiteGestureValue(x),
+      y: finiteGestureValue(y),
+      duration: finiteGestureValue(duration),
+      sync,
+    });
   }
 
   async swipe(
@@ -250,10 +277,18 @@ export class AndroidAgentClient {
     duration: number,
     sync = false,
   ): Promise<void> {
-    await this.call("swipe", { startX, startY, endX, endY, duration, sync });
+    await this.call("swipe", {
+      startX: finiteGestureValue(startX),
+      startY: finiteGestureValue(startY),
+      endX: finiteGestureValue(endX),
+      endY: finiteGestureValue(endY),
+      duration: finiteGestureValue(duration),
+      sync,
+    });
   }
 
   async multiTouch(sequences: TouchSequence[]): Promise<void> {
+    validateTouchSequences(sequences);
     await this.call("multiTouch", { sequences });
   }
 
