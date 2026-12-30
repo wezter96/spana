@@ -1,7 +1,7 @@
 import { screenshotMime } from "../core/screenshot-format.js";
 import { Option, Schema } from "effect";
 import { readFileSync, writeFileSync, mkdirSync, readdirSync, statSync } from "node:fs";
-import { join, basename, relative } from "node:path";
+import { join, basename, relative, resolve, sep } from "node:path";
 import { ifDefined, ifTruthy, whenObj } from "../core/compact.js";
 import type { Reporter, FlowResult, RunSummary, StepResult, ScenarioStepResult } from "./types.js";
 import type {
@@ -113,32 +113,47 @@ function renderFinalScreenshot(result: FlowResult): string {
 }
 
 function readDiffFiles(dir: string): string[] {
-  let files: string[] = [];
+  let entries: string[] = [];
   try {
-    files = readdirSync(dir).filter((f) => f.endsWith("-diff.png"));
+    entries = readdirSync(dir);
   } catch (err) {
     if (process.env["SPANA_DEBUG"]) {
       process.stderr.write(`[spana] Failed to read diff dir ${dir}: ${String(err)}\n`);
     }
+    return [];
   }
-  return files;
+  const fileSet = new Set(entries);
+  const bases = new Set<string>();
+  for (const entry of entries) {
+    if (entry.endsWith("-diff.png")) {
+      bases.add(entry.slice(0, -"-diff.png".length));
+    } else if (entry.endsWith("-expected.png")) {
+      const base = entry.slice(0, -"-expected.png".length);
+      if (fileSet.has(`${base}-actual.png`)) {
+        bases.add(base);
+      }
+    }
+  }
+  return [...bases].toSorted();
 }
 
 function renderDiffTriptych(flowName: string, platform: string, outputDir: string): string {
-  const dir = join(outputDir, `${flowName}-${platform}`);
-  const diffFiles = readDiffFiles(dir);
-  if (diffFiles.length === 0) return "";
+  const outputRoot = resolve(outputDir);
+  const dir = resolve(join(outputRoot, `${flowName}-${platform}`));
+  const outputPrefix = outputRoot.endsWith(sep) ? outputRoot : outputRoot + sep;
+  if (!dir.startsWith(outputPrefix)) return "";
+  const bases = readDiffFiles(dir);
+  if (bases.length === 0) return "";
 
   const cards: string[] = [];
   const imgStyle = `height:220px;max-width:100%;object-fit:contain;border-radius:.375rem;border:1px solid #262626;background:#0a0a0a`;
   const colStyle = `display:flex;flex-direction:column;align-items:center;gap:.5rem;flex:1 1 0;min-width:0`;
   const labelStyle = `font-size:.65rem;color:#525252;text-align:center`;
 
-  for (const diffFile of diffFiles) {
-    const base = diffFile.replace(/-diff\.png$/, "");
+  for (const base of bases) {
     const expectedUri = toBase64DataUri(join(dir, `${base}-expected.png`));
     const actualUri = toBase64DataUri(join(dir, `${base}-actual.png`));
-    const diffUri = toBase64DataUri(join(dir, diffFile));
+    const diffUri = toBase64DataUri(join(dir, `${base}-diff.png`));
     if (!expectedUri && !actualUri && !diffUri) continue;
     const label = escapeHtml(basename(base));
     const expectedCol = expectedUri
@@ -486,7 +501,7 @@ function renderVideoPlayback(
   <div class="pb-body">
     <div class="pb-stage-wrap">
       <div class="pb-stage">
-        <img class="pb-img" src="data:${firstFrame.mimeType};base64,${firstFrame.dataBase64}" alt="Playback frame" />
+        <img class="pb-img" src="data:${firstFrame.mimeType};base64,${escapeHtml(firstFrame.dataBase64)}" alt="Playback frame" />
         <div class="pb-ripple" style="display:none"></div>
       </div>
       <input type="range" class="pb-scrubber" min="0" max="${Math.max(0, trace.frames.length - 1)}" value="0" />
@@ -531,7 +546,7 @@ function renderPlatform(result: FlowResult, outputDir: string, counter: WidgetCo
   return `
 <div class="platform">
   <div class="platform-header">
-    <div class="platform-name">${escapeHtml(result.platform)} <span style="color:#525252;font-weight:400">(${driverName(result.platform, result.driverType)})</span></div>
+    <div class="platform-name">${escapeHtml(result.platform)} <span style="color:#525252;font-weight:400">(${escapeHtml(driverName(result.platform, result.driverType))})</span></div>
     <div style="display:flex;align-items:center;gap:1rem;">
       <span class="platform-time">${formatDuration(result.durationMs)}</span>
       ${statusBadge(result.status)}
