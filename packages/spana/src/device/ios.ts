@@ -479,11 +479,17 @@ const DevicectlAppsJsonSchema = Schema.fromJsonString(
   }),
 );
 
+function decodeDevicectlAppBundleIds(output: string): readonly string[] | undefined {
+  const decoded = Schema.decodeOption(DevicectlAppsJsonSchema)(output);
+  if (Option.isNone(decoded)) return undefined;
+  return (decoded.value.result?.apps ?? []).flatMap((app) =>
+    typeof app.bundleIdentifier === "string" ? [app.bundleIdentifier] : [],
+  );
+}
+
 /** Exact bundle-id membership in `devicectl device info apps --json-output` output. */
 export function devicectlAppListIncludes(output: string, bundleId: string): boolean {
-  const decoded = Schema.decodeOption(DevicectlAppsJsonSchema)(output);
-  if (Option.isNone(decoded)) return false;
-  return (decoded.value.result?.apps ?? []).some((app) => app.bundleIdentifier === bundleId);
+  return (decodeDevicectlAppBundleIds(output) ?? []).includes(bundleId);
 }
 
 function listPhysicalDevicesViaDevicectl(): IOSPhysicalDevice[] | null {
@@ -644,16 +650,24 @@ function installOnPhysicalDevice(udid: string, appPath: string): void {
 function hasAppOnPhysicalDevice(udid: string, bundleId: string): boolean {
   if (!bundleId) return false;
   const tmpFile = createSecureTempJsonFile("spana-applist-");
-  if (!tmpFile) return false;
+  if (!tmpFile) {
+    throw new Error("Unable to create a temporary file for physical iOS app inspection");
+  }
   try {
     const res = spawnSync(
       "xcrun",
       ["devicectl", "device", "info", "apps", "--device", udid, "--json-output", tmpFile.path],
       { timeout: 15_000, stdio: "ignore" },
     );
-    if (res.error || res.status !== 0) return false;
+    if (res.error || res.status !== 0) {
+      throw new Error(`Unable to inspect installed apps on physical iOS device ${udid}`);
+    }
     const output = readJsonFile(tmpFile);
-    return output !== null && devicectlAppListIncludes(output, bundleId);
+    const bundleIds = output === null ? undefined : decodeDevicectlAppBundleIds(output);
+    if (!bundleIds) {
+      throw new Error(`Unable to read installed apps on physical iOS device ${udid}`);
+    }
+    return bundleIds.includes(bundleId);
   } finally {
     tmpFile.cleanup();
   }
