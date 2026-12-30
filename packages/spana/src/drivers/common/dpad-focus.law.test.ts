@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import * as fc from "fast-check";
 import type { Bounds, Element } from "../../schemas/element.js";
+import { rejectionOf } from "../../testing/rejection-of.js";
 import {
   chooseDpadDirection,
   findFocusedElement,
@@ -346,27 +347,29 @@ describe("D-pad focus laws", () => {
     expect(moves).toBe(2);
   });
 
-  test("navigateFocusAndSelect refuses malformed non-finite focus bounds without selecting", async () => {
+  test("navigateFocusAndSelect rejects malformed non-finite focus bounds without selecting", async () => {
     for (const bad of [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY]) {
       for (const field of ["x", "y", "width", "height"] as const) {
         const calls: string[] = [];
         const bounds = { ...box(0, 0), [field]: bad };
-        const result = await navigateFocusAndSelect(
-          {
-            dumpTree: () => Promise.resolve(el({ focused: true, bounds })),
-            move: (direction) => {
-              calls.push(direction);
-              return Promise.resolve();
+        const message = await rejectionOf(
+          navigateFocusAndSelect(
+            {
+              dumpTree: () => Promise.resolve(el({ focused: true, bounds })),
+              move: (direction) => {
+                calls.push(direction);
+                return Promise.resolve();
+              },
+              select: () => {
+                calls.push("select");
+                return Promise.resolve();
+              },
             },
-            select: () => {
-              calls.push("select");
-              return Promise.resolve();
-            },
-          },
-          100,
-          100,
+            100,
+            100,
+          ),
         );
-        expect(result).toEqual({ steps: 0, reached: false });
+        expect(message).toBe("D-pad focus bounds must be finite");
         expect(calls).toEqual([]);
       }
     }

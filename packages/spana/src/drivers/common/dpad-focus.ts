@@ -105,7 +105,9 @@ export async function navigateFocusAndSelect(
       await ops.select();
       return { steps, reached: false };
     }
-    if (!hasFiniteBounds(focused.bounds)) return { steps, reached: false };
+    if (!hasFiniteBounds(focused.bounds)) {
+      throw new Error("D-pad focus bounds must be finite");
+    }
     if (boundsContainsPoint(focused.bounds, x, y)) {
       await ops.select();
       return { steps, reached: true };
