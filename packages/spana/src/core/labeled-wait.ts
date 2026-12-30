@@ -70,7 +70,14 @@ export async function waitUntil<A>(
   options: WaitUntilOptions = {},
 ): Promise<NonNullable<A>> {
   const timeout = options.timeout ?? 30_000;
-  const interval = Math.max(1, options.interval ?? 200);
+  if (!Number.isFinite(timeout) || timeout < 0) {
+    throw new Error("waitUntil timeout must be a finite non-negative number of milliseconds");
+  }
+  const rawInterval = options.interval ?? 200;
+  if (!Number.isFinite(rawInterval) || rawInterval <= 0) {
+    throw new Error("waitUntil interval must be a finite positive number of milliseconds");
+  }
+  const interval = Math.max(1, rawInterval);
   return await timeSink.scope(label, async () => {
     const deadline = performance.now() + timeout;
     let lastError: unknown;
