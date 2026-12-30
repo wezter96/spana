@@ -76,11 +76,16 @@ function toBidiJsonValue(value: Schema.Json | undefined): BidiJsonValue {
   return value;
 }
 
+function defineObjectValue(out: object, key: string, value: unknown): void {
+  // defineProperty: a "__proto__" key from the remote end must stay data, not set the prototype.
+  Object.defineProperty(out, key, { value, enumerable: true, writable: true, configurable: true });
+}
+
 function toBidiJsonObject(value: Schema.Json | undefined): BidiJsonObject {
   const out: BidiJsonObject = {};
   if (!isJsonObject(value)) return out;
   for (const [k, v] of Object.entries(value)) {
-    out[k] = toBidiJsonValue(v);
+    defineObjectValue(out, k, toBidiJsonValue(v));
   }
   return out;
 }
@@ -132,13 +137,17 @@ function jsonToPlainValue(value: Schema.Json | undefined): BidiRemotePlainValue 
   if (!isJsonObject(value)) return value;
   const out: BidiRemotePlainObject = {};
   for (const [k, v] of Object.entries(value)) {
-    out[k] = jsonToPlainValue(v);
+    defineObjectValue(out, k, jsonToPlainValue(v));
   }
   return out;
 }
 
 function deserializeBidiBigInt(raw: Schema.Json | undefined): bigint {
-  return BigInt(typeof raw === "string" || typeof raw === "number" ? raw : "0");
+  try {
+    return BigInt(typeof raw === "string" || typeof raw === "number" ? raw : "0");
+  } catch {
+    return 0n;
+  }
 }
 
 function formatBidiKey(value: BidiRemotePlainValue): string {
@@ -156,7 +165,7 @@ function deserializeBidiObjectPairs(entries: readonly Schema.Json[]): BidiRemote
     if (!isJsonArray(pair) || pair.length < 2) continue;
     const rawKey = pair[0];
     const key = typeof rawKey === "string" ? rawKey : formatBidiKey(deserializeBidiJson(rawKey));
-    out[key] = deserializeBidiJson(pair[1]);
+    defineObjectValue(out, key, deserializeBidiJson(pair[1]));
   }
   return out;
 }
