@@ -29,7 +29,15 @@ export const StepTimings: Context.Reference<Record<string, number> | undefined> 
 });
 
 function addTo(timings: Record<string, number> | undefined, phase: string, ms: number): void {
-  if (timings) timings[phase] = Math.round(((timings[phase] ?? 0) + ms) * 10) / 10;
+  if (!timings || !Number.isFinite(ms) || ms < 0) return;
+  const existing = Object.hasOwn(timings, phase) ? timings[phase] : 0;
+  const current = typeof existing === "number" && Number.isFinite(existing) ? existing : 0;
+  Object.defineProperty(timings, phase, {
+    value: Math.round((current + ms) * 10) / 10,
+    enumerable: true,
+    configurable: true,
+    writable: true,
+  });
 }
 
 /** Add `ms` to `phase` of the running step (no-op outside a step). */
