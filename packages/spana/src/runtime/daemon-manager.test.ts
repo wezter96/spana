@@ -79,4 +79,61 @@ describe("daemon-manager", () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  test("invalid timestamps and non-finite idle TTLs expire fail-closed", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "spana-daemon-test-"));
+    const stateFile = join(dir, "daemons.json");
+    const now = Date.now();
+    let probes = 0;
+    const fetchFn = Object.assign(
+      async () => {
+        probes++;
+        return new Response("{}", { status: 200 });
+      },
+      { preconnect: fetch.preconnect },
+    );
+    try {
+      registerWarmDaemon(
+        {
+          kind: "chromium",
+          deviceId: "nan-ttl",
+          host: "127.0.0.1",
+          port: 9322,
+          startedAt: new Date(now - 31 * 60_000).toISOString(),
+        },
+        stateFile,
+      );
+      registerWarmDaemon(
+        {
+          kind: "chromium",
+          deviceId: "bad-date",
+          host: "127.0.0.1",
+          port: 9323,
+          startedAt: "not-a-date",
+        },
+        stateFile,
+      );
+      registerWarmDaemon(
+        {
+          kind: "chromium",
+          deviceId: "future-date",
+          host: "127.0.0.1",
+          port: 9324,
+          startedAt: new Date(now + 60_000).toISOString(),
+        },
+        stateFile,
+      );
+
+      const opts = { stateFile, fetchFn, nowMs: now };
+      expect(
+        await getHealthyWarmDaemon("chromium", "nan-ttl", { ...opts, idleTtlMs: NaN }),
+      ).toBeNull();
+      expect(await getHealthyWarmDaemon("chromium", "bad-date", opts)).toBeNull();
+      expect(await getHealthyWarmDaemon("chromium", "future-date", opts)).toBeNull();
+      expect(probes).toBe(0);
+      expect(listWarmDaemons(stateFile)).toEqual([]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });
