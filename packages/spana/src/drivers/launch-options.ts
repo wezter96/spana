@@ -45,7 +45,7 @@ function resolveIOSDeviceState(deviceState?: DeviceStateConfig): DeviceStateConf
   const locale =
     deviceState.locale && split.remainder && language
       ? `${language}_${split.remainder}`
-      : deviceState.locale && !split.remainder && language
+      : deviceState.locale && !split.remainder && language && deviceState.locale !== language
         ? `${language}_${deviceState.locale}`
         : deviceState.locale?.replaceAll("-", "_");
 
