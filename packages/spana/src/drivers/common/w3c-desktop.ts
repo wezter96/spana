@@ -89,7 +89,7 @@ export class W3CDesktopClient {
     }
     const value = extractValue(parsed);
     if (isRecord(value) && typeof value["error"] === "string") {
-      throw new Error(`W3C error: ${value["error"]}`);
+      throw new Error(`W3C error: ${extractErrorMessage(parsed, value["error"])}`);
     }
     return parsed;
   }

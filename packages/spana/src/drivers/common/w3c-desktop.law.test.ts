@@ -236,6 +236,14 @@ describe("W3C desktop client laws", () => {
     expect(calls.filter((call) => call.url === "http://driver/session")).toHaveLength(2);
   });
 
+  test("protocol errors prefer diagnostic messages over W3C error codes", async () => {
+    const detailed = harness([
+      jsonResponse({ value: { sessionId: "s" } }),
+      jsonResponse({ value: { error: "stale element reference", message: "element detached" } }),
+    ]);
+    expect(await rejectionOf(detailed.client.getSource())).toBe("W3C error: element detached");
+  });
+
   test("getSource returns strings and serializes object values", async () => {
     const { client, calls } = harness([
       jsonResponse({ value: { sessionId: "s" } }),
