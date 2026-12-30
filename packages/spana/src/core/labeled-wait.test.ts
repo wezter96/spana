@@ -1,0 +1,123 @@
+import { describe, expect, test } from "bun:test";
+import { rejectionOf } from "../testing/rejection-of.js";
+import { timeSink, waitUntil } from "./labeled-wait.js";
+
+const scopesKey = Symbol.for("spana.timeSinks.scopes");
+
+function restoreScopes(original: unknown): void {
+  if (original === undefined) Reflect.deleteProperty(globalThis, scopesKey);
+  else Reflect.set(globalThis, scopesKey, original);
+}
+
+describe("timeSink.scope", () => {
+  test("runs directly outside a flow timing scope", async () => {
+    const original = Reflect.get(globalThis, scopesKey);
+    Reflect.deleteProperty(globalThis, scopesKey);
+    try {
+      expect(await timeSink.scope("lock", () => "acquired")).toBe("acquired");
+    } finally {
+      restoreScopes(original);
+    }
+  });
+
+  test("delegates to the current labeled timer with the exact label", async () => {
+    const original = Reflect.get(globalThis, scopesKey);
+    const labels: string[] = [];
+    const timer = {
+      labeled: async <A>(label: string, fn: () => A | Promise<A>): Promise<A> => {
+        labels.push(label);
+        return await fn();
+      },
+    };
+    Reflect.set(globalThis, scopesKey, {
+      userScope: {
+        getStore: () => timer,
+      },
+    });
+    try {
+      expect(await timeSink.scope("backend job", () => "done")).toBe("done");
+      expect(labels).toEqual(["backend job"]);
+    } finally {
+      restoreScopes(original);
+    }
+  });
+});
+
+describe("waitUntil", () => {
+  test("returns the first truthy value without polling again", async () => {
+    const value = { ready: true };
+    let calls = 0;
+    const result = await waitUntil(
+      "ready",
+      () => {
+        calls += 1;
+        return value;
+      },
+      { timeout: 0 },
+    );
+    expect(result).toBe(value);
+    expect(calls).toBe(1);
+  });
+
+  test("retries falsy results and thrown errors until a truthy result arrives", async () => {
+    const values: Array<boolean | object> = [false, false, { state: "done" }];
+    let calls = 0;
+    const result = await waitUntil(
+      "backend job",
+      () => {
+        const value = values[calls];
+        calls += 1;
+        if (calls === 2) throw new Error("not yet");
+        return value;
+      },
+      { timeout: 500, interval: 1 },
+    );
+    expect(result).toEqual({ state: "done" });
+    expect(calls).toBe(3);
+  });
+
+  test("times out with the exact label and preserves the last thrown cause", async () => {
+    const cause = new Error("backend still running");
+    let caught: unknown;
+    try {
+      await waitUntil(
+        "backend job",
+        () => {
+          throw cause;
+        },
+        { timeout: 0 },
+      );
+    } catch (error) {
+      caught = error;
+    }
+
+    expect(caught).toBeInstanceOf(Error);
+    if (!(caught instanceof Error)) throw new Error("expected waitUntil to throw an Error");
+    expect(caught.message).toBe('waitUntil("backend job") timed out after 0ms');
+    expect(caught.cause).toBe(cause);
+  });
+
+  test.each([
+    [
+      { timeout: Number.NaN },
+      "waitUntil timeout must be a finite non-negative number of milliseconds",
+    ],
+    [
+      { timeout: Number.POSITIVE_INFINITY },
+      "waitUntil timeout must be a finite non-negative number of milliseconds",
+    ],
+    [{ timeout: -1 }, "waitUntil timeout must be a finite non-negative number of milliseconds"],
+    [
+      { interval: Number.NaN },
+      "waitUntil interval must be a finite positive number of milliseconds",
+    ],
+    [
+      { interval: Number.POSITIVE_INFINITY },
+      "waitUntil interval must be a finite positive number of milliseconds",
+    ],
+    [{ interval: 0 }, "waitUntil interval must be a finite positive number of milliseconds"],
+    [{ interval: -1 }, "waitUntil interval must be a finite positive number of milliseconds"],
+  ])("rejects non-finite or invalid timing options %j", async (options, message) => {
+    expect(await rejectionOf(waitUntil("job", () => true, options))).toBe(message);
+  });
+});
