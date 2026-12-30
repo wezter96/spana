@@ -457,29 +457,8 @@ function skipRegexLiteral(code: string, start: number): number {
   return code.length;
 }
 
-function regexAllowedBefore(code: string, index: number): boolean {
-  let idx = index - 1;
-  while (idx >= 0 && /\s/.test(code.charAt(idx))) idx--;
-  if (idx < 0) return true;
-  const ch = code.charAt(idx);
-  if ((ch === "+" || ch === "-") && code.charAt(idx - 1) === ch) return false;
-  if ("=(:,!&|?{}[+*%~<>^-;".includes(ch)) return true;
-  if (!isIdentChar(ch)) return false;
-  let start = idx;
-  while (start >= 0 && isIdentChar(code.charAt(start))) start--;
-  const word = code.slice(start + 1, idx + 1);
-  return /^(?:return|throw|case|yield|await|typeof|void|delete|in|of)$/.test(word);
-}
-
 function isIdentChar(ch: string): boolean {
   return ch.length > 0 && /[A-Za-z0-9_$]/.test(ch);
-}
-
-function isReturnKeywordAt(code: string, index: number): boolean {
-  if (!code.startsWith("return", index)) return false;
-  const before = index > 0 ? code.charAt(index - 1) : "";
-  const after = code.charAt(index + 6);
-  return !isIdentChar(before) && !isIdentChar(after);
 }
 
 function bracketDepthDelta(ch: string): number {
@@ -489,8 +468,8 @@ function bracketDepthDelta(ch: string): number {
 }
 
 /**
- * Detect whether a JS snippet contains a top-level `return` or statement semicolon outside
- * string literals, template literals, comments, regex literals, and nested blocks/parentheses.
+ * Detect whether a JS snippet contains a top-level `return` outside string literals,
+ * template literals, comments, regex literals, and nested blocks/parentheses.
  * Prevents string literals like `"Download the VAT return (file)"` inside serialized selectors
  * from being mistaken for a bare function body needing `(function(){ ... })()` wrapping.
  */
@@ -507,35 +486,94 @@ function skipCommentOrLiteral(code: string, index: number, ch: string): number |
   return null;
 }
 
-function hasTopLevelStatement(code: string): boolean {
-  if (!code.includes("return") && !code.includes(";")) return false;
+interface ScriptAnalysis {
+  hasTopLevelReturn: boolean;
+  topLevelSemicolonCount: number;
+  trailingSemicolonIndex: number;
+  significantEnd: number;
+}
+
+function regexCanFollowWord(word: string): boolean {
+  return /^(?:return|throw|case|yield|await|typeof|void|delete|in|of)$/.test(word);
+}
+
+function regexCanFollowPunctuation(ch: string): boolean {
+  return "=(:,!&|?{}[+*%~<>^-;".includes(ch);
+}
+
+function analyzeScript(code: string): ScriptAnalysis {
   let depth = 0;
+  let canRegex = true;
+  let afterDot = false;
+  let topLevelSemicolonCount = 0;
+  let trailingSemicolonIndex = -1;
+  let significantEnd = 0;
+  const analysis = (hasTopLevelReturn: boolean): ScriptAnalysis => ({
+    hasTopLevelReturn,
+    topLevelSemicolonCount,
+    trailingSemicolonIndex,
+    significantEnd,
+  });
+  const breakTrailingSemicolon = () => {
+    if (depth === 0 && topLevelSemicolonCount > 0) trailingSemicolonIndex = -1;
+  };
+
   for (let i = 0; i < code.length; i++) {
     const ch = code.charAt(i);
-    const skipped = skipCommentOrLiteral(code, i, ch);
-    if (skipped !== null) {
-      i = skipped;
+    if (/\s/.test(ch)) continue;
+    if (ch === "/" && (code.charAt(i + 1) === "/" || code.charAt(i + 1) === "*")) {
+      // Comments are whitespace for regex context: operators inside them must not leak out.
+      i = skipCommentOrLiteral(code, i, ch) ?? i;
       continue;
     }
-    if (
-      ch === "/" &&
-      code.charAt(i + 1) !== "/" &&
-      code.charAt(i + 1) !== "*" &&
-      regexAllowedBefore(code, i)
-    ) {
+    if (ch === '"' || ch === "'" || ch === "`") {
+      breakTrailingSemicolon();
+      i = skipStringLiteral(code, i, ch);
+      significantEnd = Math.min(i + 1, code.length);
+      canRegex = false;
+      afterDot = false;
+      continue;
+    }
+    if (ch === "/" && canRegex) {
+      breakTrailingSemicolon();
       i = skipRegexLiteral(code, i);
+      significantEnd = Math.min(i + 1, code.length);
+      canRegex = false;
+      afterDot = false;
       continue;
     }
+    if (isIdentChar(ch)) {
+      breakTrailingSemicolon();
+      let end = i + 1;
+      while (isIdentChar(code.charAt(end))) end++;
+      const word = code.slice(i, end);
+      if (depth === 0 && word === "return" && !afterDot) return analysis(true);
+      canRegex = regexCanFollowWord(word);
+      afterDot = false;
+      significantEnd = end;
+      i = end - 1;
+      continue;
+    }
+
     const delta = bracketDepthDelta(ch);
-    if (delta !== 0) {
-      depth = Math.max(0, depth + delta);
-      continue;
+    if (depth === 0 && ch === ";") {
+      topLevelSemicolonCount++;
+      trailingSemicolonIndex = i;
+    } else {
+      breakTrailingSemicolon();
     }
-    if (depth === 0 && (ch === ";" || (ch === "r" && isReturnKeywordAt(code, i)))) {
-      return true;
+    if (delta !== 0) depth = Math.max(0, depth + delta);
+
+    if ((ch === "+" || ch === "-") && code.charAt(i + 1) === ch) {
+      i++;
+      canRegex = false;
+    } else {
+      canRegex = regexCanFollowPunctuation(ch);
     }
+    significantEnd = i + 1;
+    afterDot = ch === ".";
   }
-  return false;
+  return analysis(false);
 }
 
 /**
@@ -551,11 +589,45 @@ export function buildEvaluateExpression(
     return `(${script.toString()})(${serializedArgs})`;
   }
   const trimmed = script.trim();
-  if (!trimmed.startsWith("(") && !trimmed.startsWith("async") && hasTopLevelStatement(trimmed)) {
+  if (
+    !trimmed.startsWith("(") &&
+    !trimmed.startsWith("async") &&
+    analyzeScript(trimmed).hasTopLevelReturn
+  ) {
     const serializedArgs = args.map((a) => serializeEvaluateArg(a)).join(", ");
     return `(function(){ ${trimmed} })(${serializedArgs})`;
   }
   return script;
+}
+
+function startsWithStatementKeyword(source: string): boolean {
+  const match = /^\s*([A-Za-z_$][A-Za-z0-9_$]*)/.exec(source);
+  return (
+    match !== null &&
+    /^(?:break|case|catch|class|const|continue|debugger|do|export|finally|for|function|if|import|let|switch|throw|try|var|while|with)$/.test(
+      match[1] ?? "",
+    )
+  );
+}
+
+function buildFrameStringInvocation(script: string): string {
+  const analysis = analyzeScript(script);
+  if (analysis.hasTopLevelReturn) {
+    return `(function(document, window){ ${script} })(fDoc, fWin)`;
+  }
+  const hasSimpleTrailingSemicolon =
+    analysis.topLevelSemicolonCount === 1 && analysis.trailingSemicolonIndex >= 0;
+  const expression = hasSimpleTrailingSemicolon
+    ? script.slice(0, analysis.trailingSemicolonIndex)
+    : script.slice(0, analysis.significantEnd);
+  const isExpression =
+    expression.trim().length > 0 &&
+    !expression.trimStart().startsWith("{") &&
+    !startsWithStatementKeyword(expression);
+  if (analysis.topLevelSemicolonCount === 0 || (hasSimpleTrailingSemicolon && isExpression)) {
+    return `(function(document, window){ return (${expression}); })(fDoc, fWin)`;
+  }
+  return `(function(document, window){ ${script} })(fDoc, fWin)`;
 }
 
 /**
@@ -573,7 +645,7 @@ export function buildDomFrameEvaluateScript(
   const invoke =
     typeof script === "function"
       ? `(${script.toString()})(fDoc, fWin${serializedArgs ? `, ${serializedArgs}` : ""})`
-      : `(function(document, window){ ${hasTopLevelStatement(script.trim()) ? script : `return (${script});`} })(fDoc, fWin)`;
+      : buildFrameStringInvocation(script);
   return `(function(frameSel) {
     ${SHARED_DOM_TRAVERSAL_HELPERS}
     var hits = findAcrossRoots(frameSel, "prefer");

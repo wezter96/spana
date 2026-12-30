@@ -3,6 +3,7 @@ import fc from "fast-check";
 import vm from "node:vm";
 import { uncheckedCast } from "../core/unchecked-generic.js";
 import {
+  buildDomFrameEvaluateScript,
   buildEvaluateExpression,
   domMatchToElement,
   serializeEvaluateArg,
@@ -131,7 +132,7 @@ describe("DOM channel serialization laws", () => {
       expect(buildEvaluateExpression(source)).toBe(source);
     }
     const statements = "const r = /return/gi; r.test(x)";
-    expect(buildEvaluateExpression(statements)).toBe(`(function(){ ${statements} })()`);
+    expect(buildEvaluateExpression(statements)).toBe(statements);
   });
 
   test("division after postfix increments does not hide later returns", () => {
@@ -141,10 +142,37 @@ describe("DOM channel serialization laws", () => {
     }
   });
 
-  test("a trailing top-level semicolon forces statement-body wrapping", () => {
+  test("semicolon-terminated expressions keep direct completion semantics", () => {
     const source = "/return/.test('return');";
-    expect(buildEvaluateExpression(source)).toBe(`(function(){ ${source} })()`);
-    expect(buildEvaluateExpression("1 + 1;")).toBe("(function(){ 1 + 1; })()");
+    expect(buildEvaluateExpression(source)).toBe(source);
+    expect(buildEvaluateExpression("document.title;")).toBe("document.title;");
+    expect(buildEvaluateExpression("document.title; // title comment")).toBe(
+      "document.title; // title comment",
+    );
+  });
+
+  test("frame evaluation strips only the trailing expression terminator and comment", () => {
+    const frame = buildDomFrameEvaluateScript(
+      { css: "iframe" },
+      "/return/.test('return'); // done",
+    );
+    expect(frame).toContain("return (/return/.test('return'));");
+    const title = buildDomFrameEvaluateScript({ css: "iframe" }, "document.title;");
+    expect(title).toContain("return (document.title);");
+    const commented = buildDomFrameEvaluateScript({ css: "iframe" }, "document.title // done");
+    expect(commented).toContain("return (document.title);");
+    const statements = buildDomFrameEvaluateScript({ css: "iframe" }, "const a = 1; a + 2;");
+    expect(statements).toContain("{ const a = 1; a + 2; }");
+  });
+
+  test("operators inside comments do not change regex detection", () => {
+    for (const source of [
+      "/*++*/ /return/.test('return')",
+      "//--\n/return/.test('return')",
+      "/* ; */ /re;turn/.test('re;turn')",
+    ]) {
+      expect(buildEvaluateExpression(source)).toBe(source);
+    }
   });
 
   test("top-level returns outside comments and literals still wrap statements", () => {
