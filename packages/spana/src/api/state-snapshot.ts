@@ -24,6 +24,17 @@ export interface StateSnapshot {
 
 // Shared by capture and restore: a tagged JSON encoding for structured-clone values.
 export const STATE_SNAPSHOT_CODEC = `
+  // Driver transports can strip dangerous object keys, so snapshot data never uses raw keys.
+  const keyEnc = (k) => {
+    let out = "k";
+    for (const c of k) out += (out === "k" ? "" : "-") + c.codePointAt(0).toString(36);
+    return out;
+  };
+  const keyDec = (k) => {
+    let out = "";
+    for (const part of k.slice(1).split("-")) if (part) out += String.fromCodePoint(parseInt(part, 36));
+    return out;
+  };
   const encoding = new WeakSet();
   const enc = (v) => {
     if (v === undefined) return { __s: "u" };
@@ -50,7 +61,7 @@ export const STATE_SNAPSHOT_CODEC = `
       if (Array.isArray(v)) return v.map(enc);
       const o = {};
       for (const k of Object.keys(v)) {
-        Object.defineProperty(o, k, { value: enc(v[k]), enumerable: true, writable: true, configurable: true });
+        Object.defineProperty(o, keyEnc(k), { value: enc(v[k]), enumerable: true, writable: true, configurable: true });
       }
       return { __s: "o", v: o };
     } finally {
@@ -70,7 +81,7 @@ export const STATE_SNAPSHOT_CODEC = `
       case "ta": { const b = new Uint8Array(v.v).buffer; const C = globalThis[v.t] || Uint8Array; return C === DataView ? new DataView(b) : new C(b); }
       case "m": return new Map(v.v.map(([k, x]) => [dec(k), dec(x)]));
       case "set": return new Set(v.v.map(dec));
-      case "o": { const o = {}; for (const k of Object.keys(v.v)) Object.defineProperty(o, k, { value: dec(v.v[k]), enumerable: true, writable: true, configurable: true }); return o; }
+      case "o": { const o = {}; for (const k of Object.keys(v.v)) Object.defineProperty(o, keyDec(k), { value: dec(v.v[k]), enumerable: true, writable: true, configurable: true }); return o; }
       default: return v;
     }
   };
@@ -79,7 +90,7 @@ export const STATE_SNAPSHOT_CODEC = `
 
 export const CAPTURE_STATE_SCRIPT = `(async () => {
   ${STATE_SNAPSHOT_CODEC}
-  const dump = (s) => { const o = {}; for (let i = 0; i < s.length; i++) { const k = s.key(i); Object.defineProperty(o, k, { value: s.getItem(k), enumerable: true, writable: true, configurable: true }); } return o; };
+  const dump = (s) => { const o = {}; for (let i = 0; i < s.length; i++) { const k = s.key(i); Object.defineProperty(o, keyEnc(k), { value: s.getItem(k), enumerable: true, writable: true, configurable: true }); } return o; };
   const dbs = [];
   const infos = indexedDB.databases ? await indexedDB.databases() : [];
   for (const info of infos) {
@@ -116,9 +127,9 @@ export function buildRestoreStateScript(snapshot: StateSnapshot): string {
   ${STATE_SNAPSHOT_CODEC}
   if (location.origin !== s.origin) throw new Error("app.snapshot(): the page is on " + location.origin + ", the snapshot is for " + s.origin);
   localStorage.clear();
-  for (const k of Object.keys(s.localStorage)) localStorage.setItem(k, s.localStorage[k]);
+  for (const k of Object.keys(s.localStorage)) localStorage.setItem(keyDec(k), s.localStorage[k]);
   sessionStorage.clear();
-  for (const k of Object.keys(s.sessionStorage)) sessionStorage.setItem(k, s.sessionStorage[k]);
+  for (const k of Object.keys(s.sessionStorage)) sessionStorage.setItem(keyDec(k), s.sessionStorage[k]);
   for (const d of s.indexedDB) {
     const open = indexedDB.open(d.name, d.version);
     open.onupgradeneeded = () => {

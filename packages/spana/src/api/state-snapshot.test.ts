@@ -120,14 +120,18 @@ function mutableMemoryStorage() {
   };
 }
 
+function encodeSnapshotKey(key: string): string {
+  const encoded: unknown = runInNewContext(
+    `${STATE_SNAPSHOT_CODEC}; keyEnc(${JSON.stringify(key)});`,
+  );
+  if (typeof encoded !== "string") throw new Error("snapshot key encoding did not initialize");
+  return encoded;
+}
+
 test("restore preserves own __proto__ storage keys", async () => {
-  const localStorage: Record<string, string> = {};
-  Object.defineProperty(localStorage, "__proto__", {
-    value: "local-value",
-    enumerable: true,
-    writable: true,
-    configurable: true,
-  });
+  const localStorage: Record<string, string> = {
+    [encodeSnapshotKey("__proto__")]: "local-value",
+  };
   const local = mutableMemoryStorage();
   const session = mutableMemoryStorage();
   const script = buildRestoreStateScript({
@@ -147,7 +151,64 @@ test("restore preserves own __proto__ storage keys", async () => {
   expect(local.entries.get("__proto__")).toBe("local-value");
 });
 
-test("capture preserves own __proto__ storage keys", async () => {
+function stripProtoKeys(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(stripProtoKeys);
+  if (!isRecord(value)) return value;
+  const stripped: Record<string, unknown> = {};
+  for (const key of Object.keys(value)) {
+    if (key === "__proto__") continue;
+    Object.defineProperty(stripped, key, {
+      value: stripProtoKeys(value[key]),
+      enumerable: true,
+      writable: true,
+      configurable: true,
+    });
+  }
+  return stripped;
+}
+
+test("captured storage keys survive transports that strip __proto__", async () => {
+  const localEntries = new Map([
+    ["__proto__", "local-value"],
+    ["plain", "plain-value"],
+    ["", "empty-key"],
+    ["unicode-é-🚀", "unicode-value"],
+  ]);
+  const capturedPromise = uncheckedCast<Promise<unknown>>(
+    runInNewContext(CAPTURE_STATE_SCRIPT, {
+      indexedDB: { databases: async () => [] },
+      localStorage: memoryStorage(localEntries),
+      sessionStorage: memoryStorage(new Map()),
+      location: { href: "https://example.test/entry", origin: "https://example.test" },
+    }),
+  );
+  const transported = expectRecord(
+    stripProtoKeys(await capturedPromise),
+    "transported captured state",
+  );
+  const local = mutableMemoryStorage();
+  const session = mutableMemoryStorage();
+  const restored = buildRestoreStateScript({
+    ...snapshot,
+    localStorage: uncheckedCast<Record<string, string>>(transported["localStorage"]),
+    sessionStorage: {},
+    indexedDB: [],
+  });
+  await uncheckedCast<Promise<unknown>>(
+    runInNewContext(restored, {
+      indexedDB: {},
+      localStorage: local.storage,
+      sessionStorage: session.storage,
+      location: { href: "https://example.test/entry", origin: "https://example.test" },
+    }),
+  );
+  expect(local.entries.get("__proto__")).toBe("local-value");
+  expect(local.entries.get("plain")).toBe("plain-value");
+  expect(local.entries.get("")).toBe("empty-key");
+  expect(local.entries.get("unicode-é-🚀")).toBe("unicode-value");
+});
+
+test("capture encodes own __proto__ storage keys for transport", async () => {
   const localEntries = new Map([["__proto__", "local-value"]]);
   const sessionEntries = new Map([["__proto__", "session-value"]]);
   const capturedPromise = uncheckedCast<Promise<unknown>>(
@@ -161,10 +222,10 @@ test("capture preserves own __proto__ storage keys", async () => {
   const captured = expectRecord(await capturedPromise, "captured state");
   const local = expectRecord(captured["localStorage"], "localStorage capture");
   const session = expectRecord(captured["sessionStorage"], "sessionStorage capture");
-  expect(Object.hasOwn(local, "__proto__")).toBe(true);
-  expect(local["__proto__"]).toBe("local-value");
-  expect(Object.hasOwn(session, "__proto__")).toBe(true);
-  expect(session["__proto__"]).toBe("session-value");
+  expect(Object.hasOwn(local, "__proto__")).toBe(false);
+  expect(local[encodeSnapshotKey("__proto__")]).toBe("local-value");
+  expect(Object.hasOwn(session, "__proto__")).toBe(false);
+  expect(session[encodeSnapshotKey("__proto__")]).toBe("session-value");
 });
 
 test("simultaneous cold starts and failure retries have one setup owner", async () => {
