@@ -69,6 +69,41 @@ describe("element-matcher", () => {
     expect(matchesSelector(element, { text: "save now" })).toBe(true);
   });
 
+  test("whitespace-only text selectors never match every label", () => {
+    const element: Element = {
+      text: "Save now",
+      bounds: { x: 0, y: 0, width: 10, height: 10 },
+      children: [],
+    };
+    for (const text of [" ", "\u3000", "\t\n"]) {
+      expect(matchesSelector(element, { text })).toBe(false);
+      expect(matchesSelector(element, { text, exact: true })).toBe(false);
+    }
+  });
+
+  test("cyclic descendant filters do not match the candidate itself", () => {
+    const candidate = {
+      id: "candidate",
+      elementType: "button",
+      bounds: { x: 0, y: 0, width: 10, height: 10 },
+      children: [] as Element[],
+    };
+    const child: Element = {
+      id: "child",
+      bounds: { x: 0, y: 0, width: 5, height: 5 },
+      children: [candidate],
+    };
+    candidate.children = [child];
+    const root: Element = {
+      id: "root",
+      bounds: { x: 0, y: 0, width: 20, height: 20 },
+      children: [candidate],
+    };
+
+    expect(findElement(root, { type: "button", has: { testID: "candidate" } })).toBeUndefined();
+    expect(findElement(root, { type: "button", hasNot: { testID: "candidate" } })).toBe(candidate);
+  });
+
   test("non-finite bounds are not visible on-screen matches or point hit targets", () => {
     for (const bounds of [
       { x: Infinity, y: 0, width: 10, height: 10 },

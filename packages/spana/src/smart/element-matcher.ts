@@ -134,6 +134,9 @@ function compileTextSpec(spec: unknown, exact?: boolean): CompiledTextSpec {
   }
   if (typeof spec !== "string") return { exact: Boolean(exact), never: true };
   const norm = normalizeWs(spec);
+  if (norm.length === 0 && (spec.length > 0 || !exact)) {
+    return { exact: Boolean(exact), never: true };
+  }
   return { needle: exact ? norm : norm.toLowerCase(), exact: Boolean(exact) };
 }
 
@@ -203,7 +206,7 @@ function hasMatchingDescendant(element: Element, predicate: (el: Element) => boo
     const node = stack.pop();
     if (!node || seen.has(node)) continue;
     seen.add(node);
-    if (predicate(node)) return true;
+    if (node !== element && predicate(node)) return true;
     pushChildrenReversed(stack, node.children);
   }
   return false;
