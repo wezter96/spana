@@ -1,4 +1,4 @@
-import { Option, Schema } from "effect";
+import { Option, Predicate, Schema } from "effect";
 import { ifDefined } from "./compact.js";
 /**
  * Change-based flow selection (`spana test --record-impact` / `--changed`).
@@ -286,7 +286,17 @@ function recordEntrySources(
     files.add(unknownSources(new URL(entry.url)));
     return;
   }
-  for (const index of executedSourceIndices(script.text, entry, script.map)) {
+  let indices: Set<number>;
+  try {
+    indices = executedSourceIndices(script.text, entry, script.map);
+  } catch (error) {
+    files.add(unknownSources(new URL(entry.url)));
+    console.warn(
+      `spana --record-impact: malformed source map in ${entry.url}; flows that ran it will run on any change (${Predicate.isError(error) ? error.message : String(error)})`,
+    );
+    return;
+  }
+  for (const index of indices) {
     const source = script.map.sources[index];
     if (source && !/node_modules\//.test(source)) {
       files.add(normalizeSourcePath(source, script.map.sourceRoot));

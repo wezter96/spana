@@ -98,7 +98,20 @@ describe("impact map: map-less third-party scripts (3.40)", () => {
   let server: ReturnType<typeof Bun.serve>;
   let port = 0;
   beforeAll(() => {
-    server = Bun.serve({ port: 0, fetch: () => new Response("function f(){}; f();") });
+    server = Bun.serve({
+      port: 0,
+      fetch: (req) => {
+        if (new URL(req.url).pathname === "/malformed.js") {
+          const map = Buffer.from(
+            JSON.stringify({ sources: ["src/a.ts"], mappings: "g" }),
+          ).toString("base64");
+          return new Response(
+            `function f(){}; f();\n//# sourceMappingURL=data:application/json;base64,${map}`,
+          );
+        }
+        return new Response("function f(){}; f();");
+      },
+    });
     if (server.port === undefined) throw new Error("expected server port");
     port = server.port;
   });
@@ -123,6 +136,15 @@ describe("impact map: map-less third-party scripts (3.40)", () => {
       "url:/chunk.js",
       `vendor:http://127.0.0.1:${port}/tag.js`,
     ]);
+  });
+
+  test("a malformed source map degrades to unknown sources instead of failing the flow", async () => {
+    const files = await executedSourceFiles(
+      [ran(`http://app.localhost:${port}/malformed.js`)],
+      new Map(),
+      { appOrigins: [`http://app.localhost:${port}`] },
+    );
+    expect(files).toEqual(["url:/malformed.js"]);
   });
 
   test("ignoreScripts leaves a script out", async () => {
