@@ -188,6 +188,11 @@ export function summarizeTestResults(
 const VALID_DRIVERS = new Set(["local", "appium"]);
 const VALID_BROWSERS = new Set(["chromium", "firefox", "webkit", "safari"]);
 
+/** Parse a numeric CLI flag without accepting blank strings as zero. */
+export function parseNumericCliOption(value: string): number {
+  return value.trim() === "" ? Number.NaN : Number(value);
+}
+
 function isPositiveInteger(value: number): boolean {
   return Number.isInteger(value) && value >= 1;
 }
@@ -213,6 +218,12 @@ function validateDriverAndBrowser(opts: TestCommandOptions): string | null {
 }
 
 function validateNumericOptions(opts: TestCommandOptions): string | null {
+  if (opts.workers !== undefined && !isPositiveInteger(opts.workers)) {
+    return "Invalid --workers value. Use a positive integer.";
+  }
+  if (opts.retries !== undefined && !(Number.isInteger(opts.retries) && opts.retries >= 0)) {
+    return "Invalid --retries value. Use a non-negative integer.";
+  }
   if (opts.processes !== undefined && !isPositiveInteger(opts.processes)) {
     return "Invalid --processes value. Use a positive integer.";
   }
