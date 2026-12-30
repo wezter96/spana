@@ -15,6 +15,13 @@ describe("planProcessPool", () => {
     expect(planProcessPool(2, undefined, 16).workersPerProcess).toEqual([1, 1]);
   });
 
+  it("falls back to safe plans for non-finite worker counts and limits", () => {
+    expect(planProcessPool(Number.NaN).workersPerProcess).toEqual([1]);
+    expect(planProcessPool(Infinity).workersPerProcess).toEqual([1]);
+    expect(planProcessPool(4, Number.NaN).workersPerProcess).toEqual([4]);
+    expect(planProcessPool(4, Infinity).workersPerProcess).toEqual([4]);
+  });
+
   it("gives out every worker, evenly and within the limit, for 1 to 64 workers", () => {
     for (let workers = 1; workers <= 64; workers++) {
       const { workersPerProcess, processCount } = planProcessPool(workers);
