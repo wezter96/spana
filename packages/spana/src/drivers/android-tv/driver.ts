@@ -70,6 +70,13 @@ const ANDROID_TV_KEY_MAP = new Map<string, HardwareKey>([
   ["pause", "playPause"],
 ]);
 
+function finiteGestureValue(value: number): number {
+  if (!Number.isFinite(value)) {
+    throw new Error("Android TV gesture coordinates and durations must be finite");
+  }
+  return value;
+}
+
 function tvEffect<A>(label: string, fn: () => Promise<A>): Effect.Effect<A, DriverError> {
   return Effect.tryPromise({
     try: fn,
@@ -224,6 +231,8 @@ export function createAndroidTvDriver(
 
       tapAtCoordinate: (x, y) =>
         tvEffect("tap", async () => {
+          finiteGestureValue(x);
+          finiteGestureValue(y);
           await navigateFocusAndSelect(
             {
               dumpTree,
@@ -238,6 +247,8 @@ export function createAndroidTvDriver(
 
       doubleTapAtCoordinate: (x, y) =>
         tvEffect("doubleTap", async () => {
+          finiteGestureValue(x);
+          finiteGestureValue(y);
           await navigateFocusAndSelect(
             {
               dumpTree,
@@ -253,6 +264,9 @@ export function createAndroidTvDriver(
 
       longPressAtCoordinate: (x, y, durationMs) =>
         tvEffect("longPress", async () => {
+          finiteGestureValue(x);
+          finiteGestureValue(y);
+          finiteGestureValue(durationMs);
           if (baseDriver) {
             await Effect.runPromise(baseDriver.longPressAtCoordinate(x, y, durationMs));
             return;
@@ -268,6 +282,11 @@ export function createAndroidTvDriver(
 
       swipe: (sx, sy, ex, ey, durationMs) =>
         tvEffect("swipe", async () => {
+          finiteGestureValue(sx);
+          finiteGestureValue(sy);
+          finiteGestureValue(ex);
+          finiteGestureValue(ey);
+          finiteGestureValue(durationMs);
           const dx = ex - sx;
           const dy = ey - sy;
           if (Math.abs(dx) >= Math.abs(dy)) {
