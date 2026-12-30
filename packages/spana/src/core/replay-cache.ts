@@ -268,10 +268,7 @@ export function buildReplayCacheKey(flowName: string, platform: string, goal: st
     .replaceAll(/[^a-z0-9]+/g, "-")
     .replaceAll(/^-|-$/g, "")
     .slice(0, 40);
-  const platformSlug = platform
-    .replaceAll(/[^a-zA-Z0-9]+/g, "-")
-    .replaceAll(/^-|-$/g, "")
-    .slice(0, 40);
+  const platformSlug = platform.replaceAll(/[\\/<>:"|?*]+/g, "-").slice(0, 40);
   return `${slug || "flow"}-${platformSlug || "platform"}-${hash}`;
 }
 

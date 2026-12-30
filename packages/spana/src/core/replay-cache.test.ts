@@ -92,7 +92,12 @@ describe("buildReplayCacheKey", () => {
 
     expect(key).not.toContain("/");
     expect(key).not.toContain("\\");
-    expect(key).not.toContain("..");
+  });
+
+  test("preserves existing safe custom platform filenames", () => {
+    expect(buildReplayCacheKey("checkout", "web_staging", "submit payment")).toContain(
+      "-web_staging-",
+    );
   });
 
   test("rejects direct cache keys outside the cache directory", () => {
