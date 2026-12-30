@@ -22,11 +22,17 @@ function boundsContainsPoint(bounds: Bounds, x: number, y: number): boolean {
 
 /** Find the currently focused element in an `Element` tree (depth-first). */
 export function findFocusedElement(root: Element): Element | null {
-  if (root.focused === true) return root;
-  if (!root.children) return null;
-  for (const child of root.children) {
-    const found = findFocusedElement(child);
-    if (found) return found;
+  const stack: Element[] = [root];
+  const seen = new Set<Element>();
+  while (stack.length > 0) {
+    const node = stack.pop();
+    if (!node || seen.has(node)) continue;
+    seen.add(node);
+    if (node.focused === true) return node;
+    for (let i = (node.children?.length ?? 0) - 1; i >= 0; i--) {
+      const child = node.children?.[i];
+      if (child) stack.push(child);
+    }
   }
   return null;
 }
@@ -47,6 +53,7 @@ export function chooseDpadDirection(
   const c = boundsCenter(from);
   const dx = targetX - c.x;
   const dy = targetY - c.y;
+  if (!Number.isFinite(dx) || !Number.isFinite(dy)) return null;
   if (Math.abs(dx) <= tolerancePx && Math.abs(dy) <= tolerancePx) {
     return null;
   }
@@ -73,6 +80,7 @@ export async function navigateFocusAndSelect(
   y: number,
 ): Promise<{ steps: number; reached: boolean }> {
   const maxSteps = ops.maxSteps ?? 12;
+  if (!Number.isFinite(x) || !Number.isFinite(y)) return { steps: 0, reached: false };
   let lastSig = "";
   let steps = 0;
 
