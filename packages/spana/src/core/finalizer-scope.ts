@@ -23,6 +23,7 @@ export interface FinalizerScope {
 export function createFinalizerScope(): FinalizerScope {
   const scope = Scope.makeUnsafe();
   let closed = false;
+  let closePromise: Promise<void> | undefined;
 
   const asFinalizer = (finalizer: () => Promise<void> | void) =>
     Effect.tryPromise({
@@ -46,10 +47,10 @@ export function createFinalizerScope(): FinalizerScope {
       }
       runEffectSync(Scope.addFinalizer(scope, effect));
     },
-    async close() {
-      if (closed) return;
+    close() {
+      closePromise ??= runEffectPromise(Scope.close(scope, Exit.void));
       closed = true;
-      await runEffectPromise(Scope.close(scope, Exit.void));
+      return closePromise;
     },
   };
 }

@@ -33,6 +33,30 @@ describe("createFinalizerScope", () => {
     expect(runs).toBe(1);
   });
 
+  test("concurrent close callers share the same in-flight finalizers", async () => {
+    const scope = createFinalizerScope();
+    const gate = Promise.withResolvers<void>();
+    const order: string[] = [];
+    scope.add(async () => {
+      order.push("start");
+      await gate.promise;
+      order.push("finish");
+    });
+
+    const first = scope.close();
+    let secondSettled = false;
+    const second = scope.close().then(() => {
+      secondSettled = true;
+    });
+    await Promise.resolve();
+    expect(order).toEqual(["start"]);
+    expect(secondSettled).toBe(false);
+    gate.resolve();
+    await Promise.all([first, second]);
+    expect(secondSettled).toBe(true);
+    expect(order).toEqual(["start", "finish"]);
+  });
+
   test("runs a finalizer added after close immediately", async () => {
     const scope = createFinalizerScope();
     await scope.close();
