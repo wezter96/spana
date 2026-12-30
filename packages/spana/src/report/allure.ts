@@ -123,7 +123,7 @@ function listDiffFiles(diffDir: string): string[] {
 
 function copyVisualDiffAttachments(result: FlowResult, outputDir: string): AllureAttachment[] {
   const spanaOutputDir = resolve(outputDir, "..", "spana-output");
-  const diffDir = resolve(spanaOutputDir, `${result.name}-${result.platform}`);
+  const diffDir = resolve(join(spanaOutputDir, `${result.name}-${result.platform}`));
   const outputPrefix = spanaOutputDir.endsWith(sep) ? spanaOutputDir : spanaOutputDir + sep;
   if (!diffDir.startsWith(outputPrefix)) return [];
   const copied: AllureAttachment[] = [];
