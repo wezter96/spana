@@ -290,7 +290,7 @@ function recordEntrySources(
   try {
     indices = executedSourceIndices(script.text, entry, script.map);
   } catch (error) {
-    files.add(unknownSources(new URL(entry.url)));
+    files.add(`url:${new URL(entry.url).pathname}`);
     console.warn(
       `spana --record-impact: malformed source map in ${entry.url}; flows that ran it will run on any change (${Predicate.isError(error) ? error.message : String(error)})`,
     );

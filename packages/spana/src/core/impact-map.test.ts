@@ -147,6 +147,15 @@ describe("impact map: map-less third-party scripts (3.40)", () => {
     expect(files).toEqual(["url:/malformed.js"]);
   });
 
+  test("a malformed cross-site source map is unknown rather than trusted as vendor code", async () => {
+    const files = await executedSourceFiles(
+      [ran(`http://127.0.0.1:${port}/malformed.js`)],
+      new Map(),
+      { appOrigins: [`http://app.localhost:${port}`] },
+    );
+    expect(files).toEqual(["url:/malformed.js"]);
+  });
+
   test("ignoreScripts leaves a script out", async () => {
     const files = await executedSourceFiles(
       [
