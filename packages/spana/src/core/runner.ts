@@ -316,19 +316,30 @@ function buildShardJobs<T>(items: T[], options?: BalancedShardOptions<T>) {
   const known = Object.values(hints).filter((value) => Number.isFinite(value) && value > 0);
   let fallback = 1000;
   const sortedKnown = known.toSorted((a, b) => a - b);
-  if (sortedKnown.length) {
-    let mean = 0;
-    let count = 0;
-    for (const value of sortedKnown) {
-      count++;
-      mean += (value - mean) / count;
+  if (known.length) {
+    // Preserve the ordinary sum/count result (including its exact rounding) whenever it is
+    // representable; only overflowing hints need the overflow-resistant incremental mean.
+    const sum = known.reduce((a, b) => a + b, 0);
+    if (Number.isFinite(sum)) {
+      fallback = sum / known.length;
+    } else {
+      let mean = 0;
+      let count = 0;
+      for (const value of sortedKnown) {
+        count++;
+        mean += (value - mean) / count;
+      }
+      fallback = mean;
     }
-    fallback = mean;
   }
   // Keep ordinary timings in their original units so exact weighted placement ties do not depend
-  // on an extra division. Scale only when a worst-case serial group could overflow finite costs.
+  // on an extra division. When a worst-case serial group could overflow, scale by a power of two:
+  // binary scaling is exact, so it does not disturb placement ties.
   const maxKnown = sortedKnown.at(-1) ?? 0;
-  const costScale = maxKnown > Number.MAX_VALUE / Math.max(1, items.length) ? fallback : 1;
+  const maxUnit = Math.max(maxKnown, fallback);
+  const itemCount = Math.max(1, items.length);
+  const costScale =
+    maxUnit > Number.MAX_VALUE / (2 * itemCount) ? 2 ** Math.ceil(Math.log2(itemCount)) : 1;
   const groups = new Map<string, ShardJob>();
   const jobs: ShardJob[] = [];
   for (const [index, item] of items.entries()) {
@@ -347,6 +358,24 @@ function buildShardJobs<T>(items: T[], options?: BalancedShardOptions<T>) {
         : fallback / costScale;
   }
   return { jobs, timed: known.length > 0 && Boolean(options?.getName) };
+}
+
+function projectedFinishIsAtMost(
+  firstLoad: number,
+  firstWeight: number,
+  secondLoad: number,
+  secondWeight: number,
+  addedCost: number,
+): boolean {
+  const first = (firstLoad + addedCost) / firstWeight;
+  const second = (secondLoad + addedCost) / secondWeight;
+  if (Number.isFinite(first) && Number.isFinite(second)) return first <= second;
+  // Very small fractional weights can make both finite ratios overflow to Infinity. Compare the
+  // same positive quantities in log space rather than treating that overflow as a tie.
+  return (
+    Math.log(firstLoad + addedCost) - Math.log(firstWeight) <=
+    Math.log(secondLoad + addedCost) - Math.log(secondWeight)
+  );
 }
 
 /** Compute all partitions once so the plan digest and the selected work cannot disagree. */
@@ -374,7 +403,7 @@ export function planShards<T>(
   const assignments: (typeof bins)[number][] = [];
   for (const job of jobs.toSorted((a, b) => b.cost - a.cost)) {
     const bin = bins.reduce((a, b) =>
-      (a.load + job.cost) / a.weight <= (b.load + job.cost) / b.weight ? a : b,
+      projectedFinishIsAtMost(a.load, a.weight, b.load, b.weight, job.cost) ? a : b,
     );
     bin.load += job.cost;
     for (const index of job.indices) assignments[index] = bin;
