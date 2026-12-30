@@ -130,6 +130,11 @@ fn bt601_luma_u32(r: u8, g: u8, b: u8) -> u32 {
     (77 * (r as u32) + 150 * (g as u32) + 29 * (b as u32)) >> 8
 }
 
+#[inline(always)]
+fn bt601_luma_f64(r: u8, g: u8, b: u8) -> f64 {
+    0.299 * f64::from(r) + 0.587 * f64::from(g) + 0.114 * f64::from(b)
+}
+
 fn block_luminance_diff_ratio(
     exp: &[u8],
     act: &[u8],
@@ -138,10 +143,11 @@ fn block_luminance_diff_ratio(
     block_size: usize,
     luma_threshold: u32,
 ) -> f64 {
-    let blocks_x = (width / block_size).max(1);
-    let blocks_y = (height / block_size).max(1);
-    let total_blocks = blocks_x * blocks_y;
-    let mut diff_blocks = 0usize;
+    let blocks_x = width.div_ceil(block_size).max(1);
+    let blocks_y = height.div_ceil(block_size).max(1);
+    let full_block_area = (block_size * block_size) as f64;
+    let mut diff_weight = 0.0;
+    let mut total_weight = 0.0;
 
     for by in 0..blocks_y {
         let start_y = by * block_size;
@@ -149,29 +155,32 @@ fn block_luminance_diff_ratio(
         for bx in 0..blocks_x {
             let start_x = bx * block_size;
             let end_x = (start_x + block_size).min(width);
-            let mut sum_exp = 0u32;
-            let mut sum_act = 0u32;
+            let mut sum_exp = 0.0;
+            let mut sum_act = 0.0;
             let mut count = 0u32;
 
             for y in start_y..end_y {
                 let row = y * width;
                 for x in start_x..end_x {
                     let idx = (row + x) * 4;
-                    sum_exp += bt601_luma_u32(exp[idx], exp[idx + 1], exp[idx + 2]);
-                    sum_act += bt601_luma_u32(act[idx], act[idx + 1], act[idx + 2]);
+                    sum_exp += bt601_luma_f64(exp[idx], exp[idx + 1], exp[idx + 2]);
+                    sum_act += bt601_luma_f64(act[idx], act[idx + 1], act[idx + 2]);
                     count += 1;
                 }
             }
-            if count > 0 && sum_exp.abs_diff(sum_act) > luma_threshold * count {
-                diff_blocks += 1;
+            let weight = ((end_y - start_y) * (end_x - start_x)) as f64 / full_block_area;
+            total_weight += weight;
+            let count_f = count as f64;
+            if count > 0 && (sum_exp / count_f - sum_act / count_f).abs() > f64::from(luma_threshold) {
+                diff_weight += weight;
             }
         }
     }
 
-    if total_blocks == 0 {
+    if total_weight == 0.0 {
         0.0
     } else {
-        (diff_blocks as f64) / (total_blocks as f64)
+        diff_weight / total_weight
     }
 }
 
