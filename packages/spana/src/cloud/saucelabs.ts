@@ -18,15 +18,8 @@ interface SauceConnectState {
 }
 
 function detectSauceRegion(hostname: string): string {
-  if (hostname.includes("eu-central")) {
-    return "eu-central";
-  }
-
-  if (hostname.includes("us-east")) {
-    return "us-east";
-  }
-
-  return "us-west";
+  const regional = /^ondemand\.([a-z]+-[a-z]+-\d+)\.saucelabs\.com$/.exec(hostname);
+  return regional?.[1] ?? "us-west-1";
 }
 
 function extractSauceAppId(
@@ -201,7 +194,7 @@ export class SauceLabsProvider implements CloudProvider {
     const auth = Buffer.from(`${url.username}:${url.password}`).toString("base64");
     const sessionId = meta["sessionId"];
 
-    const region = url.hostname.includes("eu-central") ? "eu-central-1" : "us-west-1";
+    const region = detectSauceRegion(url.hostname);
 
     await fetch(`https://api.${region}.saucelabs.com/rest/v1/${url.username}/jobs/${sessionId}`, {
       method: "PUT",
