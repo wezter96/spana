@@ -6,6 +6,7 @@ import { createSecureTempJsonFile, devicectlAppListIncludes } from "./ios.js";
 test("devicectl JSON output files use unique private directories", () => {
   const first = createSecureTempJsonFile("spana-test-devicectl-");
   const second = createSecureTempJsonFile("spana-test-devicectl-");
+  if (!first || !second) throw new Error("secure temp files were not created");
   try {
     expect(first.path).not.toBe(second.path);
     expect(first.directory).not.toBe(second.directory);
@@ -18,6 +19,11 @@ test("devicectl JSON output files use unique private directories", () => {
   }
   expect(existsSync(first.directory)).toBe(false);
   expect(existsSync(second.directory)).toBe(false);
+});
+
+test("devicectl temp-file creation fail-closes instead of throwing", () => {
+  expect(() => createSecureTempJsonFile("spana-test-invalid\0prefix-")).not.toThrow();
+  expect(createSecureTempJsonFile("spana-test-invalid\0prefix-")).toBeNull();
 });
 
 test("devicectl app lookup requires an exact bundle identifier", () => {

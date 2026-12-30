@@ -446,13 +446,17 @@ export interface SecureTempJsonFile {
 }
 
 /** Unique private output file for devicectl; fixed `/tmp` names are collision- and symlink-prone. */
-export function createSecureTempJsonFile(prefix: string): SecureTempJsonFile {
-  const directory = mkdtempSync(join(tmpdir(), prefix));
-  return {
-    directory,
-    path: join(directory, "output.json"),
-    cleanup: () => rmSync(directory, { recursive: true, force: true }),
-  };
+export function createSecureTempJsonFile(prefix: string): SecureTempJsonFile | null {
+  try {
+    const directory = mkdtempSync(join(tmpdir(), prefix));
+    return {
+      directory,
+      path: join(directory, "output.json"),
+      cleanup: () => rmSync(directory, { recursive: true, force: true }),
+    };
+  } catch {
+    return null;
+  }
 }
 
 function readJsonFile(file: SecureTempJsonFile): string | null {
@@ -484,6 +488,7 @@ export function devicectlAppListIncludes(output: string, bundleId: string): bool
 
 function listPhysicalDevicesViaDevicectl(): IOSPhysicalDevice[] | null {
   const tmpFile = createSecureTempJsonFile("spana-devicectl-");
+  if (!tmpFile) return null;
   try {
     const res = spawnSync(
       "xcrun",
@@ -639,6 +644,7 @@ function installOnPhysicalDevice(udid: string, appPath: string): void {
 function hasAppOnPhysicalDevice(udid: string, bundleId: string): boolean {
   if (!bundleId) return false;
   const tmpFile = createSecureTempJsonFile("spana-applist-");
+  if (!tmpFile) return false;
   try {
     const res = spawnSync(
       "xcrun",
