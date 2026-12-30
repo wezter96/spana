@@ -40,7 +40,20 @@ export function findFocusedElement(root: Element): Element | null {
 /** Compute a stable signature for a focused element so stall detection works across polls. */
 function focusSignature(el: Element | null): string {
   if (!el) return "none";
-  return `${el.id ?? ""}:${el.text ?? ""}:${el.bounds.x},${el.bounds.y},${el.bounds.width},${el.bounds.height}`;
+  return JSON.stringify({
+    id: el.id,
+    text: el.text,
+    bounds: [el.bounds.x, el.bounds.y, el.bounds.width, el.bounds.height],
+  });
+}
+
+function hasFiniteBounds(bounds: Bounds): boolean {
+  return (
+    Number.isFinite(bounds.x) &&
+    Number.isFinite(bounds.y) &&
+    Number.isFinite(bounds.width) &&
+    Number.isFinite(bounds.height)
+  );
 }
 
 /** Compute the dominant D-pad direction from `from` bounds center toward target `(targetX, targetY)`. */
@@ -80,6 +93,7 @@ export async function navigateFocusAndSelect(
   y: number,
 ): Promise<{ steps: number; reached: boolean }> {
   const maxSteps = ops.maxSteps ?? 12;
+  if (!Number.isFinite(maxSteps) || maxSteps <= 0) return { steps: 0, reached: false };
   if (!Number.isFinite(x) || !Number.isFinite(y)) return { steps: 0, reached: false };
   let lastSig = "";
   let steps = 0;
@@ -91,6 +105,7 @@ export async function navigateFocusAndSelect(
       await ops.select();
       return { steps, reached: false };
     }
+    if (!hasFiniteBounds(focused.bounds)) return { steps, reached: false };
     if (boundsContainsPoint(focused.bounds, x, y)) {
       await ops.select();
       return { steps, reached: true };
@@ -125,6 +140,7 @@ export async function focusUntilMatch(
   predicate: (el: Element) => boolean,
   maxSteps = 12,
 ): Promise<Element | null> {
+  if (!Number.isFinite(maxSteps) || maxSteps < 0) return null;
   let lastSig = "";
   for (let i = 0; i <= maxSteps; i++) {
     const tree = await ops.dumpTree();
