@@ -380,4 +380,86 @@ Feature: DocStrings
     const flows = compileFeature("");
     expect(flows).toEqual([]);
   });
+
+  test("expands outline placeholders inside data tables and doc strings", async () => {
+    const seen: unknown[][] = [];
+    When("I record table", async (_ctx, ...args) => {
+      seen.push(args);
+    });
+    When("I record document", async (_ctx, ...args) => {
+      seen.push(args);
+    });
+    const feature = `
+Feature: Outline payloads
+  Scenario Outline: Payload <name>
+    When I record table
+      | key  | value  |
+      | name | <name> |
+    When I record document
+      """
+      <a href="<name>">{"name":"<name>"}</a>
+      """
+
+  Examples:
+    | name |
+    | alpha |
+`;
+    const flow = expectDefined(compileFeature(feature)[0], "flow");
+    await flow.fn(createMockCtx());
+    expect(seen).toEqual([
+      [
+        [
+          ["key", "value"],
+          ["name", "alpha"],
+        ],
+      ],
+      ['<a href="alpha">{"name":"alpha"}</a>'],
+    ]);
+  });
+
+  test("matches hook tag expressions with boolean precedence", async () => {
+    for (const [expression, tags, expectedRuns] of [
+      ["@smoke or @slow", [], 0],
+      ["@smoke or @slow", ["@slow"], 1],
+      ["@e2e and not @slow", ["@e2e", "@slow"], 0],
+      ["not (@smoke or @slow)", [], 1],
+      ["not (@smoke or @slow)", ["@smoke"], 0],
+      ["@smoke or", ["@smoke"], 0],
+      ["@smoke or @slow and @e2e", ["@slow"], 0],
+      ["@smoke or @slow and @e2e", ["@slow", "@e2e"], 1],
+      ["@browser(chrome)", ["@browser(chrome)"], 1],
+      ["@browser\\(chrome\\) and not @slow", ["@browser(chrome)"], 1],
+      ["@browser\\(chrome\\) and not @slow", ["@browser(chrome)", "@slow"], 0],
+      [String.raw`not @browser\\\(chrome\)`, [String.raw`@browser\(chrome)`], 0],
+    ] as const) {
+      globalRegistry.clear();
+      let runs = 0;
+      Before(expression, async () => {
+        runs++;
+      });
+      Given("a user exists", async () => {});
+      const tagLine = tags.join(" ");
+      const flows = compileFeature(`
+Feature: Hooks
+  ${tagLine}
+  Scenario: Tagged
+    Given a user exists
+`);
+      await expectDefined(flows[0], "flow").fn(createMockCtx());
+      expect(runs).toBe(expectedRuns);
+    }
+  });
+
+  test("rejects timeout tags outside the supported timer range", () => {
+    for (const tag of ["@timeout:0", "@timeout:2147483648", "@timeout:999999999999999999999999"]) {
+      expect(() =>
+        compileFeature(`
+Feature: Timeout
+  ${tag}
+  Scenario: Invalid timeout
+    Given a user exists
+`),
+      ).toThrow("@timeout must be between 1 and 2147483647 milliseconds");
+    }
+  });
 });

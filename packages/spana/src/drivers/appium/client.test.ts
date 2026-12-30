@@ -7,6 +7,7 @@ import { resolveCapabilities } from "../../runtime/capabilities.js";
 import { runEffectPromise } from "../../effect/runtime.js";
 import { rejectionOf } from "../../testing/rejection-of.js";
 import { createAppiumAndroidDriver } from "./android.js";
+import { createAppiumIOSDriver } from "./ios.js";
 import { AppiumClient } from "./client.js";
 
 interface QueuedResponse {
@@ -281,6 +282,33 @@ describe("Appium client", () => {
     expect(await rejectionOf(runEffectPromise(driver.isKeyboardShown))).toContain(
       "Expected boolean from is_keyboard_shown",
     );
+  });
+
+  test("Android rejects non-finite pointer input before serialization", async () => {
+    queue.push({ body: { value: { sessionId: "s-android-finite", capabilities: {} } } });
+    const client = new AppiumClient(baseUrl);
+    await client.createSession({ platformName: "Android" });
+    const driver = await runEffectPromise(createAppiumAndroidDriver(client));
+
+    expect(await rejectionOf(runEffectPromise(driver.tapAtCoordinate(Number.NaN, 20)))).toContain(
+      "finite",
+    );
+    expect(
+      await rejectionOf(runEffectPromise(driver.longPressAtCoordinate(10, 20, Infinity))),
+    ).toContain("finite");
+    expect(calls).toHaveLength(1);
+  });
+
+  test("iOS rejects non-finite swipe input before serialization", async () => {
+    queue.push({ body: { value: { sessionId: "s-ios-finite", capabilities: {} } } });
+    const client = new AppiumClient(baseUrl);
+    await client.createSession({ platformName: "iOS" });
+    const driver = await runEffectPromise(createAppiumIOSDriver(client));
+
+    expect(await rejectionOf(runEffectPromise(driver.swipe(0, 0, Infinity, 20, 100)))).toContain(
+      "finite",
+    );
+    expect(calls).toHaveLength(1);
   });
 
   test("surfaces W3C errors from non-200 responses", async () => {

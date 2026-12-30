@@ -1,9 +1,40 @@
 import type { Platform, Selector } from "../schemas/selector.js";
 import type { FuzzAction } from "./actions.js";
 
+function serializeScriptValue(value: unknown, seen = new Set<object>()): string {
+  if (typeof value === "string") return JSON.stringify(value);
+  if (typeof value === "number") {
+    if (Number.isNaN(value)) return "Number.NaN";
+    if (value === Infinity) return "Infinity";
+    if (value === -Infinity) return "-Infinity";
+    return Object.is(value, -0) ? "-0" : String(value);
+  }
+  if (typeof value === "boolean" || value === null || value === undefined) return String(value);
+  if (typeof value === "bigint") return `${value}n`;
+  if (value instanceof RegExp) {
+    return `new RegExp(${JSON.stringify(value.source)}, ${JSON.stringify(value.flags)})`;
+  }
+  if (typeof value !== "object") {
+    throw new TypeError(`Cannot serialize ${typeof value} into a generated flow`);
+  }
+  if (seen.has(value)) throw new TypeError("Cannot serialize a cyclic value into a generated flow");
+  seen.add(value);
+  try {
+    if (Array.isArray(value)) {
+      return `[${value.map((item) => serializeScriptValue(item, seen)).join(",")}]`;
+    }
+    const entries = Object.entries(value).map(([key, entry]) => {
+      const serializedKey = key === "__proto__" ? `[${JSON.stringify(key)}]` : JSON.stringify(key);
+      return `${serializedKey}:${serializeScriptValue(entry, seen)}`;
+    });
+    return `{${entries.join(",")}}`;
+  } finally {
+    seen.delete(value);
+  }
+}
+
 function formatSelector(selector: Selector): string {
-  if (typeof selector === "string") return JSON.stringify(selector);
-  return JSON.stringify(selector);
+  return serializeScriptValue(selector);
 }
 
 function actionToLine(action: FuzzAction): string {

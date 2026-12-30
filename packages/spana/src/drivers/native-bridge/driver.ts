@@ -20,7 +20,19 @@ export interface NativeBridgeDriverOptions extends NativeBridgeOptions {
   androidSerial?: string | undefined;
 }
 
-function parseBridgeNode(raw: unknown): Element {
+function finiteNumber(raw: unknown): number | undefined {
+  const value = asOptNumber(raw);
+  return value !== undefined && Number.isFinite(value) ? value : undefined;
+}
+
+interface BridgeFrame {
+  readonly element: Element;
+  readonly rawChildren: readonly unknown[];
+  readonly children: Element[];
+  index: number;
+}
+
+function parseBridgeNodeShallow(raw: unknown): Element {
   if (!isRecord(raw)) {
     return {
       id: "bridge-root",
@@ -32,7 +44,6 @@ function parseBridgeNode(raw: unknown): Element {
     };
   }
   const b = isRecord(raw["bounds"]) ? raw["bounds"] : {};
-  const kids = Array.isArray(raw["children"]) ? raw["children"].map(parseBridgeNode) : undefined;
   return {
     id: asOptString(raw["id"]) ?? asOptString(raw["testID"]),
     text: asOptString(raw["text"]),
@@ -41,16 +52,49 @@ function parseBridgeNode(raw: unknown): Element {
     elementType: asOptString(raw["elementType"]) ?? asOptString(raw["type"]),
     role: asOptString(raw["role"]),
     bounds: {
-      x: asOptNumber(b["x"]) ?? 0,
-      y: asOptNumber(b["y"]) ?? 0,
-      width: asOptNumber(b["width"]) ?? 0,
-      height: asOptNumber(b["height"]) ?? 0,
+      x: finiteNumber(b["x"]) ?? 0,
+      y: finiteNumber(b["y"]) ?? 0,
+      width: Math.max(0, finiteNumber(b["width"]) ?? 0),
+      height: Math.max(0, finiteNumber(b["height"]) ?? 0),
     },
     enabled: asOptBoolean(raw["enabled"]) ?? true,
     visible: asOptBoolean(raw["visible"]) ?? true,
     clickable: asOptBoolean(raw["clickable"]) ?? false,
-    ...(kids && kids.length > 0 ? { children: kids } : {}),
   };
+}
+
+function bridgeFrame(raw: unknown): BridgeFrame {
+  const rawChildrenValue = isRecord(raw) ? raw["children"] : undefined;
+  return {
+    element: parseBridgeNodeShallow(raw),
+    rawChildren: Array.isArray(rawChildrenValue) ? rawChildrenValue : [],
+    children: [],
+    index: 0,
+  };
+}
+
+function parseBridgeNode(raw: unknown): Element {
+  const root = bridgeFrame(raw);
+  const stack: BridgeFrame[] = [root];
+  while (stack.length > 0) {
+    const frame = stack[stack.length - 1];
+    if (!frame) break;
+    if (frame.index < frame.rawChildren.length) {
+      const childNode = frame.rawChildren[frame.index];
+      frame.index++;
+      const child = bridgeFrame(childNode);
+      if (child.rawChildren.length > 0) stack.push(child);
+      else frame.children.push(child.element);
+      continue;
+    }
+    const completed =
+      frame.children.length > 0 ? { ...frame.element, children: frame.children } : frame.element;
+    stack.pop();
+    const parent = stack[stack.length - 1];
+    if (parent) parent.children.push(completed);
+    else return completed;
+  }
+  return root.element;
 }
 
 export function parseNativeBridgeTree(raw: string): Element {

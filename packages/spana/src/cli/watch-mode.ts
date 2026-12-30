@@ -4,7 +4,7 @@ import { dirname, extname, resolve } from "node:path";
 const WATCH_EXTENSIONS = new Set([".ts", ".tsx", ".js", ".jsx", ".json", ".feature"]);
 const IGNORE_DIRS = new Set([".git", "node_modules", "spana-output", "dist", "coverage"]);
 
-interface FileSnapshot {
+export interface FileSnapshot {
   path: string;
   mtime: number;
   size: number;
@@ -43,8 +43,9 @@ async function snapshotDir(dir: string): Promise<FileSnapshot[]> {
   }
 }
 
-function diffSnapshots(previous: FileSnapshot[], next: FileSnapshot[]): string[] {
+export function diffWatchSnapshots(previous: FileSnapshot[], next: FileSnapshot[]): string[] {
   const prevMap = new Map(previous.map((s) => [s.path, s]));
+  const nextPaths = new Set(next.map((s) => s.path));
   const changed: string[] = [];
 
   for (const snap of next) {
@@ -53,8 +54,23 @@ function diffSnapshots(previous: FileSnapshot[], next: FileSnapshot[]): string[]
       changed.push(snap.path);
     }
   }
+  for (const snap of previous) {
+    if (!nextPaths.has(snap.path)) changed.push(snap.path);
+  }
 
   return changed;
+}
+
+export async function snapshotWatchRoots(roots: readonly string[]): Promise<FileSnapshot[]> {
+  return (await Promise.all(roots.map((root) => snapshotDir(root)))).flat();
+}
+
+export async function pollWatchSnapshots(
+  roots: readonly string[],
+  previous: FileSnapshot[],
+): Promise<{ next: FileSnapshot[]; changed: string[] }> {
+  const next = await snapshotWatchRoots(roots);
+  return { next, changed: diffWatchSnapshots(previous, next) };
 }
 
 interface WatchOptions {
@@ -65,18 +81,12 @@ interface WatchOptions {
 
 export async function runWatchLoop(options: WatchOptions): Promise<never> {
   const interval = options.interval ?? 500;
-  let previous: FileSnapshot[] = (
-    await Promise.all(options.roots.map((root) => snapshotDir(root)))
-  ).flat();
+  let previous = await snapshotWatchRoots(options.roots);
 
   while (true) {
     await new Promise((r) => setTimeout(r, interval));
 
-    const next: FileSnapshot[] = (
-      await Promise.all(options.roots.map((root) => snapshotDir(root)))
-    ).flat();
-
-    const changed = diffSnapshots(previous, next);
+    const { next, changed } = await pollWatchSnapshots(options.roots, previous);
     if (changed.length > 0) {
       await options.onChange(changed);
     }

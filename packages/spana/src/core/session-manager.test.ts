@@ -181,6 +181,31 @@ describe("createSessions", () => {
     );
   });
 
+  test("open() cleans up the driver when initial launch fails", async () => {
+    const { driver, events } = createMockDriver();
+    const failingDriver: RawDriverService = {
+      ...driver,
+      launchApp: (appId) => {
+        events.push(["launchApp", appId]);
+        return Effect.fail(new DriverError({ message: "launch exploded" }));
+      },
+    };
+    const manager = new SessionManager();
+    const sessions = createSessions(manager, () => Promise.resolve(failingDriver), { parse });
+
+    expect(
+      await rejectionOf(
+        sessions.open({ name: "admin", platform: "web", baseUrl: "http://localhost:4000" }),
+      ),
+    ).toContain("launch exploded");
+
+    expect(events).toEqual([
+      ["launchApp", "http://localhost:4000"],
+      ["killApp", "http://localhost:4000"],
+    ]);
+    expect(manager.all()).toEqual([]);
+  });
+
   test("disconnect() removes session from manager", async () => {
     const { driver } = createMockDriver();
     const manager = new SessionManager();

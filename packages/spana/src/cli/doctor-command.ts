@@ -677,8 +677,8 @@ function checkLinuxAgentSim(probes: DoctorProbes): DoctorCheck {
 async function checkIOSHostSimulatorSupport(
   probes: DoctorProbes,
 ): Promise<DoctorCheck | undefined> {
-  if (process.platform === "darwin") return checkDarwinSimulatorHid(probes);
-  if (process.platform === "linux") return checkLinuxAgentSim(probes);
+  if (probes.hostOs === "darwin") return checkDarwinSimulatorHid(probes);
+  if (probes.hostOs === "linux") return checkLinuxAgentSim(probes);
   return undefined;
 }
 
@@ -991,8 +991,8 @@ async function checkElectrobunPlatform(ctx: PlatformCheckContext): Promise<Platf
   };
 }
 
-async function checkMacOSPlatform(): Promise<PlatformCheckResult> {
-  const isDarwin = process.platform === "darwin";
+async function checkMacOSPlatform(ctx: PlatformCheckContext): Promise<PlatformCheckResult> {
+  const isDarwin = ctx.probes.hostOs === "darwin";
   return {
     checks: [
       {
@@ -1000,7 +1000,7 @@ async function checkMacOSPlatform(): Promise<PlatformCheckResult> {
         status: isDarwin ? "ok" : "fail",
         message: isDarwin
           ? "macOS host available for JXA Accessibility driver"
-          : `macOS Accessibility driver requires darwin (current: ${process.platform})`,
+          : `macOS Accessibility driver requires darwin (current: ${ctx.probes.hostOs})`,
         ...ifDefined(
           isDarwin ? undefined : "Run on macOS or configure `apps.macos.appiumUrl`.",
           (value) => ({ fix: value }),
@@ -1011,8 +1011,8 @@ async function checkMacOSPlatform(): Promise<PlatformCheckResult> {
   };
 }
 
-async function checkWindowsPlatform(): Promise<PlatformCheckResult> {
-  const isWin32 = process.platform === "win32";
+async function checkWindowsPlatform(ctx: PlatformCheckContext): Promise<PlatformCheckResult> {
+  const isWin32 = ctx.probes.hostOs === "win32";
   return {
     checks: [
       {
@@ -1020,7 +1020,7 @@ async function checkWindowsPlatform(): Promise<PlatformCheckResult> {
         status: isWin32 ? "ok" : "fail",
         message: isWin32
           ? "Windows host available for PowerShell UI Automation driver"
-          : `Windows UI Automation driver requires win32 (current: ${process.platform})`,
+          : `Windows UI Automation driver requires win32 (current: ${ctx.probes.hostOs})`,
         ...ifDefined(
           isWin32 ? undefined : "Run on Windows or configure `apps.windows.appiumUrl`.",
           (value) => ({ fix: value }),
@@ -1039,8 +1039,8 @@ async function checkTvOSPlatform(ctx: PlatformCheckContext): Promise<PlatformChe
   return checkIOSPlatform(ctx);
 }
 
-async function checkLinuxPlatform(_ctx: PlatformCheckContext): Promise<PlatformCheckResult> {
-  const ok = process.platform === "linux";
+async function checkLinuxPlatform(ctx: PlatformCheckContext): Promise<PlatformCheckResult> {
+  const ok = ctx.probes.hostOs === "linux";
   return {
     ok,
     checks: [

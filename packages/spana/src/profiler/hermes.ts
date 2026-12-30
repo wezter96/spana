@@ -315,7 +315,18 @@ interface IdleSnapshot {
 function parseSnapshot(value: unknown): IdleSnapshot {
   const raw: unknown = typeof value === "string" ? JSON.parse(value) : value;
   if (!isRecord(raw)) throw new Error(`Unexpected idle monitor result: ${String(value)}`);
-  const n = (key: string) => asOptNumber(raw[key]) ?? 0;
+  const n = (key: string) => {
+    if (!(key in raw)) return 0;
+    const count = asOptNumber(raw[key]);
+    if (count === undefined || !Number.isFinite(count) || count < 0) {
+      throw new Error(`Unexpected idle monitor ${key}: ${String(raw[key])}`);
+    }
+    return count;
+  };
+  const idleForMs = !("idleForMs" in raw) ? 0 : asOptNumber(raw["idleForMs"]);
+  if (idleForMs === undefined || !Number.isFinite(idleForMs)) {
+    throw new Error(`Unexpected idle monitor idleForMs: ${String(raw["idleForMs"])}`);
+  }
   return {
     timers: n("timers"),
     frames: n("frames"),
@@ -323,7 +334,7 @@ function parseSnapshot(value: unknown): IdleSnapshot {
     xhrs: n("xhrs"),
     interactions: n("interactions"),
     interactionManager: raw["interactionManager"] === true,
-    idleForMs: n("idleForMs"),
+    idleForMs,
   };
 }
 
@@ -348,7 +359,16 @@ function describeBusy(s: IdleSnapshot, timerThresholdMs: number): string {
  * Gray-box sync: wait until the React Native JS thread has no pending InteractionManager handles,
  * short timers, animation frames or network requests, and has stayed so for `stableMs`.
  */
+function requireNonNegativeFinite(value: number | undefined, name: string): void {
+  if (value !== undefined && (!Number.isFinite(value) || value < 0)) {
+    throw new Error(`${name} must be a non-negative finite number`);
+  }
+}
+
 export async function waitForReactNativeIdle(options: ReactNativeIdleOptions = {}): Promise<void> {
+  requireNonNegativeFinite(options.timeoutMs, "timeoutMs");
+  requireNonNegativeFinite(options.stableMs, "stableMs");
+  requireNonNegativeFinite(options.timerThresholdMs, "timerThresholdMs");
   const timeoutMs = options.timeoutMs ?? 10_000;
   const stableMs = options.stableMs ?? 50;
   const threshold = options.timerThresholdMs ?? 1500;

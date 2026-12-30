@@ -782,6 +782,7 @@ async function executeSingleProcessRun(
   const cleanupScope = createFinalizerScope();
   const unregisterSignals = registerSignalCleanup(cleanupScope, runtimes);
 
+  let platformConfigsBuilt = false;
   try {
     const startedServers = await startSharedWebServers(config.webServer, params.configDir);
     cleanupScope.add(() => startedServers.stopAll());
@@ -802,6 +803,7 @@ async function executeSingleProcessRun(
       resolveFromConfig: params.resolveFromConfig,
       prelaunchedWeb: params.prelaunchedWeb,
     });
+    platformConfigsBuilt = true;
 
     const { redactor, reporters } = await setupReporters(
       params.reporterNames,
@@ -860,6 +862,7 @@ async function executeSingleProcessRun(
       summary: summarizeTestResults(redactedResults, result.totalDurationMs, overallSuccess),
     };
   } finally {
+    if (!platformConfigsBuilt) await closePrelaunchedWeb(params.prelaunchedWeb);
     await Promise.allSettled(runtimes.map((rt) => rt.cleanup()));
     await cleanupScope.close();
     unregisterSignals();
@@ -876,12 +879,14 @@ function buildFlowDiscoveryInput(params: {
   platforms: Platform[];
   resolvedTimingsFile?: string | undefined;
   outputDir: string;
+  stepReloadKey?: string | undefined;
 }): FlowDiscoveryInput {
   return {
     flowDir: params.flowDir,
     flowDirs: params.flowDirs,
     cwd: params.workDir,
     configPath: params.configPath,
+    ...ifDefined(params.stepReloadKey, (value) => ({ stepReloadKey: value })),
     tags: params.opts.tags,
     grep: params.opts.grep,
     grepInvert: params.opts.grepInvert,
@@ -959,6 +964,7 @@ export async function runStandardFlowExecution(params: {
   resolveFromConfig: (p: string) => string;
   runStartedAt: number;
   prelaunchedWeb: PrelaunchedWebBrowser | undefined;
+  stepReloadKey?: string | undefined;
 }): Promise<RunTestCommandOnceResult> {
   const { opts, config, configPath, configDir, executionMode, resolveFromConfig, runStartedAt } =
     params;
@@ -969,6 +975,7 @@ export async function runStandardFlowExecution(params: {
     config,
     ...paths,
     ...ifDefined(configPath, (defined) => ({ configPath: defined })),
+    ...ifDefined(params.stepReloadKey, (defined) => ({ stepReloadKey: defined })),
     platforms,
   });
 

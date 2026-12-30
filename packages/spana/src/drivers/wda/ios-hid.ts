@@ -122,6 +122,24 @@ interface PendingCall {
  * Supports both legacy IndigoHID (`CoreSimulator < 1155.4`, Xcode 15–26) and modern
  * DTUHID (`CoreSimulator >= 1155.4`, Xcode 27+).
  */
+export class IosHidInputError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "IosHidInputError";
+  }
+}
+
+function finiteHidValue(value: number): number {
+  if (!Number.isFinite(value)) {
+    throw new IosHidInputError("iOS HID gesture coordinates and durations must be finite");
+  }
+  return value;
+}
+
+function finiteOptionalHidValue(value: number | undefined): void {
+  if (value !== undefined) finiteHidValue(value);
+}
+
 export class IosHidClient {
   readonly info: IosHidReadyInfo;
   private proc: ChildProcessWithoutNullStreams;
@@ -334,6 +352,9 @@ export class IosHidClient {
   }
 
   async tap(x: number, y: number, opts?: IosHidActionOptions): Promise<void> {
+    finiteHidValue(x);
+    finiteHidValue(y);
+    finiteOptionalHidValue(opts?.holdMs);
     await this.call("tap", {
       x,
       y,
@@ -343,6 +364,9 @@ export class IosHidClient {
   }
 
   async doubleTap(x: number, y: number, opts?: IosHidActionOptions): Promise<void> {
+    finiteHidValue(x);
+    finiteHidValue(y);
+    finiteOptionalHidValue(opts?.holdMs);
     await this.call("doubleTap", {
       x,
       y,
@@ -356,6 +380,10 @@ export class IosHidClient {
     durationMs: number,
     opts?: IosHidActionOptions,
   ): Promise<void> {
+    finiteHidValue(x);
+    finiteHidValue(y);
+    finiteHidValue(durationMs);
+    finiteOptionalHidValue(opts?.holdMs);
     await this.call(
       "longPress",
       {
@@ -376,6 +404,12 @@ export class IosHidClient {
     durationMs: number,
     opts?: IosHidActionOptions,
   ): Promise<void> {
+    finiteHidValue(fromX);
+    finiteHidValue(fromY);
+    finiteHidValue(toX);
+    finiteHidValue(toY);
+    finiteHidValue(durationMs);
+    finiteOptionalHidValue(opts?.holdMs);
     await this.call(
       "swipe",
       {
@@ -398,6 +432,12 @@ export class IosHidClient {
     durationMs: number,
     opts?: IosHidActionOptions,
   ): Promise<void> {
+    finiteHidValue(cx);
+    finiteHidValue(cy);
+    finiteHidValue(r1);
+    finiteHidValue(r2);
+    finiteHidValue(durationMs);
+    finiteOptionalHidValue(opts?.holdMs);
     await this.call(
       "pinch",
       {

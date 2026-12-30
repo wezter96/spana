@@ -168,7 +168,7 @@ export async function launchElectronForCdp(
   }
 }
 
-function resolveElectronAttachUrl(options: ElectronDriverOptions): string | undefined {
+export function resolveElectronAttachUrl(options: ElectronDriverOptions): string | undefined {
   if (options.cdpUrl) return options.cdpUrl;
   if (options.cdpPort && !options.entry && !options.executablePath) {
     return `http://127.0.0.1:${options.cdpPort}`;
@@ -176,7 +176,7 @@ function resolveElectronAttachUrl(options: ElectronDriverOptions): string | unde
   return undefined;
 }
 
-function normalizeBrowserCdpEndpoint(rawEndpoint: string): string {
+export function normalizeBrowserCdpEndpoint(rawEndpoint: string): string {
   // A browser-level ws:// URL would switch the CDP driver to new browser contexts; the app's
   // own window is wanted, so use the HTTP endpoint of that host instead.
   return /^wss?:\/\/[^/]+\/devtools\/browser\//.test(rawEndpoint)

@@ -31,7 +31,7 @@ export interface ElectronContextLike {
         headers?: Record<string, string>;
         contentType?: string;
         json?: unknown;
-        body?: string;
+        body?: string | Buffer;
       }) => Promise<void>;
       abort: () => Promise<void>;
     }) => Promise<void>,
@@ -490,7 +490,9 @@ export const makeElectronDriver = Effect.fn("Spana.makeElectronDriver")(function
               ...ifDefined(response.contentType, (defined) => ({ contentType: defined })),
               ...(response.json !== undefined
                 ? { json: response.json }
-                : { body: response.body ?? "" }),
+                : response.bodyBase64 !== undefined
+                  ? { body: Buffer.from(response.bodyBase64, "base64") }
+                  : { body: response.body ?? "" }),
             });
           });
           appliedRoutes.push({ matcher });

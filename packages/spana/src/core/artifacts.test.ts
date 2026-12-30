@@ -1,12 +1,17 @@
 import { afterAll, describe, expect, test } from "bun:test";
 import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, relative } from "node:path";
 import { Effect } from "effect";
 import type { DeviceInfo } from "../schemas/device.js";
 import type { RawDriverService } from "../drivers/raw-driver.js";
 import { DriverError } from "../errors.js";
-import { captureArtifacts, captureStepScreenshot, resolveArtifactConfig } from "./artifacts.js";
+import {
+  captureArtifacts,
+  captureStepScreenshot,
+  flowArtifactDir,
+  resolveArtifactConfig,
+} from "./artifacts.js";
 
 const tempDir = mkdtempSync(join(tmpdir(), "spana-artifacts-"));
 
@@ -48,6 +53,17 @@ function createDriver(overrides: Partial<RawDriverService> = {}): RawDriverServi
 }
 
 describe("artifacts", () => {
+  test("flowArtifactDir keeps hostile platform names inside the output directory", () => {
+    const outputDir = join(tempDir, "artifact-output");
+    const dir = flowArtifactDir(
+      resolveArtifactConfig({ outputDir }),
+      "checkout",
+      "../../../outside",
+    );
+
+    expect(relative(outputDir, dir).startsWith("..")).toBe(false);
+  });
+
   test("resolveArtifactConfig merges overrides over defaults", () => {
     expect(
       resolveArtifactConfig({ captureOnSuccess: true, outputDir: "first" }, undefined, {

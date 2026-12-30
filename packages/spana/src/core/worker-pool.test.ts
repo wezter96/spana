@@ -1,6 +1,9 @@
 import { DEFAULT_MAX_WORKERS_PER_PROCESS, planProcessPool } from "./process-plan.js";
 import { describe, expect, it } from "bun:test";
 import { ChildProcess, spawn, type SpawnOptions } from "node:child_process";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { isRecord } from "./type-guards.js";
 
 function createFakeSpawn(
@@ -25,6 +28,7 @@ import { buildWorkerCliArgs, workerWarmScope } from "../cli/test-command-multipr
 import { validateOptions } from "../cli/test-command-types.js";
 import {
   createRemoteWorkUnitClaimer,
+  defaultReadJsonReport,
   formatPoolUtilization,
   partitionFlowsAcrossProcesses,
   runMultiProcessPool,
@@ -424,5 +428,30 @@ describe("worker process command line", () => {
     expect(workerWarmScope({ execution: { web: { warmBrowserScope: "shop" } } }, 1)).toEqual({
       SPANA_WARM_SCOPE: "shop-p1",
     });
+  });
+
+  it("sanitizes corrupt worker report entries instead of trusting them", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "spana-worker-report-"));
+    try {
+      const reportPath = join(dir, "report.json");
+      writeFileSync(
+        reportPath,
+        JSON.stringify({
+          results: [
+            { name: "valid", platform: "web", status: "passed", durationMs: 12.5 },
+            { name: "negative", platform: "web", status: "passed", durationMs: -1 },
+            { name: "status", platform: "web", status: "passed-ish", durationMs: 1 },
+            { name: "platform", platform: "spaceship", status: "passed", durationMs: 1 },
+          ],
+        }),
+      );
+
+      expect(await defaultReadJsonReport(reportPath)).toEqual([
+        { name: "valid", platform: "web", status: "passed", durationMs: 12.5 },
+        { name: "negative", platform: "web", status: "passed", durationMs: 0 },
+      ]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

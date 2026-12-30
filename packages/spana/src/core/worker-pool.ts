@@ -593,6 +593,22 @@ export async function writeWorkerProcessReport(
   return reportPath;
 }
 
+const REPORT_PLATFORMS = new Set([
+  "android",
+  "ios",
+  "harmonyos",
+  "web",
+  "electron",
+  "electrobun",
+  "macos",
+  "windows",
+  "linux",
+  "wasm",
+  "tvos",
+  "android-tv",
+]);
+const REPORT_STATUSES = new Set(["passed", "failed", "skipped"]);
+
 export async function defaultReadJsonReport(reportJsonPath: string): Promise<TestResult[]> {
   let content: string | undefined;
   try {
@@ -611,14 +627,21 @@ export async function defaultReadJsonReport(reportJsonPath: string): Promise<Tes
   }
   const raw = decoded.value;
   if (!isRecord(raw) || !Array.isArray(raw["results"])) return [];
-  return raw["results"].filter(
+  const results = raw["results"].filter(
     (entry): entry is TestResult =>
       isRecord(entry) &&
       typeof entry["name"] === "string" &&
       typeof entry["platform"] === "string" &&
+      REPORT_PLATFORMS.has(entry["platform"]) &&
       typeof entry["status"] === "string" &&
-      typeof entry["durationMs"] === "number",
+      REPORT_STATUSES.has(entry["status"]) &&
+      typeof entry["durationMs"] === "number" &&
+      Number.isFinite(entry["durationMs"]),
   );
+  for (const entry of results) {
+    if (entry.durationMs < 0) entry.durationMs = 0;
+  }
+  return results;
 }
 
 interface ShardSpawnResult {

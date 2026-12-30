@@ -210,7 +210,8 @@ function buildPendingEntries<T>(
   for (const unit of units) {
     if (unit.length === 0) continue;
     const claim = claimOf(unit);
-    const weight = Math.max(0, weightOf?.(unit) ?? 1);
+    const rawWeight = weightOf?.(unit) ?? 1;
+    const weight = Number.isFinite(rawWeight) ? Math.max(0, rawWeight) : 0;
     // Resolve each resource name once. All claims on it share a pending total.
     const resources = isEmptyClaim(claim)
       ? []

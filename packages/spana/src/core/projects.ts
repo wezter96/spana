@@ -84,7 +84,7 @@ function globToRegExp(pattern: string): RegExp {
     .replaceAll("**/", "\0GLOBSTAR_SLASH\0")
     .replaceAll("**", "\0GLOBSTAR\0")
     .replaceAll("*", "[^/]*")
-    .replaceAll("?", ".")
+    .replaceAll("?", "[^/]")
     .replaceAll("\0GLOBSTAR_SLASH\0", "(?:.*/)?")
     .replaceAll("\0GLOBSTAR\0", ".*");
   return new RegExp(`(?:^|/)${escaped}$`, "i");
@@ -92,7 +92,9 @@ function globToRegExp(pattern: string): RegExp {
 
 function matchesPattern(target: string, pattern: string | RegExp): boolean {
   const normalized = target.replaceAll("\\", "/");
-  if (Predicate.isRegExp(pattern)) return pattern.test(normalized);
+  if (Predicate.isRegExp(pattern)) {
+    return new RegExp(pattern.source, pattern.flags).test(normalized);
+  }
   if (pattern.includes("*") || pattern.includes("?")) {
     return globToRegExp(pattern).test(normalized);
   }

@@ -44,6 +44,7 @@ export interface FlowDiscoveryInput {
   changedSince?: string | undefined;
   filters?: TestFilter[] | undefined;
   outputDir: string;
+  stepReloadKey?: string | undefined;
 }
 
 interface FlowDiscoverySuccess {
@@ -183,10 +184,13 @@ async function resolveDiscoveredFlowPaths(
 async function loadAndBaseFilterFlows(
   flowPaths: string[],
   stepPaths: string[],
-  input: Pick<FlowDiscoveryInput, "tags" | "grep" | "grepInvert" | "platforms">,
+  input: Pick<FlowDiscoveryInput, "tags" | "grep" | "grepInvert" | "platforms" | "stepReloadKey">,
 ): Promise<LoadedFlowSource[]> {
   if (flowPaths.some((p) => p.endsWith(".feature")) && stepPaths.length > 0) {
-    await loadStepFiles(stepPaths);
+    await loadStepFiles(
+      stepPaths,
+      input.stepReloadKey !== undefined ? { reloadKey: input.stepReloadKey } : undefined,
+    );
   }
   const loadedFlows = await loadFlowSourcesConcurrently(flowPaths);
   const filteredFlows = filterFlows(

@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach } from "bun:test";
-import { mkdtempSync, rmSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync, readdirSync, readFileSync, writeFileSync, mkdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { z } from "zod";
@@ -189,6 +189,61 @@ describe("Allure reporter", () => {
     expect(content.attachments?.[0]?.name).toBe("screenshot");
     expect(content.attachments?.[0]?.type).toBe("image/png");
     expect(content.attachments?.[0]?.source).toMatch(/-attachment\.png$/);
+  });
+
+  it("copies contained legacy visual diff artifacts beside the allure output", () => {
+    const allureDir = join(outputDir, "allure-results");
+    const spanaOutputDir = join(outputDir, "spana-output");
+    const diffDir = join(spanaOutputDir, "Login flow-web");
+    mkdirSync(diffDir, { recursive: true });
+    writeFileSync(join(diffDir, "first-diff.png"), "diff");
+    writeFileSync(join(diffDir, "first-actual.png"), "actual");
+    writeFileSync(join(diffDir, "first-expected.png"), "expected");
+
+    const reporter = createAllureReporter(allureDir);
+    reporter.onFlowFail?.(makeFlowResult({ status: "failed" }));
+
+    const resultFile = expectDefined(
+      readdirSync(allureDir).find((f) => f.endsWith("-result.json")),
+      "result file",
+    );
+    const content = readAllureResult(join(allureDir, resultFile));
+    const visualNames = content.attachments?.map((attachment) => attachment.name).toSorted();
+    expect(visualNames).toEqual(["first-actual.png", "first-diff.png", "first-expected.png"]);
+  });
+
+  it("copies visual diff artifacts for slash-prefixed flow names", () => {
+    const allureDir = join(outputDir, "allure-results");
+    const diffDir = join(outputDir, "spana-output", "checkout-web");
+    mkdirSync(diffDir, { recursive: true });
+    writeFileSync(join(diffDir, "first-diff.png"), "diff");
+
+    const reporter = createAllureReporter(allureDir);
+    reporter.onFlowFail?.(makeFlowResult({ name: "/checkout", status: "failed" }));
+
+    const resultFile = expectDefined(
+      readdirSync(allureDir).find((f) => f.endsWith("-result.json")),
+      "result file",
+    );
+    const content = readAllureResult(join(allureDir, resultFile));
+    expect(content.attachments?.map((attachment) => attachment.name)).toEqual(["first-diff.png"]);
+  });
+
+  it("does not copy visual diff artifacts outside the spana output directory", () => {
+    const allureDir = join(outputDir, "allure-results");
+    const escapedDiffDir = join(outputDir, "escape-web");
+    mkdirSync(escapedDiffDir, { recursive: true });
+    writeFileSync(join(escapedDiffDir, "first-diff.png"), "diff");
+
+    const reporter = createAllureReporter(allureDir);
+    reporter.onFlowFail?.(makeFlowResult({ name: "../escape", status: "failed" }));
+
+    const resultFile = expectDefined(
+      readdirSync(allureDir).find((f) => f.endsWith("-result.json")),
+      "result file",
+    );
+    const content = readAllureResult(join(allureDir, resultFile));
+    expect(content.attachments ?? []).toEqual([]);
   });
 
   it("writes environment.properties on onRunComplete", () => {

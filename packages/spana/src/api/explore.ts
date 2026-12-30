@@ -206,14 +206,20 @@ function formatElementNodeLine(el: SummaryTreeNode, depth: number): string | und
 /** Compact one-line-per-node summary of a native hierarchy for the model. */
 export function summarizeElementTree(root: Element, max = 120): string {
   const lines: string[] = [];
-  const walk = (el: SummaryTreeNode, depth: number) => {
-    if (lines.length >= max) return;
-    const line = formatElementNodeLine(el, depth);
+  const seen = new Set<SummaryTreeNode>();
+  const stack: Array<{ el: SummaryTreeNode; depth: number }> = [{ el: root, depth: 0 }];
+  while (stack.length > 0 && lines.length < max) {
+    const current = stack.pop();
+    if (!current || seen.has(current.el)) continue;
+    seen.add(current.el);
+    const line = formatElementNodeLine(current.el, current.depth);
     if (line) lines.push(line);
-    if (!el.children) return;
-    for (const child of el.children) walk(child, depth + 1);
-  };
-  walk(root, 0);
+    const children = current.el.children ?? [];
+    for (let i = children.length - 1; i >= 0; i--) {
+      const child = children[i];
+      if (child) stack.push({ el: child, depth: current.depth + 1 });
+    }
+  }
   return lines.join("\n");
 }
 

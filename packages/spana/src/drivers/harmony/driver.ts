@@ -267,14 +267,26 @@ async function dismissHarmonyDialog(
   return true;
 }
 
+function finiteGestureValue(value: number): number {
+  if (!Number.isFinite(value)) {
+    throw new Error("HarmonyOS gesture coordinates and durations must be finite");
+  }
+  return value;
+}
+
+function finiteRound(value: number): number {
+  return Math.round(finiteGestureValue(value));
+}
+
 function buildHarmonyService(state: HarmonyDriverState): RawDriverService {
   const invalidateCache = () => {
     state.cachedLayout = null;
   };
-  const runUiInput = (label: string, command: string) =>
+  const runUiInput = (label: string, command: string | (() => string)) =>
     tryHarmonyOp(label, async () => {
       invalidateCache();
-      await state.run(["shell", `uitest uiInput ${command}`]);
+      const text = typeof command === "function" ? command() : command;
+      await state.run(["shell", `uitest uiInput ${text}`]);
     });
 
   return {
@@ -282,23 +294,25 @@ function buildHarmonyService(state: HarmonyDriverState): RawDriverService {
 
     dumpHierarchy: tryHarmonyOp("dumpLayout", () => dumpHarmonyLayoutRaw(state)),
 
-    tapAtCoordinate: (x, y) => runUiInput("tap", `click ${Math.round(x)} ${Math.round(y)}`),
+    tapAtCoordinate: (x, y) => runUiInput("tap", () => `click ${finiteRound(x)} ${finiteRound(y)}`),
 
     doubleTapAtCoordinate: (x, y) =>
-      runUiInput("doubleTap", `doubleClick ${Math.round(x)} ${Math.round(y)}`),
+      runUiInput("doubleTap", () => `doubleClick ${finiteRound(x)} ${finiteRound(y)}`),
 
-    longPressAtCoordinate: (x, y) =>
-      runUiInput("longPress", `longClick ${Math.round(x)} ${Math.round(y)}`),
+    longPressAtCoordinate: (x, y, durationMs) =>
+      runUiInput("longPress", () => {
+        finiteGestureValue(durationMs);
+        return `longClick ${finiteRound(x)} ${finiteRound(y)}`;
+      }),
 
-    swipe: (sx, sy, ex, ey, durationMs) => {
-      const dist = Math.hypot(ex - sx, ey - sy);
-      const secs = Math.max(0.05, durationMs / 1000);
-      const velocity = Math.max(200, Math.min(40_000, Math.round(dist / secs)));
-      return runUiInput(
-        "swipe",
-        `swipe ${Math.round(sx)} ${Math.round(sy)} ${Math.round(ex)} ${Math.round(ey)} ${velocity}`,
-      );
-    },
+    swipe: (sx, sy, ex, ey, durationMs) =>
+      runUiInput("swipe", () => {
+        finiteGestureValue(durationMs);
+        const dist = Math.hypot(finiteGestureValue(ex - sx), finiteGestureValue(ey - sy));
+        const secs = Math.max(0.05, durationMs / 1000);
+        const velocity = Math.max(200, Math.min(40_000, Math.round(dist / secs)));
+        return `swipe ${finiteRound(sx)} ${finiteRound(sy)} ${finiteRound(ex)} ${finiteRound(ey)} ${velocity}`;
+      }),
 
     inputText: (text) => runUiInput("inputText", `text ${shellQuote(text)}`),
 

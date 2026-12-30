@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import * as fc from "fast-check";
-import { tokenizeXML, type RawNode } from "./xml-tokenizer.js";
+import { parseAttributes, tokenizeXML, type RawNode } from "./xml-tokenizer.js";
 
 // Page-source XML as UiAutomator2 / WDA write it: nested tags, attributes only, values escaped.
 const tagName = fc.stringMatching(/^[A-Za-z][A-Za-z0-9.]{0,20}$/);
@@ -196,5 +196,98 @@ describe("tokenizeXML edge cases", () => {
       current = current.children[0];
     }
     expect(counted).toBe(depth);
+  });
+});
+
+describe("tokenizeXML adversarial boundary contracts", () => {
+  test("whitespace lookalikes do not separate tags and attributes", () => {
+    for (const separator of ["\x08", "\x0e", "\x1f", "\x7f", "\u200b", "\u00a1"]) {
+      const parsed = tokenizeXML(`<hierarchy><a${separator}k="v"/></hierarchy>`, "hierarchy");
+      expect(parsed).toHaveLength(1);
+      expect(parsed[0]?.attrs).toEqual({});
+      expect(parsed[0]?.tagName).not.toBe("a");
+    }
+    for (const separator of ["\u2001", "\u2009", "\ufeff"]) {
+      expect(
+        tokenizeXML(`<hierarchy>${separator}<a${separator}/></hierarchy>`, "hierarchy"),
+      ).toEqual([{ tagName: "a", attrs: {}, children: [] }]);
+    }
+  });
+
+  test("attribute names accept digit, underscore, and hyphen edges", () => {
+    expect(parseAttributes('a0="x" a9="y" 0a="z" _="u" -="h" A-Z_9="m"')).toMatchObject({
+      a0: "x",
+      a9: "y",
+      "0a": "z",
+      _: "u",
+      "-": "h",
+      "A-Z_9": "m",
+    });
+  });
+
+  test("unterminated or malformed attributes stop without losing earlier attributes", () => {
+    expect(parseAttributes('ok="1" bad="unterminated')).toMatchObject({ ok: "1" });
+    expect(parseAttributes('ok="1" bad=')).toMatchObject({ ok: "1" });
+    expect(parseAttributes('ok="1" bad="')).toMatchObject({ ok: "1" });
+    expect(parseAttributes('a="x" b="y"')).toMatchObject({ a: "x", b: "y" });
+    expect(Object.entries(parseAttributes('a "x"'))).toEqual([]);
+    expect(Object.entries(parseAttributes('a=x"'))).toEqual([]);
+    expect(Object.entries(parseAttributes('a!"x"'))).toEqual([]);
+    expect(parseAttributes('a="x"b="y"')).toMatchObject({ a: "x", b: "y" });
+  });
+
+  test("numeric entities include zero and reject only out-of-range Unicode scalar values", () => {
+    expect(parseAttributes('v="&#0;&#x0;&#x10ffff;&#x110000;"')).toMatchObject({
+      v: `${String.fromCodePoint(0)}${String.fromCodePoint(0)}${String.fromCodePoint(0x10ffff)}&#x110000;`,
+    });
+  });
+
+  test("truncated tag openers, self-closing slashes, and closing tags terminate predictably", () => {
+    expect(tokenizeXML("<", "hierarchy")).toEqual([]);
+    expect(tokenizeXML("<a", "hierarchy")).toEqual([{ tagName: "a", attrs: {}, children: [] }]);
+    expect(tokenizeXML("<a/", "hierarchy")).toEqual([{ tagName: "a", attrs: {}, children: [] }]);
+    expect(tokenizeXML("</", "hierarchy")).toEqual([]);
+    expect(tokenizeXML("<hierarchy><a></</hierarchy>", "hierarchy")).toEqual([
+      { tagName: "a", attrs: {}, children: [] },
+    ]);
+  });
+
+  test("nested processing instructions and unclosed comments do not become child nodes", () => {
+    expect(tokenizeXML("<hierarchy><a><?pi?><b/></a></hierarchy>", "hierarchy")).toEqual([
+      {
+        tagName: "a",
+        attrs: {},
+        children: [{ tagName: "b", attrs: {}, children: [] }],
+      },
+    ]);
+    expect(tokenizeXML("<hierarchy><a><!--x<b/></a></hierarchy>", "hierarchy")).toEqual([
+      { tagName: "a", attrs: {}, children: [] },
+    ]);
+  });
+
+  test("ordinary top-level tag names ending in markup sigils are still nodes", () => {
+    expect(tokenizeXML("<x?><a/>", "hierarchy")).toEqual([
+      { tagName: "x?", attrs: {}, children: [{ tagName: "a", attrs: {}, children: [] }] },
+    ]);
+    expect(tokenizeXML("<x!><a/>", "hierarchy")).toEqual([
+      { tagName: "x!", attrs: {}, children: [{ tagName: "a", attrs: {}, children: [] }] },
+    ]);
+  });
+
+  test("unknown top-level closing tags are skipped without null roots", () => {
+    expect(tokenizeXML("</other><a/>", "hierarchy")).toEqual([
+      { tagName: "a", attrs: {}, children: [] },
+    ]);
+  });
+
+  test("mismatched nested closing tags preserve already opened child structure", () => {
+    expect(tokenizeXML("<hierarchy><a><b></a></b><c/></hierarchy>", "hierarchy")).toEqual([
+      {
+        tagName: "a",
+        attrs: {},
+        children: [{ tagName: "b", attrs: {}, children: [] }],
+      },
+      { tagName: "c", attrs: {}, children: [] },
+    ]);
   });
 });

@@ -106,6 +106,13 @@ function defaultExecRunner(
   });
 }
 
+function finiteGestureValue(value: number): number {
+  if (!Number.isFinite(value)) {
+    throw new Error("Windows gesture coordinates and durations must be finite");
+  }
+  return value;
+}
+
 function winEffect<A>(label: string, fn: () => Promise<A>): Effect.Effect<A, DriverError> {
   return Effect.tryPromise({
     try: fn,
@@ -228,22 +235,26 @@ function buildWindowsDriverService(
     }),
 
     tapAtCoordinate: (x, y) =>
-      winEffect("tap", () =>
-        w3c
+      winEffect("tap", () => {
+        finiteGestureValue(x);
+        finiteGestureValue(y);
+        return w3c
           ? w3c.tap(x, y)
           : uiaDaemon
             ? uiaDaemon.request({ op: "tap", x, y, clicks: 1 }).then(() => undefined)
-            : runPs(buildInvokeOrClickScript(x, y)).then(() => undefined),
-      ),
+            : runPs(buildInvokeOrClickScript(x, y)).then(() => undefined);
+      }),
 
     doubleTapAtCoordinate: (x, y) =>
-      winEffect("doubleTap", () =>
-        w3c
+      winEffect("doubleTap", () => {
+        finiteGestureValue(x);
+        finiteGestureValue(y);
+        return w3c
           ? w3c.doubleTap(x, y)
           : uiaDaemon
             ? uiaDaemon.request({ op: "tap", x, y, clicks: 2 }).then(() => undefined)
-            : runPs(buildMouseClickScript(x, y, 2)).then(() => undefined),
-      ),
+            : runPs(buildMouseClickScript(x, y, 2)).then(() => undefined);
+      }),
 
     runBatch: uiaDaemon
       ? (ops: readonly BatchStepOp[]) =>
@@ -274,6 +285,9 @@ function buildWindowsDriverService(
 
     longPressAtCoordinate: (x, y, durationMs) =>
       winEffect("longPress", async () => {
+        finiteGestureValue(x);
+        finiteGestureValue(y);
+        finiteGestureValue(durationMs);
         if (w3c) {
           await w3c.longPress(x, y, durationMs);
           return;
@@ -294,6 +308,11 @@ function buildWindowsDriverService(
 
     swipe: (sx, sy, ex, ey, durationMs) =>
       winEffect("swipe", async () => {
+        finiteGestureValue(sx);
+        finiteGestureValue(sy);
+        finiteGestureValue(ex);
+        finiteGestureValue(ey);
+        finiteGestureValue(durationMs);
         if (w3c) {
           await w3c.swipe(sx, sy, ex, ey, durationMs);
           return;

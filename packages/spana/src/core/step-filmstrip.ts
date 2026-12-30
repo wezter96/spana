@@ -160,7 +160,7 @@ export function createStepFilmstripRecorder(
   const deduplicate = config.deduplicate !== false;
   const ext = format === "png" ? "png" : "jpg";
   const appLabel = config.appLabel ?? "Spana";
-  const flowSlug = `${safeArtifactName(flowName)}-${platform}`;
+  const flowSlug = `${safeArtifactName(flowName)}-${safeArtifactName(platform)}`;
   const framesDir = join(outputDir, "filmstrip", flowSlug);
   const baselinesDir = resolve(config.baselinesDir ?? ".spana/step-baselines", flowSlug);
   const startedAt = Date.now();

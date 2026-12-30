@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import type { CdpJsonObject } from "../channels/cdp-client.js";
 import { navigateWithStallRecovery, type NavigateChannel } from "./cdp-navigate.js";
+import { rejectionOf } from "../testing/rejection-of.js";
 
 for (const errorDocument of [true, false]) {
   test(
@@ -45,3 +46,32 @@ for (const errorDocument of [true, false]) {
     },
   );
 }
+
+test("rejects malformed navigation timing options before sending commands", async () => {
+  const channel: NavigateChannel = {
+    sendCommand: async () => {
+      throw new Error("must not navigate");
+    },
+    onEvent: () => () => {},
+  };
+
+  for (const timeoutMs of [Number.NaN, Infinity, -Infinity, -1]) {
+    expect(
+      await rejectionOf(navigateWithStallRecovery(channel, "https://example.test", { timeoutMs })),
+    ).toContain("timeoutMs");
+  }
+  for (const stallMs of [Number.NaN, Infinity, -Infinity, -1]) {
+    expect(
+      await rejectionOf(
+        navigateWithStallRecovery(channel, "https://example.test", { timeoutMs: 1, stallMs }),
+      ),
+    ).toContain("stallMs");
+  }
+  for (const maxRetries of [Number.NaN, Infinity, -Infinity, -1, 1.5]) {
+    expect(
+      await rejectionOf(
+        navigateWithStallRecovery(channel, "https://example.test", { timeoutMs: 1, maxRetries }),
+      ),
+    ).toContain("maxRetries");
+  }
+});

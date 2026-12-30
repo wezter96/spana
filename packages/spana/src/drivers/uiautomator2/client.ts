@@ -102,6 +102,13 @@ function collectSimpleTextBatches(text: string): string[] {
   return batches;
 }
 
+function finiteGestureValue(value: number): number {
+  if (!Number.isFinite(value)) {
+    throw new Error("UiAutomator2 gesture coordinates and durations must be finite");
+  }
+  return value;
+}
+
 /**
  * HTTP client for the Appium UiAutomator2 server.
  *
@@ -294,20 +301,20 @@ export class UiAutomator2Client {
 
   async performTap(x: number, y: number): Promise<void> {
     await this.request("POST", this.sessionPath("/appium/gestures/click"), {
-      offset: { x, y },
+      offset: { x: finiteGestureValue(x), y: finiteGestureValue(y) },
     });
   }
 
   async performDoubleTap(x: number, y: number): Promise<void> {
     await this.request("POST", this.sessionPath("/appium/gestures/double_click"), {
-      offset: { x, y },
+      offset: { x: finiteGestureValue(x), y: finiteGestureValue(y) },
     });
   }
 
   async performLongPress(x: number, y: number, duration: number): Promise<void> {
     await this.request("POST", this.sessionPath("/appium/gestures/long_click"), {
-      offset: { x, y },
-      duration, // milliseconds
+      offset: { x: finiteGestureValue(x), y: finiteGestureValue(y) },
+      duration: finiteGestureValue(duration), // milliseconds
     });
   }
 
@@ -333,9 +340,19 @@ export class UiAutomator2Client {
           id: "finger1",
           parameters: { pointerType: "touch" },
           actions: [
-            { type: "pointerMove", duration: 0, x: startX, y: startY },
+            {
+              type: "pointerMove",
+              duration: 0,
+              x: finiteGestureValue(startX),
+              y: finiteGestureValue(startY),
+            },
             { type: "pointerDown", button: 0 },
-            { type: "pointerMove", duration, x: endX, y: endY },
+            {
+              type: "pointerMove",
+              duration: finiteGestureValue(duration),
+              x: finiteGestureValue(endX),
+              y: finiteGestureValue(endY),
+            },
             { type: "pointerUp", button: 0 },
           ],
         },
@@ -352,7 +369,7 @@ export class UiAutomator2Client {
    * @param duration - gesture duration in milliseconds
    */
   async performPinch(cx: number, cy: number, scale: number, duration: number): Promise<void> {
-    const dist = 200 * scale;
+    const dist = 200 * finiteGestureValue(scale);
     await this.request("POST", this.sessionPath("/actions"), {
       actions: [
         {
@@ -360,9 +377,19 @@ export class UiAutomator2Client {
           id: "finger1",
           parameters: { pointerType: "touch" },
           actions: [
-            { type: "pointerMove", duration: 0, x: Math.round(cx - dist), y: Math.round(cy) },
+            {
+              type: "pointerMove",
+              duration: 0,
+              x: Math.round(finiteGestureValue(cx - dist)),
+              y: Math.round(finiteGestureValue(cy)),
+            },
             { type: "pointerDown", button: 0 },
-            { type: "pointerMove", duration, x: Math.round(cx - 10), y: Math.round(cy) },
+            {
+              type: "pointerMove",
+              duration: finiteGestureValue(duration),
+              x: Math.round(finiteGestureValue(cx - 10)),
+              y: Math.round(finiteGestureValue(cy)),
+            },
             { type: "pointerUp", button: 0 },
           ],
         },
@@ -371,9 +398,19 @@ export class UiAutomator2Client {
           id: "finger2",
           parameters: { pointerType: "touch" },
           actions: [
-            { type: "pointerMove", duration: 0, x: Math.round(cx + dist), y: Math.round(cy) },
+            {
+              type: "pointerMove",
+              duration: 0,
+              x: Math.round(finiteGestureValue(cx + dist)),
+              y: Math.round(finiteGestureValue(cy)),
+            },
             { type: "pointerDown", button: 0 },
-            { type: "pointerMove", duration, x: Math.round(cx + 10), y: Math.round(cy) },
+            {
+              type: "pointerMove",
+              duration: finiteGestureValue(duration),
+              x: Math.round(finiteGestureValue(cx + 10)),
+              y: Math.round(finiteGestureValue(cy)),
+            },
             { type: "pointerUp", button: 0 },
           ],
         },
@@ -390,7 +427,7 @@ export class UiAutomator2Client {
    * @param duration - gesture duration in milliseconds
    */
   async performZoom(cx: number, cy: number, scale: number, duration: number): Promise<void> {
-    const dist = 200 * scale;
+    const dist = 200 * finiteGestureValue(scale);
     await this.request("POST", this.sessionPath("/actions"), {
       actions: [
         {
@@ -398,9 +435,19 @@ export class UiAutomator2Client {
           id: "finger1",
           parameters: { pointerType: "touch" },
           actions: [
-            { type: "pointerMove", duration: 0, x: Math.round(cx - 10), y: Math.round(cy) },
+            {
+              type: "pointerMove",
+              duration: 0,
+              x: Math.round(finiteGestureValue(cx - 10)),
+              y: Math.round(finiteGestureValue(cy)),
+            },
             { type: "pointerDown", button: 0 },
-            { type: "pointerMove", duration, x: Math.round(cx - dist), y: Math.round(cy) },
+            {
+              type: "pointerMove",
+              duration: finiteGestureValue(duration),
+              x: Math.round(finiteGestureValue(cx - dist)),
+              y: Math.round(finiteGestureValue(cy)),
+            },
             { type: "pointerUp", button: 0 },
           ],
         },
@@ -409,9 +456,19 @@ export class UiAutomator2Client {
           id: "finger2",
           parameters: { pointerType: "touch" },
           actions: [
-            { type: "pointerMove", duration: 0, x: Math.round(cx + 10), y: Math.round(cy) },
+            {
+              type: "pointerMove",
+              duration: 0,
+              x: Math.round(finiteGestureValue(cx + 10)),
+              y: Math.round(finiteGestureValue(cy)),
+            },
             { type: "pointerDown", button: 0 },
-            { type: "pointerMove", duration, x: Math.round(cx + dist), y: Math.round(cy) },
+            {
+              type: "pointerMove",
+              duration: finiteGestureValue(duration),
+              x: Math.round(finiteGestureValue(cx + dist)),
+              y: Math.round(finiteGestureValue(cy)),
+            },
             { type: "pointerUp", button: 0 },
           ],
         },
@@ -443,9 +500,9 @@ export class UiAutomator2Client {
           case "move":
             return {
               type: "pointerMove" as const,
-              duration: a.duration ?? 0,
-              x: Math.round(a.x),
-              y: Math.round(a.y),
+              duration: finiteGestureValue(a.duration ?? 0),
+              x: Math.round(finiteGestureValue(a.x)),
+              y: Math.round(finiteGestureValue(a.y)),
             };
           case "down":
             return { type: "pointerDown" as const, button: 0 };
@@ -453,7 +510,10 @@ export class UiAutomator2Client {
             return { type: "pointerUp" as const, button: 0 };
           case "pause":
           default:
-            return { type: "pause" as const, duration: "duration" in a ? a.duration : 0 };
+            return {
+              type: "pause" as const,
+              duration: finiteGestureValue("duration" in a ? a.duration : 0),
+            };
         }
       }),
     }));

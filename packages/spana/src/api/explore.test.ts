@@ -6,8 +6,15 @@ import { Effect, Predicate } from "effect";
 import { createPromiseApp, type PromiseApp } from "./app.js";
 import type { RawDriverService } from "../drivers/raw-driver.js";
 import type { AgentChatFn } from "./agent-fixture.js";
-import { formatExploreReport, isNonAppChange, runExploreLoop, safeLink } from "./explore.js";
+import {
+  formatExploreReport,
+  isNonAppChange,
+  runExploreLoop,
+  safeLink,
+  summarizeElementTree,
+} from "./explore.js";
 import { parseExploreArgs } from "../cli/explore-command.js";
+import type { Element } from "../schemas/element.js";
 
 function stubApp(calls: string[], failTap = false): PromiseApp {
   const driver: RawDriverService = {
@@ -272,5 +279,39 @@ describe("safeLink", () => {
     expect(safeLink("javascript:alert(1)", o)).toBeUndefined();
     expect(safeLink("myapp://x", o)).toBeUndefined();
     expect(safeLink("/cart", undefined)).toBeUndefined();
+  });
+});
+
+describe("summarizeElementTree", () => {
+  it("handles deep anonymous trees without recursion overflow", () => {
+    const leaf = (children?: Element[]): Element => ({
+      bounds: { x: 0, y: 0, width: 1, height: 1 },
+      ...(children ? { children } : {}),
+    });
+    let root = leaf();
+    for (let i = 0; i < 200_000; i++) {
+      root = leaf([root]);
+    }
+
+    expect(summarizeElementTree(root)).toBe("");
+  });
+
+  it("stops at cyclic hierarchy links", () => {
+    const rootChildren: Element[] = [];
+    const childChildren: Element[] = [];
+    const root: Element = {
+      text: "root",
+      bounds: { x: 0, y: 0, width: 1, height: 1 },
+      children: rootChildren,
+    };
+    const child: Element = {
+      text: "child",
+      bounds: { x: 0, y: 0, width: 1, height: 1 },
+      children: childChildren,
+    };
+    rootChildren.push(child);
+    childChildren.push(root);
+
+    expect(summarizeElementTree(root)).toBe('node text="root"\n  node text="child"');
   });
 });

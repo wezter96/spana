@@ -1,7 +1,9 @@
 import { afterAll, describe, expect, test } from "bun:test";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { uncheckedCast } from "../core/unchecked-generic.js";
+import type { Platform } from "../schemas/selector.js";
 import { createHtmlReporter } from "./html.js";
 import type { RunSummary } from "./types.js";
 
@@ -132,6 +134,142 @@ describe("createHtmlReporter", () => {
     if (!json) throw new Error("expected embedded pb-data JSON");
     expect(json).not.toMatch(/[<>&\u2028]/);
     expect(JSON.parse(json).steps[0].command).toBe(evil);
+  });
+
+  test("escapes unknown driver labels derived from custom platforms", () => {
+    const outputDir = createTempDir();
+    const platform = uncheckedCast<Platform>("web<img src=x onerror=alert(1)>");
+    createHtmlReporter(outputDir).onRunComplete({
+      total: 1,
+      passed: 1,
+      failed: 0,
+      skipped: 0,
+      flaky: 0,
+      durationMs: 10,
+      platforms: [platform],
+      results: [{ name: "f", platform, status: "passed", durationMs: 10 }],
+    });
+
+    const html = readFileSync(join(outputDir, "report.html"), "utf8");
+    expect(html).not.toContain("(<img src=x onerror=alert(1)>)");
+    expect(html).toContain("(web&lt;img src=x onerror=alert(1)&gt;)");
+  });
+
+  test("reads visual diff directories for slash-prefixed flow names", () => {
+    const outputDir = createTempDir();
+    const diffDir = join(outputDir, "checkout-web");
+    mkdirSync(diffDir, { recursive: true });
+    writeFileSync(join(diffDir, "shot-diff.png"), "diff");
+
+    createHtmlReporter(outputDir).onRunComplete({
+      total: 1,
+      passed: 0,
+      failed: 1,
+      skipped: 0,
+      flaky: 0,
+      durationMs: 10,
+      platforms: ["web"],
+      results: [{ name: "/checkout", platform: "web", status: "failed", durationMs: 10 }],
+    });
+
+    const html = readFileSync(join(outputDir, "report.html"), "utf8");
+    expect(html).toContain("Visual diff");
+  });
+
+  test("renders expected and actual screenshots when dimensions differ without a diff image", () => {
+    const outputDir = createTempDir();
+    const diffDir = join(outputDir, "resize-web");
+    mkdirSync(diffDir, { recursive: true });
+    writeFileSync(join(diffDir, "card-expected.png"), Buffer.from([0xde, 0xad, 0xbe, 0xef]));
+    writeFileSync(join(diffDir, "card-actual.png"), Buffer.from([0xca, 0xfe, 0xba, 0xbe]));
+    // Orphan actual without expected or diff (e.g., missing baseline) should not appear as a visual diff.
+    writeFileSync(join(diffDir, "orphan-actual.png"), Buffer.from([0x01, 0x02, 0x03, 0x04]));
+    writeFileSync(join(diffDir, "<xss>-expected.png"), Buffer.from([0xaa, 0xbb]));
+    writeFileSync(join(diffDir, "<xss>-actual.png"), Buffer.from([0xcc, 0xdd]));
+
+    createHtmlReporter(outputDir).onRunComplete({
+      total: 1,
+      passed: 0,
+      failed: 1,
+      skipped: 0,
+      flaky: 0,
+      durationMs: 10,
+      platforms: ["web"],
+      results: [{ name: "resize", platform: "web", status: "failed", durationMs: 10 }],
+    });
+
+    const html = readFileSync(join(outputDir, "report.html"), "utf8");
+    expect(html).toContain("Visual diff");
+    expect(html).toContain("data:image/png;base64,3q2+7w==");
+    expect(html).toContain("data:image/png;base64,yv66vg==");
+    expect(html).toContain("no file");
+    expect(html).not.toContain("data:image/png;base64,AQIDBA==");
+    expect(html).not.toContain("<xss>");
+    expect(html).toContain("&lt;xss&gt;");
+  });
+
+  test("does not read visual diff directories outside the report output", () => {
+    const parentDir = createTempDir();
+    const outputDir = join(parentDir, "report");
+    const escapedDiffDir = join(parentDir, "escape-web");
+    mkdirSync(escapedDiffDir, { recursive: true });
+    writeFileSync(join(escapedDiffDir, "shot-diff.png"), "diff");
+    writeFileSync(join(escapedDiffDir, "shot-actual.png"), "actual");
+    writeFileSync(join(escapedDiffDir, "shot-expected.png"), "expected");
+
+    createHtmlReporter(outputDir).onRunComplete({
+      total: 1,
+      passed: 0,
+      failed: 1,
+      skipped: 0,
+      flaky: 0,
+      durationMs: 10,
+      platforms: ["web"],
+      results: [{ name: "../escape", platform: "web", status: "failed", durationMs: 10 }],
+    });
+
+    const html = readFileSync(join(outputDir, "report.html"), "utf8");
+    expect(html).not.toContain("Visual diff");
+    expect(html).not.toContain("data:image/png;base64");
+  });
+
+  test("escapes malformed playback frame data in image attributes", () => {
+    const outputDir = createTempDir();
+    const tracePath = join(createTempDir(), "flow-playback.json");
+    writeFileSync(
+      tracePath,
+      JSON.stringify({
+        version: 1,
+        flowName: "f",
+        platform: "web",
+        startedAtIso: "2026-01-01T00:00:00Z",
+        durationMs: 10,
+        frames: [{ timestampMs: 0, dataBase64: 'AA==" onerror="alert(1)', mimeType: "image/png" }],
+        steps: [],
+      }),
+    );
+    createHtmlReporter(outputDir).onRunComplete({
+      total: 1,
+      passed: 1,
+      failed: 0,
+      skipped: 0,
+      flaky: 0,
+      durationMs: 10,
+      platforms: ["web"],
+      results: [
+        {
+          name: "f",
+          platform: "web",
+          status: "passed",
+          durationMs: 10,
+          attachments: [{ name: "playback", contentType: "application/json", path: tracePath }],
+        },
+      ],
+    });
+
+    const html = readFileSync(join(outputDir, "report.html"), "utf8");
+    expect(html).not.toContain('AA==" onerror="alert(1)');
+    expect(html).toContain("AA==&quot; onerror=&quot;alert(1)");
   });
 
   test("omits screenshot sections when files are missing", () => {

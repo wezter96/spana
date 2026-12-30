@@ -3,6 +3,7 @@ import type { Browser } from "playwright-core";
 import { uncheckedCast } from "../core/unchecked-generic.js";
 import { runEffectPromise } from "../effect/runtime.js";
 import { createPlaywrightDriver, makePlaywrightDriver } from "./playwright.js";
+import { matchesPlaywrightUrl } from "./playwright-helpers.js";
 
 interface MockPageRecord {
   url: string;
@@ -524,5 +525,15 @@ describe("Playwright contextIsolation", () => {
 
     await runEffectPromise(driver.openLink("http://127.0.0.1:4100/direct"));
     expect(page0.gotoCalls).toEqual(["http://127.0.0.1:4100/direct"]);
+  });
+});
+
+describe("matchesPlaywrightUrl", () => {
+  test("does not carry regex lastIndex across request or response events", () => {
+    const matcher = /^https:\/\/example\.test\/api$/g;
+    const url = "https://example.test/api";
+
+    expect(matchesPlaywrightUrl(matcher, url)).toBe(true);
+    expect(matchesPlaywrightUrl(matcher, url)).toBe(true);
   });
 });

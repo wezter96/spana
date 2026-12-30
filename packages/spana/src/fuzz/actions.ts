@@ -80,28 +80,143 @@ export function branch<A>(branches: readonly (readonly [number, Tree<A>])[]): Tr
   return { branches };
 }
 
-function sampleTree<A>(tree: Tree<A>, rng: SeededRng): A | undefined {
-  if ("value" in tree) return tree.value;
-  const nonEmpty: [number, Tree<A>][] = [];
-  for (const [weight, subtree] of tree.branches) {
-    if (weight > 0 && hasAnyLeaf(subtree)) {
-      nonEmpty.push([weight, subtree]);
-    }
-  }
-  if (nonEmpty.length === 0) return undefined;
-  return sampleTree(rng.pickWeighted(nonEmpty), rng);
+type TreePresence<A> = WeakMap<Tree<A>, boolean>;
+
+interface PresenceFrame<A> {
+  readonly tree: Tree<A>;
+  nextIndex: number;
 }
 
-function hasAnyLeaf<A>(tree: Tree<A>): boolean {
-  if ("value" in tree) return true;
-  return tree.branches.some(([weight, sub]) => weight > 0 && hasAnyLeaf(sub));
+function presenceOfTree<A>(root: Tree<A>): TreePresence<A> {
+  const presence: TreePresence<A> = new WeakMap();
+  const visiting = new Set<Tree<A>>();
+  const stack: PresenceFrame<A>[] = [{ tree: root, nextIndex: 0 }];
+  while (stack.length > 0) {
+    const frame = stack[stack.length - 1];
+    if (!frame) break;
+    const tree = frame.tree;
+    if ("value" in tree) {
+      presence.set(tree, true);
+      stack.pop();
+      continue;
+    }
+    if (presence.has(tree)) {
+      stack.pop();
+      continue;
+    }
+    if (frame.nextIndex === 0) visiting.add(tree);
+
+    let childIndex = frame.nextIndex;
+    let child: Tree<A> | undefined;
+    while (childIndex < tree.branches.length) {
+      const branchEntry = tree.branches[childIndex];
+      if (branchEntry && branchEntry[0] > 0) {
+        child = branchEntry[1];
+        break;
+      }
+      childIndex++;
+    }
+    frame.nextIndex = childIndex + 1;
+
+    if (child !== undefined && childIndex < tree.branches.length) {
+      if (visiting.has(child)) {
+        throw new RangeError("Cannot sample a cyclic action tree");
+      }
+      if (!presence.has(child)) {
+        stack.push({ tree: child, nextIndex: 0 });
+      }
+      continue;
+    }
+
+    let hasLeaf = false;
+    for (const [weight, subtree] of tree.branches) {
+      if (weight > 0 && presence.get(subtree) === true) {
+        hasLeaf = true;
+        break;
+      }
+    }
+    presence.set(tree, hasLeaf);
+    visiting.delete(tree);
+    stack.pop();
+  }
+  return presence;
+}
+
+function sampleTree<A>(tree: Tree<A>, rng: SeededRng): A | undefined {
+  const presence = presenceOfTree(tree);
+  let current = tree;
+  for (;;) {
+    if ("value" in current) return current.value;
+    const nonEmpty: [number, Tree<A>][] = [];
+    for (const [weight, subtree] of current.branches) {
+      if (weight > 0 && presence.get(subtree) === true) {
+        nonEmpty.push([weight, subtree]);
+      }
+    }
+    if (nonEmpty.length === 0) return undefined;
+    current = rng.pickWeighted(nonEmpty);
+  }
+}
+
+interface FlatMapFrame<A, B> {
+  readonly tree: Tree<A>;
+  readonly branches: readonly (readonly [number, Tree<A>])[];
+  nextIndex: number;
+  readonly mapped: Array<Tree<B>>;
+}
+
+function flatMapFrameFor<A, B>(tree: Tree<A>): FlatMapFrame<A, B> {
+  return {
+    tree,
+    branches:
+      "value" in tree ? [] : tree.branches.map(([weight, subtree]) => [weight, subtree] as const),
+    nextIndex: 0,
+    mapped: [],
+  };
 }
 
 function flatMapTree<A, B>(tree: Tree<A>, fn: (value: A) => Tree<B>): Tree<B> {
   if ("value" in tree) return fn(tree.value);
-  return {
-    branches: tree.branches.map(([weight, sub]) => [weight, flatMapTree(sub, fn)]),
+  const visiting = new Set<Tree<A>>();
+  const stack: FlatMapFrame<A, B>[] = [flatMapFrameFor(tree)];
+  let result: Tree<B> | undefined;
+  const complete = (value: Tree<B>): void => {
+    stack.pop();
+    const parent = stack[stack.length - 1];
+    if (parent) parent.mapped.push(value);
+    else result = value;
   };
+
+  while (stack.length > 0) {
+    const frame = stack[stack.length - 1];
+    if (!frame) break;
+    const current = frame.tree;
+    if ("value" in current) {
+      complete(fn(current.value));
+      continue;
+    }
+    if (frame.nextIndex === 0) {
+      if (visiting.has(current)) {
+        throw new RangeError("Cannot map a cyclic action tree");
+      }
+      visiting.add(current);
+    }
+    if (frame.nextIndex < frame.branches.length) {
+      const branchEntry = frame.branches[frame.nextIndex];
+      frame.nextIndex++;
+      if (branchEntry) stack.push(flatMapFrameFor(branchEntry[1]));
+      continue;
+    }
+    visiting.delete(current);
+    complete({
+      branches: frame.branches.map(([weight], index) => {
+        const mapped = frame.mapped[index];
+        return [weight, mapped ?? { branches: [] }] as const;
+      }),
+    });
+  }
+  if (result === undefined) throw new Error("Expected a mapped action tree");
+  return result;
 }
 
 /** Composable generator of weighted UI actions. */

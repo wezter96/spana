@@ -238,6 +238,18 @@ function normalizeWhitespace(s: string): string {
   return s.replaceAll(/[\s\u00a0\u202f]+/g, " ").trim();
 }
 
+const isolatedRegexes = new WeakMap<RegExp, RegExp>();
+
+function testIsolatedRegex(pattern: RegExp, value: string): boolean {
+  let isolated = isolatedRegexes.get(pattern);
+  if (!isolated) {
+    isolated = new RegExp(pattern.source, pattern.flags);
+    isolatedRegexes.set(pattern, isolated);
+  }
+  isolated.lastIndex = 0;
+  return isolated.test(value);
+}
+
 function collectContainerText(el: TextTreeNode): string {
   if (el.text) return el.text;
   const parts: string[] = [];
@@ -776,7 +788,7 @@ export function createCoordinator<T extends string = string, R extends string = 
             opts,
             (el) => {
               const actual = normalizeWhitespace(el.textContent ?? el.text ?? "");
-              return { matched: expected.test(actual), actual };
+              return { matched: testIsolatedRegex(expected, actual), actual };
             },
             (actual, timeout) => ({
               message: negate
@@ -966,7 +978,9 @@ export function createCoordinator<T extends string = string, R extends string = 
           opts,
           (el) => {
             const actual = el.value ?? "";
-            const matched = isRe ? expected.test(actual) : actual === expectedStr;
+            const matched = Predicate.isRegExp(expected)
+              ? testIsolatedRegex(expected, actual)
+              : actual === expectedStr;
             return { matched, actual };
           },
           (actual, timeout) => ({
@@ -1001,8 +1015,8 @@ export function createCoordinator<T extends string = string, R extends string = 
             if (expectedValue === undefined) {
               return { matched: actual !== undefined, actual };
             }
-            const matched = isRe
-              ? actual !== undefined && expectedValue.test(actual)
+            const matched = Predicate.isRegExp(expectedValue)
+              ? actual !== undefined && testIsolatedRegex(expectedValue, actual)
               : actual === expectedValue;
             return { matched, actual };
           },
@@ -1125,7 +1139,7 @@ export function createCoordinator<T extends string = string, R extends string = 
           opts,
           (el) => {
             const actual = normalizeWhitespace(el.textContent ?? el.text ?? "");
-            return { matched: pattern.test(actual), actual };
+            return { matched: testIsolatedRegex(pattern, actual), actual };
           },
           (actual, timeout) => ({
             message: negate
@@ -1263,7 +1277,7 @@ export function createCoordinator<T extends string = string, R extends string = 
           (el) => {
             const actual = el.accessibilityLabel || el.text || "";
             const matched = Predicate.isRegExp(expected)
-              ? expected.test(actual)
+              ? testIsolatedRegex(expected, actual)
               : actual.trim() === expected.trim();
             return { matched, actual };
           },
@@ -1298,7 +1312,7 @@ export function createCoordinator<T extends string = string, R extends string = 
           (el) => {
             const actual = el.accessibleDescription ?? el.attributes?.["aria-description"] ?? "";
             const matched = Predicate.isRegExp(expected)
-              ? expected.test(actual)
+              ? testIsolatedRegex(expected, actual)
               : actual.trim() === expected.trim();
             return { matched, actual };
           },
@@ -1439,7 +1453,7 @@ export function createCoordinator<T extends string = string, R extends string = 
           (el) => {
             const cls = el.className ?? el.attributes?.["class"] ?? "";
             const matched = Predicate.isRegExp(expected)
-              ? expected.test(cls)
+              ? testIsolatedRegex(expected, cls)
               : expected
                   .trim()
                   .split(/\s+/)
@@ -1475,7 +1489,7 @@ export function createCoordinator<T extends string = string, R extends string = 
           (el) => {
             const actual = el.attributes?.[`style:${property}`] ?? "";
             const matched = Predicate.isRegExp(expected)
-              ? expected.test(actual)
+              ? testIsolatedRegex(expected, actual)
               : actual.trim() === expected.trim();
             return { matched, actual };
           },

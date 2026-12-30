@@ -237,3 +237,35 @@ describe("Spana lean Android agent", () => {
     await runEffectPromise(driver.killApp(""));
   });
 });
+
+describe("parseAndroidAgentHierarchy adversarial input", () => {
+  test("parses pathologically deep hierarchies without recursive schema decoding", () => {
+    const depth = 20_000;
+    let node = '{"bounds":{"x":0,"y":0,"width":1,"height":1},"id":"leaf"}';
+    for (let i = 0; i < depth; i++) {
+      node = `{"bounds":{"x":0,"y":0,"width":1,"height":1},"children":[${node}]}`;
+    }
+
+    const root = parseAndroidAgentHierarchy(node);
+    let element = root;
+    let seen = 0;
+    while (element.children?.[0]) {
+      element = element.children[0];
+      seen++;
+    }
+    expect(seen).toBe(depth);
+    expect(element.id).toBe("leaf");
+  });
+
+  test("preserves explicit empty children and rejects malformed nested nodes", () => {
+    expect(
+      parseAndroidAgentHierarchy('{"bounds":{"x":0,"y":0,"width":1,"height":1},"children":[]}')
+        .children,
+    ).toEqual([]);
+    expect(() =>
+      parseAndroidAgentHierarchy(
+        '{"bounds":{"x":0,"y":0,"width":1,"height":1},"children":[{"bounds":{"x":"bad","y":0,"width":1,"height":1}}]}',
+      ),
+    ).toThrow("invalid JSON hierarchy");
+  });
+});

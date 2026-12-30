@@ -25,6 +25,7 @@ import { deviceEffect } from "../device-controls.js";
 import type { RawDriverService, LaunchOptions, NetworkConditions } from "../raw-driver.js";
 import { resolveNetworkConditions } from "../network-profiles.js";
 import type { AppiumClient } from "./client.js";
+import { finiteActionValue } from "./action-validation.js";
 import { flattenElements } from "../../smart/element-matcher.js";
 import { launchInForeground } from "../android-agent/launch.js";
 import { parseAndroidHierarchy } from "../uiautomator2/pagesource.js";
@@ -81,7 +82,12 @@ export function createAppiumAndroidDriver(
                 id: "finger1",
                 parameters: { pointerType: "touch" },
                 actions: [
-                  { type: "pointerMove", duration: 0, x, y },
+                  {
+                    type: "pointerMove",
+                    duration: 0,
+                    x: finiteActionValue(x),
+                    y: finiteActionValue(y),
+                  },
                   { type: "pointerDown", button: 0 },
                   { type: "pointerUp", button: 0 },
                 ],
@@ -100,7 +106,12 @@ export function createAppiumAndroidDriver(
               id: "finger1",
               parameters: { pointerType: "touch" as const },
               actions: [
-                { type: "pointerMove", duration: 0, x, y },
+                {
+                  type: "pointerMove",
+                  duration: 0,
+                  x: finiteActionValue(x),
+                  y: finiteActionValue(y),
+                },
                 { type: "pointerDown", button: 0 },
                 { type: "pointerUp", button: 0 },
               ],
@@ -125,9 +136,14 @@ export function createAppiumAndroidDriver(
                 id: "finger1",
                 parameters: { pointerType: "touch" },
                 actions: [
-                  { type: "pointerMove", duration: 0, x, y },
+                  {
+                    type: "pointerMove",
+                    duration: 0,
+                    x: finiteActionValue(x),
+                    y: finiteActionValue(y),
+                  },
                   { type: "pointerDown", button: 0 },
-                  { type: "pause", duration },
+                  { type: "pause", duration: finiteActionValue(duration) },
                   { type: "pointerUp", button: 0 },
                 ],
               },
@@ -146,9 +162,19 @@ export function createAppiumAndroidDriver(
                 id: "finger1",
                 parameters: { pointerType: "touch" },
                 actions: [
-                  { type: "pointerMove", duration: 0, x: sx, y: sy },
+                  {
+                    type: "pointerMove",
+                    duration: 0,
+                    x: finiteActionValue(sx),
+                    y: finiteActionValue(sy),
+                  },
                   { type: "pointerDown", button: 0 },
-                  { type: "pointerMove", duration: dur, x: ex, y: ey },
+                  {
+                    type: "pointerMove",
+                    duration: finiteActionValue(dur),
+                    x: finiteActionValue(ex),
+                    y: finiteActionValue(ey),
+                  },
                   { type: "pointerUp", button: 0 },
                 ],
               },

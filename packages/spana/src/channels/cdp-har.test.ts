@@ -143,6 +143,23 @@ describe("CdpHarRecorder", () => {
     const timings = har.toHAR().log.entries[0]?.timings;
     expect(timings).toMatchObject({ blocked: 0.5, dns: -1, connect: -1, send: 0.5, wait: 3 });
   });
+  test("sanitizes malformed numeric event fields instead of corrupting the HAR", () => {
+    const har = new CdpHarRecorder();
+    har.onRequestWillBeSent("s:bad", "tab-1", {
+      wallTime: 1e20,
+      request: { url: "http://x.test/bad", method: "GET" },
+    });
+    har.onResponseReceived("s:bad", {
+      response: { status: -1, statusText: "corrupt", headers: {}, encodedDataLength: -50 },
+    });
+    har.onLoadingFinished("s:bad", { encodedDataLength: -10 });
+    const [e] = har.toHAR().log.entries;
+    if (!e) throw new Error("expected HAR entry");
+    expect(e.response.status).toBe(0);
+    expect(e.response.bodySize).toBe(0);
+    expect(e.response.content.size).toBe(0);
+    expect(Number.isNaN(Date.parse(e.startedDateTime))).toBe(false);
+  });
 });
 
 /** One GET with the given response; `body` is what `Network.getResponseBody` returns. */

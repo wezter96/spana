@@ -181,6 +181,17 @@ test("negated polling and toPass record no inner steps across attempts", async (
   ]);
 });
 
+test("negated poll regex matching does not carry lastIndex across retries", async () => {
+  const { driver } = createDriver([createElement()]);
+  const browserExpect = createPromiseExpect(driver, { parse });
+
+  expect(
+    await rejectionOf(
+      browserExpect.poll(() => "ready", { timeout: 20, intervals: [1] }).not.toMatch(/^ready$/g),
+    ),
+  ).toContain("Assertion timed out after 20ms");
+});
+
 test("poll and toPass enforce the deadline even when a callback stalls", async () => {
   const { driver } = createDriver([createElement()]);
   const browserExpect = createPromiseExpect(driver, { parse });

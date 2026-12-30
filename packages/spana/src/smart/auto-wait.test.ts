@@ -89,6 +89,49 @@ function unwrapFailure<A, E>(result: Result.Result<A, E>): E {
 }
 
 describe("auto wait", () => {
+  test("rejects malformed wait timing options before polling", async () => {
+    const { driver, getDumpCount } = createDriver([createElement()]);
+    const cases = [
+      [{ timeout: Number.NaN }, "timeout"],
+      [{ timeout: Infinity }, "timeout"],
+      [{ timeout: -1 }, "timeout"],
+      [{ pollInterval: Number.NaN }, "pollInterval"],
+      [{ pollInterval: Infinity }, "pollInterval"],
+      [{ pollInterval: -1 }, "pollInterval"],
+      [{ initialPollInterval: Number.NaN }, "initialPollInterval"],
+      [{ initialPollInterval: Infinity }, "initialPollInterval"],
+      [{ initialPollInterval: -1 }, "initialPollInterval"],
+      [{ settleTimeout: Number.NaN }, "settleTimeout"],
+      [{ settleTimeout: Infinity }, "settleTimeout"],
+      [{ settleTimeout: -1 }, "settleTimeout"],
+    ] as const;
+
+    for (const [opts, name] of cases) {
+      const result = await runEffectPromise(
+        Effect.result(waitForElement(driver, { text: "Ready" }, parse, opts)),
+      );
+      const failure = unwrapFailure(result);
+      expect(failure).toBeInstanceOf(DriverError);
+      expect(failure.message).toContain(`${name} must be a non-negative finite number`);
+    }
+    expect(getDumpCount()).toBe(0);
+  });
+
+  test("waitForNotVisible rejects malformed timing options before polling", async () => {
+    const target = createElement({ text: "Ready" });
+    const { driver, getDumpCount } = createDriver([createElement({ children: [target] })]);
+
+    for (const timeout of [Number.NaN, Infinity, -1]) {
+      const result = await runEffectPromise(
+        Effect.result(waitForNotVisible(driver, { text: "Ready" }, parse, { timeout })),
+      );
+      const failure = unwrapFailure(result);
+      expect(failure).toBeInstanceOf(DriverError);
+      expect(failure.message).toContain("timeout must be a non-negative finite number");
+    }
+    expect(getDumpCount()).toBe(0);
+  });
+
   test("waitForElement polls until a matching element appears", async () => {
     const root = createElement();
     const target = createElement({ text: "Ready" });

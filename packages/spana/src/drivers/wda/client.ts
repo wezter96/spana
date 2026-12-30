@@ -183,6 +183,13 @@ function isUnsupportedActionsError(errorMessage: string): boolean {
   );
 }
 
+function finiteGestureValue(value: number): number {
+  if (!Number.isFinite(value)) {
+    throw new Error("WDA gesture coordinates and durations must be finite");
+  }
+  return value;
+}
+
 export class WDAClient {
   private baseUrl: string;
   private readonly requestTimeoutMs: number;
@@ -485,6 +492,8 @@ export class WDAClient {
   // Touch actions — W3C Actions & WDA endpoints
 
   async tap(x: number, y: number): Promise<void> {
+    finiteGestureValue(x);
+    finiteGestureValue(y);
     if (this.tapStrategy === "actions" && !this.actionsTapUnsupported) {
       const rx = Math.round(x);
       const ry = Math.round(y);
@@ -515,8 +524,8 @@ export class WDAClient {
   }
 
   async doubleTap(x: number, y: number): Promise<void> {
-    const rx = Math.round(x);
-    const ry = Math.round(y);
+    const rx = Math.round(finiteGestureValue(x));
+    const ry = Math.round(finiteGestureValue(y));
     const singleTap = [
       {
         type: "pointer" as const,
@@ -541,9 +550,9 @@ export class WDAClient {
    */
   async longPress(x: number, y: number, durationSec: number): Promise<void> {
     await this.request("POST", this.sessionPath("/wda/touchAndHold"), {
-      x,
-      y,
-      duration: durationSec,
+      x: finiteGestureValue(x),
+      y: finiteGestureValue(y),
+      duration: finiteGestureValue(durationSec),
     });
   }
 
@@ -560,11 +569,11 @@ export class WDAClient {
     durationSec: number,
   ): Promise<void> {
     await this.request("POST", this.sessionPath("/wda/dragfromtoforduration"), {
-      fromX,
-      fromY,
-      toX,
-      toY,
-      duration: durationSec,
+      fromX: finiteGestureValue(fromX),
+      fromY: finiteGestureValue(fromY),
+      toX: finiteGestureValue(toX),
+      toY: finiteGestureValue(toY),
+      duration: finiteGestureValue(durationSec),
     });
   }
 
@@ -577,8 +586,8 @@ export class WDAClient {
    * @param durationSec - gesture duration in seconds (WDA convention)
    */
   async pinch(cx: number, cy: number, scale: number, durationSec: number): Promise<void> {
-    const dist = 200 * scale;
-    const durationMs = durationSec * 1000;
+    const dist = 200 * finiteGestureValue(scale);
+    const durationMs = finiteGestureValue(durationSec * 1000);
     await this.request("POST", this.sessionPath("/actions"), {
       actions: [
         {
@@ -586,13 +595,18 @@ export class WDAClient {
           id: "finger1",
           parameters: { pointerType: "touch" },
           actions: [
-            { type: "pointerMove", duration: 0, x: Math.round(cx - dist), y: Math.round(cy) },
+            {
+              type: "pointerMove",
+              duration: 0,
+              x: Math.round(finiteGestureValue(cx - dist)),
+              y: Math.round(finiteGestureValue(cy)),
+            },
             { type: "pointerDown", button: 0 },
             {
               type: "pointerMove",
               duration: durationMs,
-              x: Math.round(cx - 10),
-              y: Math.round(cy),
+              x: Math.round(finiteGestureValue(cx - 10)),
+              y: Math.round(finiteGestureValue(cy)),
             },
             { type: "pointerUp", button: 0 },
           ],
@@ -602,13 +616,18 @@ export class WDAClient {
           id: "finger2",
           parameters: { pointerType: "touch" },
           actions: [
-            { type: "pointerMove", duration: 0, x: Math.round(cx + dist), y: Math.round(cy) },
+            {
+              type: "pointerMove",
+              duration: 0,
+              x: Math.round(finiteGestureValue(cx + dist)),
+              y: Math.round(finiteGestureValue(cy)),
+            },
             { type: "pointerDown", button: 0 },
             {
               type: "pointerMove",
               duration: durationMs,
-              x: Math.round(cx + 10),
-              y: Math.round(cy),
+              x: Math.round(finiteGestureValue(cx + 10)),
+              y: Math.round(finiteGestureValue(cy)),
             },
             { type: "pointerUp", button: 0 },
           ],
@@ -626,8 +645,8 @@ export class WDAClient {
    * @param durationSec - gesture duration in seconds (WDA convention)
    */
   async zoom(cx: number, cy: number, scale: number, durationSec: number): Promise<void> {
-    const dist = 200 * scale;
-    const durationMs = durationSec * 1000;
+    const dist = 200 * finiteGestureValue(scale);
+    const durationMs = finiteGestureValue(durationSec * 1000);
     await this.request("POST", this.sessionPath("/actions"), {
       actions: [
         {
@@ -635,13 +654,18 @@ export class WDAClient {
           id: "finger1",
           parameters: { pointerType: "touch" },
           actions: [
-            { type: "pointerMove", duration: 0, x: Math.round(cx - 10), y: Math.round(cy) },
+            {
+              type: "pointerMove",
+              duration: 0,
+              x: Math.round(finiteGestureValue(cx - 10)),
+              y: Math.round(finiteGestureValue(cy)),
+            },
             { type: "pointerDown", button: 0 },
             {
               type: "pointerMove",
               duration: durationMs,
-              x: Math.round(cx - dist),
-              y: Math.round(cy),
+              x: Math.round(finiteGestureValue(cx - dist)),
+              y: Math.round(finiteGestureValue(cy)),
             },
             { type: "pointerUp", button: 0 },
           ],
@@ -651,13 +675,18 @@ export class WDAClient {
           id: "finger2",
           parameters: { pointerType: "touch" },
           actions: [
-            { type: "pointerMove", duration: 0, x: Math.round(cx + 10), y: Math.round(cy) },
+            {
+              type: "pointerMove",
+              duration: 0,
+              x: Math.round(finiteGestureValue(cx + 10)),
+              y: Math.round(finiteGestureValue(cy)),
+            },
             { type: "pointerDown", button: 0 },
             {
               type: "pointerMove",
               duration: durationMs,
-              x: Math.round(cx + dist),
-              y: Math.round(cy),
+              x: Math.round(finiteGestureValue(cx + dist)),
+              y: Math.round(finiteGestureValue(cy)),
             },
             { type: "pointerUp", button: 0 },
           ],
@@ -689,9 +718,9 @@ export class WDAClient {
           case "move":
             return {
               type: "pointerMove" as const,
-              duration: a.duration ?? 0,
-              x: Math.round(a.x),
-              y: Math.round(a.y),
+              duration: finiteGestureValue(a.duration ?? 0),
+              x: Math.round(finiteGestureValue(a.x)),
+              y: Math.round(finiteGestureValue(a.y)),
             };
           case "down":
             return { type: "pointerDown" as const, button: 0 };
@@ -699,7 +728,10 @@ export class WDAClient {
             return { type: "pointerUp" as const, button: 0 };
           case "pause":
           default:
-            return { type: "pause" as const, duration: "duration" in a ? a.duration : 0 };
+            return {
+              type: "pause" as const,
+              duration: finiteGestureValue("duration" in a ? a.duration : 0),
+            };
         }
       }),
     }));

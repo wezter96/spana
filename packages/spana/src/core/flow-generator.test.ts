@@ -202,4 +202,41 @@ export default flow("Login Flow", async ({ app, expect }) => {
 });`,
     );
   });
+  test("escapes hostile flow names, selectors, and text parameters", () => {
+    const hostile = '"; process.exit(1); //';
+    const code = generateFlowCode(hostile, [
+      makeAction({
+        type: "inputText",
+        selector: { testID: hostile },
+        params: { text: hostile },
+      }),
+      makeAction({ type: "pressKey", params: { key: hostile } }),
+    ]);
+
+    expect(code).toContain(`flow(${JSON.stringify(hostile)},`);
+    expect(code).toContain(`{ testID: ${JSON.stringify(hostile)} }`);
+    expect(code).toContain(`app.inputText(${JSON.stringify(hostile)}`);
+    expect(code).toContain(`app.pressKey(${JSON.stringify(hostile)})`);
+    expect(code).not.toContain('flow(""; process.exit(1); //"');
+  });
+  test("preserves regex selectors and nested modifiers", () => {
+    const code = generateFlowCode("Regex", [
+      makeAction({
+        type: "tap",
+        selector: { text: /save changes/i, within: { testID: "settings-form" }, nth: -1 },
+      }),
+    ]);
+
+    expect(code).toContain('text: new RegExp("save changes", "i")');
+    expect(code).toContain('within: { testID: "settings-form" }');
+    expect(code).toContain("nth: -1");
+  });
+  test("recorded input without captured text replays as empty text", () => {
+    const code = generateFlowCode("Missing text", [
+      makeAction({ type: "inputText", selector: { testID: "field" }, params: {} }),
+    ]);
+
+    expect(code).toContain('await app.inputText("", { testID: "field" });');
+    expect(code).not.toContain("inputText(undefined");
+  });
 });

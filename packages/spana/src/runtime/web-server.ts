@@ -100,20 +100,24 @@ export async function isTcpPortOpen(
   });
 }
 
-export async function isHttpUrlReady(url: string, timeoutMs = 1_000): Promise<boolean> {
+export async function isHttpUrlReady(
+  url: string,
+  timeoutMs = 1_000,
+  ignoreHTTPSErrors = false,
+): Promise<boolean> {
   return fetch(url, {
     method: "GET",
     redirect: "follow",
     signal: AbortSignal.timeout(timeoutMs),
   }).then(
-    (res) => res.status >= 200 && res.status < 400,
+    (res) => (ignoreHTTPSErrors ? res.status < 500 : res.status >= 200 && res.status < 400),
     () => false,
   );
 }
 
 export async function checkServerReady(config: WebServerConfig): Promise<boolean> {
   if (config.url) {
-    return isHttpUrlReady(config.url);
+    return isHttpUrlReady(config.url, 1_000, config.ignoreHTTPSErrors ?? false);
   }
   if (typeof config.port === "number" && config.port > 0) {
     return isTcpPortOpen(config.port);

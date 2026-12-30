@@ -1,7 +1,13 @@
 import { describe, expect, it } from "bun:test";
 import { createServer } from "node:http";
 import { allocateFreePort } from "../core/port-allocator.js";
-import { isHttpUrlReady, isTcpPortOpen, startWebServer, startWebServers } from "./web-server.js";
+import {
+  checkServerReady,
+  isHttpUrlReady,
+  isTcpPortOpen,
+  startWebServer,
+  startWebServers,
+} from "./web-server.js";
 import { rejectionOf } from "../testing/rejection-of.js";
 
 describe("webServer auto-boot lifecycle", () => {
@@ -80,5 +86,28 @@ describe("webServer auto-boot lifecycle", () => {
     ).toMatch(/exited before/);
 
     expect(await isTcpPortOpen(port1)).toBe(false);
+  });
+
+  it("honors ignoreHTTPSErrors for client errors but still rejects server errors", async () => {
+    const port = await allocateFreePort(18400);
+    const server = createServer((req, res) => {
+      res.writeHead(req.url === "/server-error" ? 500 : 404);
+      res.end();
+    });
+    await new Promise<void>((resolve) => server.listen(port, "127.0.0.1", resolve));
+
+    try {
+      const clientErrorUrl = `http://127.0.0.1:${port}/missing`;
+      const serverErrorUrl = `http://127.0.0.1:${port}/server-error`;
+      expect(await checkServerReady({ command: "unused", url: clientErrorUrl })).toBe(false);
+      expect(
+        await checkServerReady({ command: "unused", url: clientErrorUrl, ignoreHTTPSErrors: true }),
+      ).toBe(true);
+      expect(
+        await checkServerReady({ command: "unused", url: serverErrorUrl, ignoreHTTPSErrors: true }),
+      ).toBe(false);
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
   });
 });

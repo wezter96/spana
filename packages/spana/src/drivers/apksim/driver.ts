@@ -283,6 +283,9 @@ async function captureScreenshot(state: ApkSimState): Promise<Uint8Array> {
 }
 
 function round(n: number): number {
+  if (!Number.isFinite(n)) {
+    throw new Error("apksim gesture coordinates and durations must be finite");
+  }
   return Math.round(n);
 }
 

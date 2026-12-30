@@ -4,6 +4,7 @@ import {
   findActionElementExtended,
   centerOf,
   findElement,
+  findElements,
   flattenElements,
   matchesSelector,
   formatSelector,
@@ -51,6 +52,18 @@ describe("element-matcher", () => {
     expect(matchesSelector(element, { accessibilityLabel: "Log in" })).toBe(true);
     expect(matchesSelector(element, { point: { x: 30, y: 40 } })).toBe(true);
     expect(matchesSelector(element, { point: { x: 200, y: 200 } })).toBe(false);
+  });
+
+  test("findElements does not carry regex lastIndex between matching elements", () => {
+    const tree = makeElement({
+      children: [
+        makeElement({ id: "first", text: "foo  bar" }),
+        makeElement({ id: "second", text: "foo  bar" }),
+      ],
+    });
+
+    const matches = findElements(tree, { text: /^foo {2}bar$/g });
+    expect(matches.map((element) => element.id)).toEqual(["first", "second"]);
   });
 
   test("findElement prefers the deepest clickable visible match", () => {

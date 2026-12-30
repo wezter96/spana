@@ -77,10 +77,11 @@ function computeBlockLuminanceDiffRatio(
   blockSize = 4,
   luminanceDeltaThreshold = 18,
 ): number {
-  const blocksX = Math.max(1, Math.floor(width / blockSize));
-  const blocksY = Math.max(1, Math.floor(height / blockSize));
-  let diffBlocks = 0;
-  const totalBlocks = blocksX * blocksY;
+  const blocksX = Math.max(1, Math.ceil(width / blockSize));
+  const blocksY = Math.max(1, Math.ceil(height / blockSize));
+  let diffWeight = 0;
+  let totalWeight = 0;
+  const fullBlockArea = blockSize * blockSize;
 
   for (let by = 0; by < blocksY; by++) {
     const startY = by * blockSize;
@@ -88,6 +89,8 @@ function computeBlockLuminanceDiffRatio(
     for (let bx = 0; bx < blocksX; bx++) {
       const startX = bx * blockSize;
       const endX = Math.min(width, startX + blockSize);
+      const weight = ((endY - startY) * (endX - startX)) / fullBlockArea;
+      totalWeight += weight;
       if (
         isBlockLuminanceDifferent(
           expectedData,
@@ -97,11 +100,11 @@ function computeBlockLuminanceDiffRatio(
           luminanceDeltaThreshold,
         )
       ) {
-        diffBlocks++;
+        diffWeight += weight;
       }
     }
   }
-  return totalBlocks === 0 ? 0 : diffBlocks / totalBlocks;
+  return totalWeight === 0 ? 0 : diffWeight / totalWeight;
 }
 
 function compareWithPngJs(
@@ -198,10 +201,25 @@ export function compareScreenshots(
 /**
  * Crop a screenshot PNG to element bounds using pure-JS pngjs (zero native addon dependency).
  */
+function requireFiniteRegion(
+  region: { x: number; y: number; width: number; height: number },
+  label: string,
+): void {
+  if (
+    !Number.isFinite(region.x) ||
+    !Number.isFinite(region.y) ||
+    !Number.isFinite(region.width) ||
+    !Number.isFinite(region.height)
+  ) {
+    throw new Error(`${label} must contain finite numbers`);
+  }
+}
+
 export async function cropToElement(
   screenshot: Buffer | Uint8Array,
   bounds: { x: number; y: number; width: number; height: number },
 ): Promise<Buffer> {
+  requireFiniteRegion(bounds, "crop bounds");
   const src = pngjs().PNG.sync.read(
     Buffer.isBuffer(screenshot) ? screenshot : Buffer.from(screenshot),
   );
@@ -253,12 +271,16 @@ function parseHex6Color(trimmed: string): RgbaTuple | undefined {
 
 function parseRgbColor(trimmed: string): RgbaTuple | undefined {
   const rgbMatch =
-    /^rgba?\(\s*(\d{1,3})\s*,\s*(\d{1,3})\s*,\s*(\d{1,3})(?:\s*,\s*([\d.]+))?\s*\)$/i.exec(trimmed);
+    /^rgba?\(\s*(\d{1,3})\s*,\s*(\d{1,3})\s*,\s*(\d{1,3})(?:\s*,\s*(\d+(?:\.\d+)?|\.\d+))?\s*\)$/i.exec(
+      trimmed,
+    );
   if (!rgbMatch) return undefined;
   const rStr = rgbMatch[1] ?? "";
   const gStr = rgbMatch[2] ?? "";
   const bStr = rgbMatch[3] ?? "";
-  const a = rgbMatch[4] !== undefined ? clampChannel(Number.parseFloat(rgbMatch[4]) * 255) : 255;
+  const alphaValue = rgbMatch[4] === undefined ? undefined : Number(rgbMatch[4]);
+  if (alphaValue !== undefined && (alphaValue < 0 || alphaValue > 1)) return undefined;
+  const a = alphaValue !== undefined ? clampChannel(alphaValue * 255) : 255;
   return [
     clampChannel(Number.parseInt(rStr, 10)),
     clampChannel(Number.parseInt(gStr, 10)),
@@ -299,6 +321,7 @@ export async function applyMask(
   const [r, g, b, a] = parseMaskColor(maskColor);
   const png = pngjs().PNG.sync.read(buf);
   for (const region of regions) {
+    requireFiniteRegion(region, "mask region");
     const startX = Math.max(0, Math.round(region.x));
     const startY = Math.max(0, Math.round(region.y));
     const endX = Math.min(png.width, Math.round(region.x + region.width));

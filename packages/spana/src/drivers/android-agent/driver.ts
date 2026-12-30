@@ -1,5 +1,6 @@
 import { launchWithAdb, launchInForeground, type LaunchUI } from "./launch.js";
 import { Effect, Option, Schedule, Schema } from "effect";
+import { isRecord } from "../../core/type-guards.js";
 import { DriverError, formatError } from "../../errors.js";
 import { Bounds, type Element } from "../../schemas/element.js";
 import type { Selector, SelectorModifiers, SystemUIElementType } from "../../schemas/selector.js";
@@ -70,7 +71,7 @@ const ANDROID_SYSTEM_UI_CLASSES: Record<SystemUIElementType, string[]> = {
   text: ["android.widget.TextView"],
 };
 
-const AndroidAgentElementSchema: Schema.Codec<Element> = Schema.Struct({
+const AndroidAgentShallowElementSchema = Schema.Struct({
   id: Schema.optional(Schema.String),
   text: Schema.optional(Schema.String),
   textContent: Schema.optional(Schema.String),
@@ -90,14 +91,67 @@ const AndroidAgentElementSchema: Schema.Codec<Element> = Schema.Struct({
   empty: Schema.optional(Schema.Boolean),
   className: Schema.optional(Schema.String),
   attributes: Schema.optional(Schema.Record(Schema.String, Schema.String)),
-  children: Schema.optional(
-    Schema.Array(Schema.suspend((): Schema.Codec<Element> => AndroidAgentElementSchema)),
-  ),
 });
 
-const decodeElementFromJson = Schema.decodeUnknownOption(
-  Schema.fromJsonString(AndroidAgentElementSchema),
-);
+const decodeShallowElement = Schema.decodeUnknownOption(AndroidAgentShallowElementSchema);
+
+interface AndroidAgentFrame {
+  readonly element: Element;
+  readonly rawChildren: readonly unknown[] | undefined;
+  readonly children: Element[];
+  index: number;
+}
+
+function androidAgentFrame(raw: unknown): AndroidAgentFrame | undefined {
+  if (!isRecord(raw)) return undefined;
+  const rawChildrenValue = raw["children"];
+  if (rawChildrenValue !== undefined && !Array.isArray(rawChildrenValue)) return undefined;
+  const shallow: Record<string, unknown> = { ...raw };
+  delete shallow["children"];
+  const element = Option.getOrUndefined(decodeShallowElement(shallow));
+  if (!element) return undefined;
+  return {
+    element,
+    rawChildren: Array.isArray(rawChildrenValue) ? rawChildrenValue : undefined,
+    children: [],
+    index: 0,
+  };
+}
+
+function completeAndroidAgentFrame(frame: AndroidAgentFrame): Element {
+  return frame.rawChildren === undefined
+    ? frame.element
+    : { ...frame.element, children: frame.children };
+}
+
+function parseAndroidAgentElement(raw: unknown): Element | undefined {
+  const root = androidAgentFrame(raw);
+  if (!root) return undefined;
+  const stack: AndroidAgentFrame[] = [root];
+  while (stack.length > 0) {
+    const frame = stack[stack.length - 1];
+    if (!frame) break;
+    const rawChildren = frame.rawChildren ?? [];
+    if (frame.index < rawChildren.length) {
+      const childNode = rawChildren[frame.index];
+      frame.index++;
+      const child = androidAgentFrame(childNode);
+      if (!child) return undefined;
+      if (child.rawChildren !== undefined && child.rawChildren.length > 0) {
+        stack.push(child);
+      } else {
+        frame.children.push(completeAndroidAgentFrame(child));
+      }
+      continue;
+    }
+    const completed = completeAndroidAgentFrame(frame);
+    stack.pop();
+    const parent = stack[stack.length - 1];
+    if (parent) parent.children.push(completed);
+    else return completed;
+  }
+  return undefined;
+}
 
 const CLEAR_STORAGE_ALL = {
   localStorage: true,
@@ -109,7 +163,13 @@ const CLEAR_STORAGE_ALL = {
 
 /** Parse the native JSON hierarchy emitted directly by `SpanaAgent` (zero XML parsing). */
 export function parseAndroidAgentHierarchy(raw: string): Element {
-  const parsed = Option.getOrUndefined(decodeElementFromJson(raw));
+  let json: unknown;
+  try {
+    json = JSON.parse(raw);
+  } catch {
+    json = undefined;
+  }
+  const parsed = json === undefined ? undefined : parseAndroidAgentElement(json);
   if (!parsed) {
     throw new Error("parseAndroidAgentHierarchy: invalid JSON hierarchy");
   }

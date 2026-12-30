@@ -60,4 +60,21 @@ describe("Playwright-style interactive Trace Viewer", () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  it("clamps corrupt step durations before laying out the timeline", () => {
+    const trace = buildRichFlowTrace({
+      flowName: "corrupt",
+      platform: "web",
+      status: "passed",
+      durationMs: 0,
+      steps: [
+        { command: "nan", status: "passed", durationMs: Number.NaN },
+        { command: "negative", status: "passed", durationMs: -10 },
+        { command: "infinite", status: "passed", durationMs: Infinity },
+      ],
+    });
+
+    expect(trace.steps.map((step) => step.durationMs)).toEqual([0, 0, 0]);
+    expect(trace.steps.map((step) => step.startedAtMs)).toEqual([0, 0, 0]);
+  });
 });

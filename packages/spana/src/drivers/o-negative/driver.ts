@@ -168,6 +168,13 @@ function toDriverError(label: string, error: unknown): DriverError {
   return new DriverError({ message: `O-negative ${label} failed: ${formatError(error)}` });
 }
 
+function finiteGestureValue(value: number): number {
+  if (!Number.isFinite(value)) {
+    throw new Error("O-negative gesture coordinates and durations must be finite");
+  }
+  return value;
+}
+
 function onegEffect<A>(label: string, fn: () => Promise<A>): Effect.Effect<A, DriverError> {
   return Effect.tryPromise({
     try: fn,
@@ -633,24 +640,36 @@ export function createONegativeDriver(
 
       tapAtCoordinate: (x, y) =>
         onegEffect("tap", async () => {
+          finiteGestureValue(x);
+          finiteGestureValue(y);
           const c = await requireClient();
           await c.tap({ x, y, times: 1 });
         }),
 
       doubleTapAtCoordinate: (x, y) =>
         onegEffect("doubleTap", async () => {
+          finiteGestureValue(x);
+          finiteGestureValue(y);
           const c = await requireClient();
           await c.tap({ x, y, times: 2 });
         }),
 
       longPressAtCoordinate: (x, y, duration) =>
         onegEffect("hold", async () => {
+          finiteGestureValue(x);
+          finiteGestureValue(y);
+          finiteGestureValue(duration);
           const c = await requireClient();
           await c.hold({ x, y, ms: Math.max(100, duration) });
         }),
 
       swipe: (startX, startY, endX, endY, duration) =>
         onegEffect("swipe", async () => {
+          finiteGestureValue(startX);
+          finiteGestureValue(startY);
+          finiteGestureValue(endX);
+          finiteGestureValue(endY);
+          finiteGestureValue(duration);
           const c = await requireClient();
           await c.swipe({
             x: startX,

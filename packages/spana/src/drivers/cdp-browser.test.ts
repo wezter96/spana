@@ -2,6 +2,7 @@ import { ifTruthy } from "../core/compact.js";
 import { runEffectPromise } from "../effect/runtime.js";
 import { describe, expect, test } from "bun:test";
 import { z } from "zod";
+import { rejectionOf } from "../testing/rejection-of.js";
 import {
   buildDirectChromiumLaunchArgs,
   formatConsoleArg,
@@ -223,6 +224,38 @@ describe("makeLightweightCdpDriver", () => {
     );
 
     await runEffectPromise(driver.killApp(""));
+  });
+
+  test("rejects non-finite gesture input before dispatching mouse events", async () => {
+    const { ws, sent } = createFakeCdpSocket();
+    const driver = await runEffectPromise(
+      makeLightweightCdpDriver({
+        cdpUrl: "ws://127.0.0.1:9222/devtools/page/1",
+        createWebSocket: () => ws,
+      }),
+    );
+    try {
+      sent.length = 0;
+
+      expect(await rejectionOf(runEffectPromise(driver.tapAtCoordinate(Number.NaN, 20)))).toContain(
+        "finite",
+      );
+      expect(
+        await rejectionOf(runEffectPromise(driver.doubleTapAtCoordinate(10, Infinity))),
+      ).toContain("finite");
+      expect(
+        await rejectionOf(runEffectPromise(driver.longPressAtCoordinate(10, 20, Number.NaN))),
+      ).toContain("finite");
+      expect(
+        await rejectionOf(runEffectPromise(driver.swipe(10, 20, Infinity, 40, 100))),
+      ).toContain("finite");
+      expect(await rejectionOf(runEffectPromise(driver.swipe(10, 20, 30, 40, Infinity)))).toContain(
+        "finite",
+      );
+      expect(sent.filter((m) => m.method === "Input.dispatchMouseEvent")).toEqual([]);
+    } finally {
+      await runEffectPromise(driver.killApp(""));
+    }
   });
 
   test("partial unroute refreshes narrowed Fetch patterns, preserves handler identity and skips no-ops", async () => {

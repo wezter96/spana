@@ -247,6 +247,21 @@ export function createTvOSDriver(
       await requireWda(`pressButton(${button})`).pressButton(button);
     };
 
+    const clearInstalledAppState = async (target: string): Promise<void> => {
+      if (!options.udid) {
+        throw new Error(
+          "tvOS clearState requires apps.tvos.udid to avoid resetting the wrong simulator",
+        );
+      }
+      if (!options.appPath) {
+        throw new Error("tvOS clearState requires apps.tvos.appPath so the app can be reinstalled");
+      }
+      await simctl("terminate", udid, target).catch(() => undefined);
+      await simctl("install", udid, options.appPath);
+      await simctl("uninstall", udid, target);
+      await simctl("install", udid, options.appPath);
+    };
+
     const service: RawDriverService = {
       ...(options.domChannel ? { domChannel: options.domChannel } : {}),
 
@@ -356,15 +371,14 @@ export function createTvOSDriver(
           if (options.udid) {
             await simctl("boot", options.udid).catch(() => undefined);
           }
-          if (options.appPath) {
+          if (launchOpts?.clearState) {
+            await clearInstalledAppState(target);
+          } else if (options.appPath) {
             await simctl("install", udid, options.appPath);
           }
           if (launchOpts?.deepLink) {
-            await simctl("launch", udid, target, "--open-url", launchOpts.deepLink);
+            await simctl("openurl", udid, launchOpts.deepLink);
             return;
-          }
-          if (launchOpts?.clearState) {
-            await simctl("terminate", udid, target).catch(() => undefined);
           }
           await simctl("launch", udid, target);
         }),
@@ -386,7 +400,7 @@ export function createTvOSDriver(
 
       clearAppState: (bundleId) =>
         tvosEffect("clearAppState", async () => {
-          await simctl("terminate", udid, bundleId || options.bundleId).catch(() => undefined);
+          await clearInstalledAppState(bundleId || options.bundleId);
         }),
 
       openLink: (url) =>

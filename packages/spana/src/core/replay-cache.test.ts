@@ -86,6 +86,27 @@ function makeFakePromiseApp(overrides: Partial<PromiseApp>): PromiseApp {
   return { ...base, ...overrides };
 }
 
+describe("buildReplayCacheKey", () => {
+  test("keeps hostile platform names inside the cache directory", () => {
+    const key = buildReplayCacheKey("checkout", "../../outside", "submit payment");
+
+    expect(key).not.toContain("/");
+    expect(key).not.toContain("\\");
+  });
+
+  test("preserves existing safe custom platform filenames", () => {
+    expect(buildReplayCacheKey("checkout", "web_staging", "submit payment")).toContain(
+      "-web_staging-",
+    );
+  });
+
+  test("rejects direct cache keys outside the cache directory", () => {
+    const store = makeTempStore();
+
+    expect(() => store.set(validEntry("../escape"))).toThrow("outside the replay cache directory");
+  });
+});
+
 describe("Verified Replay Cache (.spana/cache) & --strict-cache", () => {
   test("saves recording only after markVerified(), then replays with zero executor calls", async () => {
     const store = makeTempStore();

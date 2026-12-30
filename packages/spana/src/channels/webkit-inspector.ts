@@ -173,6 +173,22 @@ function formatRpcError(err: Schema.Json): string {
   return isRecord(err) && typeof err["message"] === "string" ? err["message"] : JSON.stringify(err);
 }
 
+function validateInspectorPort(port: number): void {
+  if (!Number.isSafeInteger(port) || port < 1 || port > 65_535) {
+    throw new RangeError(
+      `WebKit Inspector port must be an integer between 1 and 65535, got ${String(port)}`,
+    );
+  }
+}
+
+function validateInspectorTimeout(timeoutMs: number): void {
+  if (!Number.isFinite(timeoutMs) || timeoutMs <= 0 || timeoutMs > 2_147_483_647) {
+    throw new RangeError(
+      `WebKit Inspector timeoutMs must be between 1 and 2147483647 milliseconds, got ${String(timeoutMs)}`,
+    );
+  }
+}
+
 /**
  * Direct WebKit Remote Inspector channel for iOS `WKWebView` (iOS 16.4+
  * `webView.isInspectable = true`) and macOS WKWebView — without Appium.
@@ -200,12 +216,17 @@ export class WebKitInspectorChannel implements DomChannel {
 
   constructor(options: WebKitInspectorOptions = {}) {
     this.port = options.port ?? 9221;
+    this.timeoutMs = options.timeoutMs ?? 10_000;
+    validateInspectorPort(this.port);
+    validateInspectorTimeout(this.timeoutMs);
+    if (options.endpointUrl !== undefined && options.endpointUrl.trim().length === 0) {
+      throw new RangeError("WebKit Inspector endpointUrl must not be blank");
+    }
     this.endpointUrl = (options.endpointUrl ?? `http://127.0.0.1:${this.port}`).replace(/\/+$/, "");
     this.explicitWsUrl = options.webSocketUrl;
     this.udid = options.udid;
     this.bundleId = options.bundleId;
     this.autoStartProxy = options.autoStartProxy ?? false;
-    this.timeoutMs = options.timeoutMs ?? 10_000;
     this.fetchFn = options.fetchFn ?? fetch;
     this.createWebSocket = options.createWebSocket ?? ((url) => new WebSocket(url));
   }
