@@ -747,6 +747,10 @@ export const assertAttachedEffect = Effect.fn("Spana.assertAttachedEffect")(func
   return yield* formatAttachedMismatchError(selector, lastActual, timeout, negate);
 });
 
+function testRegExp(pattern: RegExp, value: string): boolean {
+  return new RegExp(pattern.source, pattern.flags).test(value);
+}
+
 function readDocumentTitle<T extends string, R extends string>(
   driver: RawDriverService<T, R>,
 ): Effect.Effect<string> {
@@ -790,7 +794,7 @@ export const waitForTitleEffect = Effect.fn("Spana.waitForTitleEffect")(function
   const { timeout, pollInterval, deadline } = resolveTiming(opts, defaults, 100);
   let lastTitle = "";
   const matchesTitle = (t: string): boolean =>
-    Predicate.isRegExp(expected) ? expected.test(t) : t === expected;
+    Predicate.isRegExp(expected) ? testRegExp(expected, t) : t === expected;
 
   const ok = yield* runReactiveOrPollLoop({
     deadline,
@@ -961,7 +965,7 @@ function createUrlMatcher(expected: UrlExpectation): (url: string) => boolean {
     };
   }
   if (Predicate.isRegExp(expected)) {
-    return (url: string) => expected.test(url);
+    return (url: string) => testRegExp(expected, url);
   }
   return (url: string) => url === expected || url.includes(expected);
 }
