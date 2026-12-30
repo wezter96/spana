@@ -54,7 +54,9 @@ export async function runDebugReplOnce(context: DebugReplContext): Promise<boole
   const selectors = async () => toSuggestedSelectors(await hierarchy());
 
   console.log("");
-  console.log(`Entering debug REPL for failed flow "${context.flowName}" on ${context.platform}.`);
+  console.log(
+    `Entering debug REPL for failed flow ${JSON.stringify(context.flowName)} on ${context.platform}.`,
+  );
   console.log(
     "Available bindings: app, expect, driver, platform, flowName, error, hierarchy(), selectors(), help()",
   );

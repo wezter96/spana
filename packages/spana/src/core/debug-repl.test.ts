@@ -19,16 +19,25 @@ const hierarchy = {
       bounds: { x: 0, y: 0, width: 1, height: 1 },
     },
     {
+      accessibilityLabel: "Settings",
+      elementType: "button",
+      bounds: { x: 5, y: 6, width: 7, height: 8 },
+    },
+    {
       text: "Welcome",
       bounds: { x: 0, y: 0, width: 1, height: 1 },
+    },
+    {
+      elementType: "image",
+      bounds: { x: 9, y: 9, width: 1, height: 1 },
     },
   ],
 };
 
-function harnessScript(forceTty: boolean): string {
+function harnessScript(stdinTty: boolean, stdoutTty: boolean, flowName = "checkout"): string {
   return [
-    `process.stdin.isTTY = ${String(forceTty)};`,
-    `process.stdout.isTTY = ${String(forceTty)};`,
+    `process.stdin.isTTY = ${String(stdinTty)};`,
+    `process.stdout.isTTY = ${String(stdoutTty)};`,
     'const { runDebugReplOnce } = await import("./src/core/debug-repl.ts");',
     'const { Effect } = await import("effect");',
     `const hierarchy = ${JSON.stringify(hierarchy)};`,
@@ -37,7 +46,7 @@ function harnessScript(forceTty: boolean): string {
     "  expect: (selector) => ({ selector }),",
     "  driver: { dumpHierarchy: Effect.succeed(JSON.stringify(hierarchy)) },",
     '  error: new Error("boom"),',
-    '  flowName: "checkout",',
+    `  flowName: ${JSON.stringify(flowName)},`,
     '  platform: "web",',
     "  parseHierarchy: (raw) => JSON.parse(raw),",
     "};",
@@ -47,8 +56,13 @@ function harnessScript(forceTty: boolean): string {
   ].join("\n");
 }
 
-function runHarness(forceTty: boolean, input = ""): string {
-  const result = spawnSync(process.execPath, ["-e", harnessScript(forceTty)], {
+function runHarness(
+  stdinTty: boolean,
+  stdoutTty = stdinTty,
+  input = "",
+  flowName?: string,
+): string {
+  const result = spawnSync(process.execPath, ["-e", harnessScript(stdinTty, stdoutTty, flowName)], {
     cwd: join(import.meta.dir, "../.."),
     input,
     encoding: "utf8",
@@ -67,6 +81,7 @@ const interactiveInput = [
   'console.log("SELECTORS:"+JSON.stringify(await selectors()))',
   'console.log("BINDINGS:"+[platform,flowName,error.message,app.marker].join(","))',
   'console.log("EXPECT:"+JSON.stringify(expect({text:"Login"}).selector))',
+  "undefined",
   "help()",
   ".exit",
   "",
@@ -74,10 +89,14 @@ const interactiveInput = [
 
 let interactiveStdout = "";
 let nonInteractiveStdout = "";
+let mixedStdout = "";
+let hostileFlowNameStdout = "";
 
 beforeAll(() => {
-  interactiveStdout = runHarness(true, interactiveInput);
+  interactiveStdout = runHarness(true, true, interactiveInput);
   nonInteractiveStdout = runHarness(false);
+  mixedStdout = runHarness(false, true, interactiveInput);
+  hostileFlowNameStdout = runHarness(true, true, interactiveInput, "bad\u001b[31m\nname");
 });
 
 describe("runDebugReplOnce", () => {
@@ -85,15 +104,28 @@ describe("runDebugReplOnce", () => {
     const stdout = interactiveStdout;
 
     expect(stdout).toContain('Entering debug REPL for failed flow "checkout" on web.');
+    expect(stdout.startsWith("\nEntering debug REPL")).toBe(true);
     expect(stdout).toContain(
       "Available bindings: app, expect, driver, platform, flowName, error, hierarchy(), selectors(), help()",
     );
     expect(stdout).toContain('HIERARCHY:"root"');
     expect(stdout).toContain("BINDINGS:web,checkout,boom,app-marker");
     expect(stdout).toContain('EXPECT:{"text":"Login"}');
+    expect(stdout).toContain("spana:web> ");
+    expect(stdout).toContain(
+      'Use top-level await for async calls, for example: await app.tap({ text: "Login" })',
+    );
     expect(stdout).toContain("app        Promise-based app API with auto-waiting");
+    expect(stdout).toContain(
+      "expect     Assertion helper, e.g. await expect({ text: 'Done' }).toBeVisible()",
+    );
+    expect(stdout).not.toContain("\nundefined\n");
+    expect(stdout).not.toContain("\u001b[90mundefined\u001b[39m");
+    expect(stdout).toContain("driver     Raw driver service");
+    expect(stdout).toContain("hierarchy  Async helper returning the parsed UI tree");
+    expect(stdout).toContain("selectors  Async helper returning suggested selectors");
     expect(stdout).toContain(".exit      Leave the REPL");
-    expect(stdout).toContain("RESULTS:true:false");
+    expect(stdout).toContain("\n\nRESULTS:true:false");
 
     const expectedSuggestions = [
       {
@@ -110,6 +142,12 @@ describe("runDebugReplOnce", () => {
         id: "login",
       },
       {
+        suggestedSelector: { accessibilityLabel: "Settings" },
+        elementType: "button",
+        accessibilityLabel: "Settings",
+        bounds: { x: 5, y: 6, width: 7, height: 8 },
+      },
+      {
         suggestedSelector: { text: "Welcome" },
         text: "Welcome",
         bounds: { x: 0, y: 0, width: 1, height: 1 },
@@ -124,5 +162,18 @@ describe("runDebugReplOnce", () => {
     expect(stdout).toContain("Skipping debug REPL because stdin/stdout is not interactive.");
     expect(stdout).toContain("RESULTS:false:false");
     expect(stdout).not.toContain("Entering debug REPL");
+  });
+
+  test("skips when either stdin or stdout is non-interactive", () => {
+    expect(mixedStdout).toContain("Skipping debug REPL because stdin/stdout is not interactive.");
+    expect(mixedStdout).toContain("RESULTS:false:false");
+    expect(mixedStdout).not.toContain("Entering debug REPL");
+  });
+
+  test("escapes terminal control characters in the failed flow name", () => {
+    expect(hostileFlowNameStdout).toContain(
+      'Entering debug REPL for failed flow "bad\\u001b[31m\\nname" on web.',
+    );
+    expect(hostileFlowNameStdout).not.toContain('failed flow "bad\u001b[31m');
   });
 });
