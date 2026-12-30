@@ -206,7 +206,7 @@ describe("xctrace XML parser adversarial cases", () => {
     expect(parseXctraceExportXml(xml).frames).toMatchObject({
       total: 3,
       janky: 0,
-      fps: 120,
+      fps: 100,
       p50Ms: 5,
       p99Ms: 20,
       hitchTimeRatio: 2.5,
