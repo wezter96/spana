@@ -447,11 +447,8 @@ export function stringMatcherToCdpUrlPattern(matcher: string): string {
 
 export function matchUrl(matcher: BrowserRouteMatcher, url: string): boolean {
   if (Predicate.isRegExp(matcher)) {
-    const previousLastIndex = matcher.lastIndex;
-    matcher.lastIndex = 0;
-    const matched = matcher.test(url);
-    matcher.lastIndex = previousLastIndex;
-    return matched;
+    if (!matcher.global && !matcher.sticky) return matcher.test(url);
+    return new RegExp(matcher.source, matcher.flags).test(url);
   }
   if (matcher.includes("*")) return getCachedUrlGlobRegex(matcher).test(url);
   return url.includes(matcher);

@@ -64,6 +64,11 @@ describe("CDP browser utility contracts", () => {
     expect(matchUrl(global, "https://x.test/api/1")).toBe(true);
     expect(matchUrl(global, "https://x.test/api/1")).toBe(true);
     expect(global.lastIndex).toBe(0);
+
+    const frozenGlobal = Object.freeze(/api/g);
+    expect(matchUrl(frozenGlobal, "https://x.test/api/1")).toBe(true);
+    expect(matchUrl(frozenGlobal, "https://x.test/api/1")).toBe(true);
+    expect(matchUrl(Object.freeze(/api/), "https://x.test/api/1")).toBe(true);
   });
 
   test("converts string matchers into minimal CDP URL patterns", () => {
