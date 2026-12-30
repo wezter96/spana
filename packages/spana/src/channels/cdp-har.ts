@@ -93,6 +93,14 @@ interface ComputedHarTimings {
   readonly totalTime: number;
 }
 
+const MAX_JS_DATE_MS = 8.64e15;
+
+const validWallTimeMs = (value: number): number =>
+  Number.isFinite(value) && Math.abs(value) <= MAX_JS_DATE_MS ? value : Date.now();
+
+const validNonnegativeInt = (value: number | undefined): number | undefined =>
+  value !== undefined && Number.isInteger(value) && value >= 0 ? value : undefined;
+
 function asCdpObject(value: CdpJsonValue): CdpJsonObject | undefined {
   return isCdpJsonObject(value) ? value : undefined;
 }
@@ -155,14 +163,17 @@ const parseResponse = (value: CdpJsonValue): CdpHarResponse | undefined => {
   const rawStatus = obj["status"];
   const remoteIp = toOptScalarString(obj["remoteIPAddress"]);
   return {
-    status: rawStatus !== undefined && rawStatus !== null ? Number(rawStatus) : 0,
+    status:
+      rawStatus !== undefined && rawStatus !== null
+        ? (validNonnegativeInt(Number(rawStatus)) ?? 0)
+        : 0,
     statusText: toScalarString(obj["statusText"], ""),
     ...ifDefined(asOptString(obj["protocol"]), (defined) => ({ protocol: defined })),
     ...ifDefined(toOptScalarString(obj["mimeType"]), (defined) => ({ mimeType: defined })),
     ...ifDefined(remoteIp !== undefined && remoteIp !== "" ? remoteIp : undefined, (defined) => ({
       remoteIPAddress: defined,
     })),
-    ...ifDefined(asOptNumber(obj["encodedDataLength"]), (defined) => ({
+    ...ifDefined(validNonnegativeInt(asOptNumber(obj["encodedDataLength"])), (defined) => ({
       encodedDataLength: defined,
     })),
     headers: toHeaders(obj["headers"]),
@@ -325,7 +336,8 @@ export class CdpHarRecorder {
     if (p["type"] === "Document") page.title = request.url;
     this.pending.set(key, {
       pageref,
-      wallTimeMs: typeof p["wallTime"] === "number" ? p["wallTime"] * 1000 : Date.now(),
+      wallTimeMs:
+        typeof p["wallTime"] === "number" ? validWallTimeMs(p["wallTime"] * 1000) : Date.now(),
       request,
       requestHeaders: {
         ...request.headers,
@@ -519,7 +531,7 @@ export class CdpHarRecorder {
     const headers = entry.responseHeaders ?? {};
     const version = httpVersion(res.protocol);
     const { timings, totalTime } = computeHarTimings(res.timing, endTimestamp);
-    const size = typeof encoded === "number" ? encoded : 0;
+    const size = validNonnegativeInt(asOptNumber(encoded)) ?? 0;
     const done: BrowserHAREntry = {
       ...this.requestPart(entry, entry.request.postData, version),
       time: totalTime,
