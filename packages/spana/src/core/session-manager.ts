@@ -53,31 +53,36 @@ export function createSessions(
       const driver = await driverFactory(opts);
       const baseUrl = opts.baseUrl ?? "http://localhost:3000";
 
-      await runEffectPromise(driver.launchApp(baseUrl));
+      try {
+        await runEffectPromise(driver.launchApp(baseUrl));
 
-      const app = createPromiseApp(driver, baseUrl, coordConfig, undefined, {
-        platform: "web",
-        ...ifDefined(flowContext, (defined) => ({ flowContext: defined })),
-      });
-      const expect = createPromiseExpect(driver, coordConfig, undefined, flowContext);
+        const app = createPromiseApp(driver, baseUrl, coordConfig, undefined, {
+          platform: "web",
+          ...ifDefined(flowContext, (defined) => ({ flowContext: defined })),
+        });
+        const expect = createPromiseExpect(driver, coordConfig, undefined, flowContext);
 
-      const session: SecondarySession = {
-        name: opts.name,
-        platform: "web",
-        app,
-        expect,
-        async disconnect() {
+        const session: SecondarySession = {
+          name: opts.name,
+          platform: "web",
+          app,
+          expect,
+          async disconnect() {
+            await runEffectPromise(driver.killApp(baseUrl));
+            manager.remove(opts.name);
+          },
+        };
+
+        const cleanup = async () => {
           await runEffectPromise(driver.killApp(baseUrl));
-          manager.remove(opts.name);
-        },
-      };
+        };
 
-      const cleanup = async () => {
-        await runEffectPromise(driver.killApp(baseUrl));
-      };
-
-      manager.register(session, cleanup);
-      return session;
+        manager.register(session, cleanup);
+        return session;
+      } catch (error) {
+        await runEffectPromise(driver.killApp(baseUrl)).catch(() => undefined);
+        throw error;
+      }
     },
   };
 }
