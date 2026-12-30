@@ -509,7 +509,7 @@ async function runPlatform(
   const options = wrapReporterOptions(rawOptions);
   const results: TestResult[] = [];
   const platformFlows = filterPlatformFlows(flows, platform);
-  reconcileSuiteAfterAllCounts(platformFlows);
+  reconcileSuiteAfterAllCounts(platformFlows, platform);
 
   if (shouldBail()) {
     emitBailSkips(platformFlows, platform, false, results, options?.onResult);

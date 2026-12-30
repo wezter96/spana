@@ -211,6 +211,97 @@ describe("suite() grouping, nested step() & structured snapshots", () => {
     expect(events).toEqual([]);
   });
 
+  it("tracks suite teardown independently per platform", async () => {
+    const events: string[] = [];
+    const flows = suite("Platform teardown", (s) => {
+      s.beforeAll(async (ctx) => {
+        events.push(`setup:${ctx.platform}`);
+      });
+      s.afterAll(async (ctx) => {
+        events.push(`teardown:${ctx.platform}`);
+      });
+      s.flow("first", async (ctx) => {
+        events.push(`first:${ctx.platform}`);
+      });
+      s.flow("second", async (ctx) => {
+        events.push(`second:${ctx.platform}`);
+      });
+    });
+    const [firstFlow, secondFlow] = flows;
+    if (!firstFlow || !secondFlow) throw new Error("expected two generated flows");
+    for (const platform of ["web", "ios"]) {
+      const ctx = uncheckedCast<FlowContext>({ platform });
+      await firstFlow.fn(ctx);
+      await secondFlow.fn(ctx);
+    }
+    expect(events).toEqual([
+      "setup:web",
+      "first:web",
+      "second:web",
+      "teardown:web",
+      "setup:ios",
+      "first:ios",
+      "second:ios",
+      "teardown:ios",
+    ]);
+  });
+
+  it("runs afterEach cleanup when a beforeEach hook is aborted", async () => {
+    const events: string[] = [];
+    let releaseBeforeEach = () => {};
+    const gate = new Promise<void>((resolve) => {
+      releaseBeforeEach = resolve;
+    });
+    const flows = suite("Aborted beforeEach", (s) => {
+      s.beforeEach(async () => {
+        await gate;
+      });
+      s.afterEach(async () => {
+        events.push("afterEach");
+      });
+      s.flow("body", async () => {
+        events.push("body");
+      });
+    });
+    const [flowDef] = flows;
+    if (!flowDef) throw new Error("expected a generated flow");
+    const controller = new AbortController();
+    const pending = flowDef.fn(
+      uncheckedCast<FlowContext>({ platform: "web", signal: controller.signal }),
+    );
+    await Promise.resolve();
+    controller.abort(new Error("timed out"));
+    releaseBeforeEach();
+    expect(await rejectionOf(pending)).toBe("timed out");
+    expect(events).toEqual(["afterEach"]);
+  });
+
+  it("counts failed setup attempts toward final suite teardown", async () => {
+    const events: string[] = [];
+    let setups = 0;
+    const flows = suite("Recovered teardown", (s) => {
+      s.beforeAll(async () => {
+        setups += 1;
+        if (setups === 1) throw new Error("setup not ready");
+      });
+      s.afterAll(async () => {
+        events.push("teardown");
+      });
+      s.flow("fails setup", async () => {
+        events.push("first");
+      });
+      s.flow("passes", async () => {
+        events.push("second");
+      });
+    });
+    const [firstFlow, secondFlow] = flows;
+    if (!firstFlow || !secondFlow) throw new Error("expected two generated flows");
+    const ctx = uncheckedCast<FlowContext>({ platform: "web" });
+    expect(await rejectionOf(firstFlow.fn(ctx))).toBe("setup not ready");
+    await secondFlow.fn(ctx);
+    expect(events).toEqual(["second", "teardown"]);
+  });
+
   it("records named step() calls onto the active StepRecorder", async () => {
     const recorded: string[] = [];
     const mockRecorder: StepRecorder = {

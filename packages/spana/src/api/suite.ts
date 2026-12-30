@@ -126,7 +126,7 @@ function throwIfFlowAborted<T extends string, R extends string>(ctx: FlowContext
  * ```
  */
 interface SuiteAfterAllController {
-  setExpectedRunCount(count: number): void;
+  setExpectedRunCount(count: number, platform?: string): void;
 }
 
 const suiteAfterAllControllers = new WeakMap<object, SuiteAfterAllController>();
@@ -143,7 +143,10 @@ interface ReconcilableSuiteFlow {
   };
 }
 
-export function reconcileSuiteAfterAllCounts(flows: readonly ReconcilableSuiteFlow[]): void {
+export function reconcileSuiteAfterAllCounts(
+  flows: readonly ReconcilableSuiteFlow[],
+  platform?: string,
+): void {
   const counts = new Map<SuiteAfterAllController, number>();
   for (const flow of flows) {
     const ctrl = suiteAfterAllControllers.get(flow);
@@ -154,7 +157,7 @@ export function reconcileSuiteAfterAllCounts(flows: readonly ReconcilableSuiteFl
     }
   }
   for (const [ctrl, count] of counts) {
-    ctrl.setExpectedRunCount(count);
+    ctrl.setExpectedRunCount(count, platform);
   }
 }
 
@@ -306,49 +309,73 @@ export function suite<T extends string = string, R extends string = string>(
 
   define(builder);
 
-  const beforeAllPromises = new Map<string, Promise<void>>();
-  let completedCount = 0;
-  let expectedRunCount = rawFlows.filter((f) => !f.config.skip && !f.config.fixme).length;
+  interface SuiteLifecycle {
+    beforeAllPromise?: Promise<void> | undefined;
+    completedFlows: Set<object>;
+  }
+  const lifecycles = new Map<string, SuiteLifecycle>();
+  const lifecycleFor = (platform: string): SuiteLifecycle => {
+    const existing = lifecycles.get(platform);
+    if (existing) return existing;
+    const created: SuiteLifecycle = { completedFlows: new Set<object>() };
+    lifecycles.set(platform, created);
+    return created;
+  };
+  let defaultExpectedRunCount = rawFlows.filter((f) => !f.config.skip && !f.config.fixme).length;
+  const expectedRunCounts = new Map<string, number>();
   const controller: SuiteAfterAllController = {
-    setExpectedRunCount(count: number) {
-      expectedRunCount = count;
+    setExpectedRunCount(count: number, platform?: string) {
+      if (platform === undefined) {
+        defaultExpectedRunCount = count;
+        for (const lifecycle of lifecycles.values()) lifecycle.completedFlows.clear();
+        return;
+      }
+      expectedRunCounts.set(platform, count);
+      lifecycles.get(platform)?.completedFlows.clear();
     },
   };
 
   return rawFlows.map((entry) => {
     const innerFn = entry.fn;
     const wrappedFn: FlowFn<T, R> = async (ctx) => {
-      throwIfFlowAborted(ctx);
-      if (beforeAllHooks.length > 0) {
-        const platform = ctx.platform;
-        let setupPromise = beforeAllPromises.get(platform);
-        if (!setupPromise) {
-          const created = runHooksSequentially(beforeAllHooks, ctx);
-          beforeAllPromises.set(platform, created);
-          created.catch(() => {
-            if (beforeAllPromises.get(platform) === created) {
-              beforeAllPromises.delete(platform);
-            }
-          });
-          setupPromise = created;
-        }
-        await setupPromise;
-      }
-      throwIfFlowAborted(ctx);
-      await runHooksSequentially(beforeEachHooks, ctx);
-      throwIfFlowAborted(ctx);
+      const lifecycle = lifecycleFor(ctx.platform);
       let flowError: unknown;
       let threw = false;
       try {
+        throwIfFlowAborted(ctx);
+        if (beforeAllHooks.length > 0) {
+          let setupPromise = lifecycle.beforeAllPromise;
+          if (!setupPromise) {
+            const created = runHooksSequentially(beforeAllHooks, ctx);
+            lifecycle.beforeAllPromise = created;
+            created.catch(() => {
+              if (lifecycle.beforeAllPromise === created) {
+                lifecycle.beforeAllPromise = undefined;
+              }
+            });
+            setupPromise = created;
+          }
+          await setupPromise;
+        }
+        throwIfFlowAborted(ctx);
+        await runHooksSequentially(beforeEachHooks, ctx);
+        throwIfFlowAborted(ctx);
         await innerFn(ctx);
       } catch (err) {
         threw = true;
         flowError = err;
       } finally {
-        await runHooksSequentially(afterEachHooks, ctx);
-        completedCount += 1;
-        if (completedCount >= Math.max(1, expectedRunCount) && afterAllHooks.length > 0) {
-          await runHooksSequentially(afterAllHooks, ctx);
+        try {
+          await runHooksSequentially(afterEachHooks, ctx);
+        } finally {
+          lifecycle.completedFlows.add(entry);
+          const expectedRunCount = expectedRunCounts.get(ctx.platform) ?? defaultExpectedRunCount;
+          if (
+            lifecycle.completedFlows.size >= Math.max(1, expectedRunCount) &&
+            afterAllHooks.length > 0
+          ) {
+            await runHooksSequentially(afterAllHooks, ctx);
+          }
         }
       }
       if (threw) throw flowError;
