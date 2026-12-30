@@ -1,5 +1,5 @@
 import { mkdirSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { Effect, Predicate } from "effect";
 import type { AccessibilityViolation } from "../core/accessibility-audit.js";
 import { readBaseline, resolveBaselinePath, writeBaseline } from "../core/baseline-manager.js";
@@ -345,6 +345,11 @@ function buildScreenshotOutputPrefix(
   return join(outDir, `${safeFlowName}-${platform}-${name}`);
 }
 
+function writeScreenshotArtifact(path: string, data: Buffer | Uint8Array): void {
+  mkdirSync(dirname(path), { recursive: true });
+  writeFileSync(path, data);
+}
+
 function handleMissingBaseline(params: {
   baselinePath: string;
   screenshotBuf: Buffer;
@@ -365,7 +370,7 @@ function handleMissingBaseline(params: {
       return undefined;
     }
     const actualPath = `${outputPrefix()}-actual.png`;
-    writeFileSync(actualPath, toWrite);
+    writeScreenshotArtifact(actualPath, toWrite);
     return yield* new DriverError({
       message: `Screenshot baseline for "${name}" does not exist: ${baselinePath}. Wrote the actual to ${actualPath}. Re-run with --update-baselines to record it (or set visualRegression.missingBaseline: "write").`,
     });
@@ -401,10 +406,10 @@ function compareAndReportScreenshot(params: {
     if (result.match) return undefined;
 
     const prefix = outputPrefix();
-    writeFileSync(`${prefix}-expected.png`, result.maskedExpected ?? existing);
-    writeFileSync(`${prefix}-actual.png`, result.maskedActual ?? screenshotBuf);
+    writeScreenshotArtifact(`${prefix}-expected.png`, result.maskedExpected ?? existing);
+    writeScreenshotArtifact(`${prefix}-actual.png`, result.maskedActual ?? screenshotBuf);
     if (result.diffImage) {
-      writeFileSync(`${prefix}-diff.png`, result.diffImage);
+      writeScreenshotArtifact(`${prefix}-diff.png`, result.diffImage);
     }
     const detail = result.sizeMismatch
       ? "image dimensions differ"
