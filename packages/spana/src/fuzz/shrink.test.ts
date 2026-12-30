@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { rejectionOf } from "../testing/rejection-of.js";
 import { shrinkFailingTrace } from "./shrink.js";
 
 function containsOrdered(candidate: readonly string[], required: readonly string[]): boolean {
@@ -62,5 +63,17 @@ describe("shrinkFailingTrace (ddmin)", () => {
       { confirmations: 2 },
     );
     expect(res.reason).toBe("unreproducible");
+  });
+  test("rejects non-finite or fractional shrink budgets instead of skipping reproduction", async () => {
+    for (const [options, message] of [
+      [{ maxAttempts: Number.NaN }, "non-negative integer"],
+      [{ maxAttempts: 1.5 }, "non-negative integer"],
+      [{ timeoutMs: Number.NaN }, "non-negative finite"],
+      [{ timeoutMs: -1 }, "non-negative finite"],
+      [{ confirmations: Number.NaN }, "positive integer"],
+      [{ confirmations: 0.5 }, "positive integer"],
+    ] as const) {
+      expect(await rejectionOf(shrinkFailingTrace(["x"], () => true, options))).toContain(message);
+    }
   });
 });
