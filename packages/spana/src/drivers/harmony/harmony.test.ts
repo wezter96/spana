@@ -1,4 +1,5 @@
 import { runEffectPromise } from "../../effect/runtime.js";
+import { rejectionOf } from "../../testing/rejection-of.js";
 import { describe, expect, test } from "bun:test";
 import { writeFileSync } from "node:fs";
 import { parseHdcTargets } from "../../device/harmony.js";
@@ -146,6 +147,36 @@ describe("HarmonyOS hdc & uitest layout", () => {
     ]);
     // acceptSystemAlert clicked center of "Allow" ([600,1500][1000,1600] -> 800, 1550)
     expect(recorded).toContainEqual(["shell", "uitest uiInput click 800 1550"]);
+  });
+
+  test("rejects non-finite gesture input before invoking hdc", async () => {
+    const recorded: string[][] = [];
+    const driver = await runEffectPromise(
+      createHarmonyDriver("127.0.0.1:5555", "com.example.harmony", {
+        abilityName: "EntryAbility",
+        runner: async (args) => {
+          recorded.push(args);
+          return "";
+        },
+      }),
+    );
+
+    expect(await rejectionOf(runEffectPromise(driver.tapAtCoordinate(Number.NaN, 20)))).toContain(
+      "finite",
+    );
+    expect(
+      await rejectionOf(runEffectPromise(driver.doubleTapAtCoordinate(10, Infinity))),
+    ).toContain("finite");
+    expect(
+      await rejectionOf(runEffectPromise(driver.longPressAtCoordinate(Number.NaN, 20, 100))),
+    ).toContain("finite");
+    expect(await rejectionOf(runEffectPromise(driver.swipe(0, 0, Infinity, 20, 100)))).toContain(
+      "finite",
+    );
+    expect(await rejectionOf(runEffectPromise(driver.swipe(0, 0, 10, 20, Number.NaN)))).toContain(
+      "finite",
+    );
+    expect(recorded).toEqual([]);
   });
 
   test("parseHarmonyAppState and lifecycle methods (backgroundApp, activateApp, getAppState)", async () => {
