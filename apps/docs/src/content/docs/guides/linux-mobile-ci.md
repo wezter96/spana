@@ -17,25 +17,40 @@ devices (or macOS runners) stay reserved for the final 1% release gate.
 
 ## Android on Linux CI (KVM + Lean Agent)
 
-Spana enables its lean on-device `app_process` agent automatically (`apps.android.engine: "auto"`).
+Spana enables its lean on-device `app_process` agent automatically (`apps.android.engine: "auto"`)
+and uses fast in-process `am start -W --activity-clear-task` activity resets between flows instead
+of cold-booting ART/Compose on every test. On our 6-flow Jetpack Compose AVD suite (`sokhem35`),
+every Spana Android mode beats WebdriverIO + Appium's warm median (`16,800 ms`):
+
+- **Zero-VM `apksim` (`engine: "apksim"`):** **1,309 ms** (**12.8× faster**, no 90 s AVD boot; Compose subset)
+- **Warm Lean Agent (`reuseRunningApp: true, warmAgent: true`):** **3,313 ms** (**5.07× faster** than WDIO warm)
+- **Cold Lean Agent (default, per-flow activity reset):** **8,566 ms** (**1.96× faster** than WDIO warm)
+- **Cold Direct UiAutomator2 (`engine: "uiautomator2"`, zero Appium):** **10,708 ms** (**1.57× faster** than WDIO warm)
+
 To get maximum speed on Linux KVM emulators:
 
 ```ts title="spana.config.ts"
 import { defineConfig } from "spana-test";
 
 export default defineConfig({
+  defaults: {
+    disableAnimations: true, // sets Android window/transition/animator scales to 0 in one ADB call
+  },
   apps: {
     android: {
-      bundleId: "com.example.app",
+      packageName: "com.example.app",
       appPath: "./builds/app-debug.apk",
-      engine: "auto", // uses spana-android-agent.jar, falls back to UiAutomator2
+      engine: "auto", // uses spana-android-agent.jar, falls back to Direct UiAutomator2
       syncInput: false, // async ACTION_UP (default): 56 ms taps, 303 ms swipes
       screenshotFormat: "jpeg", // ~70 ms vs ~410 ms PNG
       screenshotQuality: 80,
+      // Optional warm mode (5.07× faster than WDIO warm when flows share app state):
+      // reuseRunningApp: true,
+      // warmAgent: true,
     },
   },
   execution: {
-    warmDaemons: { enabled: true }, // ~6 ms warm reconnect between runs
+    warmDaemons: { enabled: true }, // ~6 ms warm reconnect between CLI runs
   },
 });
 ```

@@ -244,7 +244,9 @@ const androidBars: Row[] = androidRows.map((r) => {
     badges:
       r === apksim
         ? [`${x(appium.medianMs / r.medianMs)} WDIO warm`, `${x((appium.coldFirstRunMs ?? Number.NaN) / r.medianMs)} cold`]
-        : undefined,
+        : spana && r.medianMs < appium.medianMs
+          ? [`${x(appium.medianMs / r.medianMs)} WDIO warm`]
+          : undefined,
   };
 });
 if (appium.coldFirstRunMs) {
@@ -284,7 +286,7 @@ blocks.push(
     kind: "prose",
     tabs: "android",
     html: [
-      `WebdriverIO shares one Appium session across all 6 tests; its cold first run installs the UiAutomator2 server APKs. Spana's AVD engines start a fresh agent lifecycle per flow, so warm Appium and Spana's AVD engines land in the same range. Argent replays declarative v3 YAML through <code>argent e2e run</code> with a per-flow app launch.`,
+      `WebdriverIO shares one Appium session across all 6 tests (<code>noReset: true</code>); its cold first run installs the UiAutomator2 server APKs (59.5 s). With fast <code>--activity-clear-task</code> per-flow restarts and batched ADB startup, every Spana Android AVD mode beats warm Appium — <strong>3,313 ms</strong> warm (5.07×), <strong>8,566 ms</strong> cold Lean Agent (1.96×), and <strong>10,708 ms</strong> cold Direct UiAutomator2 (1.57×). Argent replays declarative v3 YAML through <code>argent e2e run</code> with a per-flow app launch.`,
       `The Argent and Maestro runs were recorded under elevated macOS host load (load average ~274). Maestro passed 6/6 on 2 of 3 runs (its own reported flow time was 63 s and 95 s); run 3 failed under that load, so its figure is the mean of the 2 passing runs. <code>apksim</code> is a zero-VM Compose simulator: no Google Play Services, WebView or NDK.`,
     ],
   },

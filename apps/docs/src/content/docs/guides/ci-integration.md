@@ -3,11 +3,45 @@ title: CI/CD Integration
 description: Run spana tests in continuous integration pipelines with structured reporting and artifacts.
 ---
 
-spana is designed for CI from the ground up. It ships as a single npm package (`spana-test`), produces machine-readable output via JSON and JUnit reporters, and uses standard exit codes so your pipeline can react to results without parsing logs.
+spana is designed for CI from the ground up. It ships as a single npm package (`spana-test`) with
+**zero required runtime dependencies**, produces machine-readable output via JSON, JUnit, and GitHub
+reporters, and uses standard exit codes so your pipeline can react to results without parsing logs.
 
 :::tip[Run both iOS & Android on Linux CI runners]
 Want to run 99% of your mobile suite on fast, inexpensive x86-64 Linux runners instead of macOS VMs? See the [Running iOS & Android on Linux CI Runners](/guides/linux-mobile-ci/) guide.
 :::
+
+## Fastest CI recipe (copy-paste)
+
+For most web teams on GitHub Actions, GitLab CI, or Buildkite, combine these five flags to get the
+biggest immediate drop in CI wall time:
+
+```bash
+# On pull requests: run only affected flows, skip client debounces/toasts,
+# balance shards by real duration, and fail fast across worker processes
+npx spana test \
+  --platform web \
+  --workers 8 --processes 2 --max-contexts-per-browser 8 \
+  --virtual-clock \
+  --bail 3 \
+  --changed-since origin/main \
+  --shard 1/4 --timings ci-timings.json \
+  --reporter console,junit,github,time-sinks:spana-output/sinks.json
+```
+
+- **`--changed-since origin/main`** (with `filters` in `spana.config.ts`) runs only affected flows
+  and fails open whenever a config, lockfile, or unmapped path changes.
+- **`--workers` + `--processes` + `--max-contexts-per-browser`** scales past 8 workers across OS
+  processes with run-wide `--bail` and automatic browser teardown on exit/`SIGINT`/`SIGTERM`.
+- **`--virtual-clock`** makes `app.waitForIdle()` jump client debounces & toasts (up to 5 s) while
+  keeping Spana's own timeouts on real time ([guide](/guides/virtual-clock/)).
+- **`--timings` + `--shard`** splits work longest-first so no single CI runner becomes the straggler.
+- **`--result-cache`** skips unchanged flows completely (and skips browser launch on a 100% cache hit).
+- **`time-sinks:spana-output/sinks.json`** exports per-shard idle wait telemetry so you can spot new
+  fixed sleeps creeping into PRs.
+- **Want continuous auto-healing & optimization?** Feed `--reporter json:spana-output/report.json`
+  into a local SQLite telemetry DB and run a budget-bounded guardian agent — see the
+  [Autonomous E2E Guardian Agent](/guides/autonomous-e2e-agent/) guide.
 
 ## Exit codes
 

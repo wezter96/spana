@@ -23,10 +23,11 @@
 <p align="center">
   <a href="#quick-start">Quick start</a> ·
   <a href="https://spana.antonwester.se/">Docs</a> ·
+  <a href="https://spana.antonwester.se/getting-started/fastest-path/">Optimize E2E</a> ·
+  <a href="https://spana.antonwester.se/guides/migrating-from-playwright/">Migrate from Playwright</a> ·
+  <a href="https://spana.antonwester.se/guides/autonomous-e2e-agent/">E2E Guardian Bot</a> ·
   <a href="#benchmarks">Benchmarks</a> ·
-  <a href="#architecture">Architecture</a> ·
-  <a href="#agent-integration--mcp-server">MCP</a> ·
-  <a href="https://htmlpreview.github.io/?https://github.com/wezter96/spana/blob/main/docs/e2e-report.html">Sample report</a>
+  <a href="#agent-integration--mcp-server">MCP</a>
 </p>
 
 Write one end-to-end test in TypeScript for the web, iOS, Android, Electron and Electrobun. Use the same `testID` across platforms, or let a coding agent record a flow you can run in CI.
@@ -84,6 +85,8 @@ npx spana validate-config
 npx spana validate ./flows
 npx spana test
 ```
+
+**Coming from Playwright?** Preview automatic conversion with `npx spana migrate --dry-run --out spana` ([migration guide](https://spana.antonwester.se/guides/migrating-from-playwright/)). Want to cut your existing suite's runtime by 3–10× or run an auto-healing SQLite telemetry guardian? See the [5-step optimization playbook](https://spana.antonwester.se/getting-started/fastest-path/) and [Autonomous E2E Guardian guide](https://spana.antonwester.se/guides/autonomous-e2e-agent/).
 
 <details>
 <summary>Optional dependencies and Chromium sandbox settings</summary>
@@ -772,15 +775,15 @@ See [ARCHITECTURE.md](https://github.com/wezter96/spana/blob/main/ARCHITECTURE.m
   <img src="./docs/assets/architecture-dual-channel.svg" alt="Spana routes a single flow through DOM and native channels to web, Android, iOS, Electron and Electrobun targets" width="100%" />
 </p>
 
-| Platform      | Driver / DOM Channel                                                                  | Companion binary                                           |
-| ------------- | ------------------------------------------------------------------------------------- | ---------------------------------------------------------- |
-| Web / RN Web  | Playwright (`PlaywrightDomChannel`, warm daemon, shared pool) or CDP / Lightpanda     | Chromium for Direct CDP, optional Playwright or Lightpanda |
-| Android       | Direct UiAutomator2 + Android CDP / `spana-bridge` (`adb reverse`)                    | Appium UiAutomator2 server APK (bundled, warm daemon)      |
-| iOS Simulator | Direct WDA (warm session reuse) + WebKit Inspector / `webinspectord` / `spana-bridge` | WDA XCTest bundle (bundled unsigned)                       |
-| iOS Device    | Same WDA bundle + `iproxy` + WebKit / `spana-bridge`                                  | Re-signed with `codesign`; requires `iproxy`               |
-| Electron      | Electron CDP (`--remote-debugging-port`) + `spana-bridge`                             | App binary / entry point                                   |
-| Electrobun    | CEF / WebView2 CDP / WebKit Inspector + `spana-bridge`                                | App binary / entry point                                   |
-| Appium cloud  | Direct W3C Appium client (no WebdriverIO required)                                    | BrowserStack, Sauce Labs, or another W3C-compatible grid   |
+| Platform      | Driver / DOM Channel                                                                                               | Companion binary                                                   |
+| ------------- | ------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------ |
+| Web / RN Web  | Direct CDP (default for Chromium), Firefox WebDriver BiDi, Safari WebDriver, Blood Browser, Obscura, or Playwright | Headless Chromium (`spana install`), Blood Browser, Obscura, or PW |
+| Android       | Spana Lean Agent (`app_process`, default), Direct UiAutomator2, or zero-VM `apksim` + Android CDP / `spana-bridge` | Bundled `spana-android-agent.jar` & UiAutomator2 APK (zero Appium) |
+| iOS Simulator | Direct WDA + `spana-ios-hid` (macOS) or `agent-sim` (`x86Sim` on Linux CI) + WebKit Inspector / `spana-bridge`     | Bundled unsigned WDA XCTest bundle; optional `simslim`             |
+| iOS Device    | Direct WDA + `iproxy` + WebKit / `spana-bridge`                                                                    | Re-signed with `codesign`; requires `iproxy`                       |
+| Electron      | Direct Electron CDP (`--remote-debugging-port`) + `spana-bridge`                                                   | App binary / entry point (zero ChromeDriver)                       |
+| Electrobun    | CEF / WebView2 CDP / WebKit Inspector + `spana-bridge`                                                             | App binary / entry point                                           |
+| Appium cloud  | Direct W3C Appium client (no WebdriverIO required)                                                                 | BrowserStack, Sauce Labs, or another W3C-compatible grid           |
 
 ---
 

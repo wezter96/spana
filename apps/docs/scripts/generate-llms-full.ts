@@ -16,6 +16,7 @@ const DOC_FILES = [
   "getting-started/fastest-path.md",
   "guides/fast-flows.md",
   "guides/virtual-clock.md",
+  "guides/autonomous-e2e-agent.md",
   "getting-started/configuration.md",
   "compare.mdx",
   "compare/spana-vs-playwright.md",

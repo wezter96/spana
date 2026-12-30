@@ -151,6 +151,7 @@ export default defineConfig({
             { label: "Migrating from Playwright", slug: "guides/migrating-from-playwright" },
             { label: "Write fast flows", slug: "guides/fast-flows" },
             { label: "Virtual Clock", slug: "guides/virtual-clock" },
+            { label: "Autonomous E2E Guardian", slug: "guides/autonomous-e2e-agent" },
             { label: "Debugging", slug: "guides/debugging" },
             { label: "CI/CD Integration", slug: "guides/ci-integration" },
             { label: "Linux iOS & Android CI", slug: "guides/linux-mobile-ci" },
