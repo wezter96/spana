@@ -1,5 +1,7 @@
 import { Predicate } from "effect";
+import { parse } from "acorn";
 import { ifDefined, whenObj } from "../core/compact.js";
+import { isRecord } from "../core/type-guards.js";
 import type { Bounds, Element } from "../schemas/element.js";
 import type { Selector } from "../schemas/selector.js";
 import type { DomElementMatch } from "./dom-channel-types.js";
@@ -65,7 +67,8 @@ function serializeObjectArg(val: object, seen: WeakSet<object>): string {
       return `[${val.map((item) => serializeEvaluateArg(item, seen)).join(",")}]`;
     }
     const entries = Object.entries(val).map(
-      ([k, v]) => `${JSON.stringify(k)}:${serializeEvaluateArg(v, seen)}`,
+      // Computed keys keep an own enumerable "__proto__" key instead of changing the prototype.
+      ([k, v]) => `[${JSON.stringify(k)}]:${serializeEvaluateArg(v, seen)}`,
     );
     return `{${entries.join(",")}}`;
   } finally {
@@ -95,90 +98,91 @@ export function serializeEvaluateArg(val: unknown, seen: WeakSet<object> = new W
   return "undefined";
 }
 
-function skipLineComment(code: string, start: number): number {
-  let idx = start + 2;
-  while (idx < code.length && code.charAt(idx) !== "\n") idx++;
-  return idx;
+interface ScriptAnalysis {
+  hasFunctionBodyReturn: boolean;
+  expressionStart: number;
+  expressionEnd: number;
+  objectBlockExpression: boolean;
 }
 
-function skipBlockComment(code: string, start: number): number {
-  let idx = start + 2;
-  while (idx + 1 < code.length && !(code.charAt(idx) === "*" && code.charAt(idx + 1) === "/")) {
-    idx++;
+function isNestedFunctionType(type: unknown): boolean {
+  return (
+    type === "FunctionDeclaration" ||
+    type === "FunctionExpression" ||
+    type === "ArrowFunctionExpression"
+  );
+}
+
+function containsReturnOutsideFunction(value: unknown): boolean {
+  if (Array.isArray(value)) return value.some(containsReturnOutsideFunction);
+  if (!isRecord(value)) return false;
+  const type = value["type"];
+  if (type === "ReturnStatement") return true;
+  if (isNestedFunctionType(type)) return false;
+  return Object.values(value).some(containsReturnOutsideFunction);
+}
+
+function expressionBlockRange(
+  code: string,
+  program: ReturnType<typeof parse>,
+): { start: number; end: number } | undefined {
+  const first = program.body[0];
+  if (
+    first?.type !== "BlockStatement" ||
+    !program.body.slice(1).every((statement) => statement.type === "EmptyStatement")
+  ) {
+    return undefined;
   }
-  return idx + 1;
-}
-
-function skipStringLiteral(code: string, start: number, quote: string): number {
-  let idx = start + 1;
-  while (idx < code.length) {
-    const cur = code.charAt(idx);
-    if (cur === "\\") {
-      idx += 2;
-      continue;
+  const candidate = code.slice(first.start, first.end);
+  try {
+    const reparsed = parse(`(${candidate})`, { ecmaVersion: "latest" });
+    const statement = reparsed.body.length === 1 ? reparsed.body[0] : undefined;
+    if (
+      statement?.type === "ExpressionStatement" &&
+      statement.expression.type === "ObjectExpression"
+    ) {
+      return { start: first.start, end: first.end };
     }
-    if (cur === quote) break;
-    idx++;
+  } catch {
+    return undefined;
   }
-  return idx;
-}
-
-function isIdentChar(ch: string): boolean {
-  return ch.length > 0 && /[A-Za-z0-9_$]/.test(ch);
-}
-
-function isReturnKeywordAt(code: string, index: number): boolean {
-  if (!code.startsWith("return", index)) return false;
-  const before = index > 0 ? code.charAt(index - 1) : "";
-  const after = code.charAt(index + 6);
-  return !isIdentChar(before) && !isIdentChar(after);
-}
-
-function bracketDepthDelta(ch: string): number {
-  if (ch === "{" || ch === "(" || ch === "[") return 1;
-  if (ch === "}" || ch === ")" || ch === "]") return -1;
-  return 0;
+  return undefined;
 }
 
 /**
- * Detect whether a JS snippet contains a top-level `return` keyword outside string literals,
- * template literals, comments, and nested blocks/parentheses. Prevents string literals like
- * `"Download the VAT return (file)"` inside serialized selectors from being mistaken for a
- * bare function body needing `(function(){ ... })()` wrapping.
+ * Analyze a user script with a real JavaScript parser. Regex/division ambiguity, comments,
+ * template interpolation, and string escapes are grammar-sensitive and cannot be scanned
+ * reliably with delimiter heuristics.
  */
-function skipCommentOrLiteral(code: string, index: number, ch: string): number | null {
-  if (ch === "/" && code.charAt(index + 1) === "/") {
-    return skipLineComment(code, index);
+function analyzeScript(code: string): ScriptAnalysis {
+  try {
+    const program = parse(code, {
+      ecmaVersion: "latest",
+      allowReturnOutsideFunction: true,
+      allowAwaitOutsideFunction: true,
+    });
+    const onlyStatement = program.body.length === 1 ? program.body[0] : undefined;
+    const objectBlock = expressionBlockRange(code, program);
+    return {
+      hasFunctionBodyReturn: program.body.some(containsReturnOutsideFunction),
+      expressionStart:
+        onlyStatement?.type === "ExpressionStatement"
+          ? onlyStatement.expression.start
+          : (objectBlock?.start ?? -1),
+      expressionEnd:
+        onlyStatement?.type === "ExpressionStatement"
+          ? onlyStatement.expression.end
+          : (objectBlock?.end ?? -1),
+      objectBlockExpression: objectBlock !== undefined,
+    };
+  } catch {
+    return {
+      hasFunctionBodyReturn: false,
+      expressionStart: -1,
+      expressionEnd: -1,
+      objectBlockExpression: false,
+    };
   }
-  if (ch === "/" && code.charAt(index + 1) === "*") {
-    return skipBlockComment(code, index);
-  }
-  if (ch === '"' || ch === "'" || ch === "`") {
-    return skipStringLiteral(code, index, ch);
-  }
-  return null;
-}
-
-function hasTopLevelReturn(code: string): boolean {
-  if (!code.includes("return")) return false;
-  let depth = 0;
-  for (let i = 0; i < code.length; i++) {
-    const ch = code.charAt(i);
-    const skipped = skipCommentOrLiteral(code, i, ch);
-    if (skipped !== null) {
-      i = skipped;
-      continue;
-    }
-    const delta = bracketDepthDelta(ch);
-    if (delta !== 0) {
-      depth = Math.max(0, depth + delta);
-      continue;
-    }
-    if (depth === 0 && ch === "r" && isReturnKeywordAt(code, i)) {
-      return true;
-    }
-  }
-  return false;
 }
 
 /**
@@ -194,11 +198,39 @@ export function buildEvaluateExpression(
     return `(${script.toString()})(${serializedArgs})`;
   }
   const trimmed = script.trim();
-  if (!trimmed.startsWith("(") && !trimmed.startsWith("async") && hasTopLevelReturn(trimmed)) {
+  const analysis = analyzeScript(trimmed);
+  if (!trimmed.startsWith("(") && !trimmed.startsWith("async") && analysis.hasFunctionBodyReturn) {
     const serializedArgs = args.map((a) => serializeEvaluateArg(a)).join(", ");
     return `(function(){ ${trimmed} })(${serializedArgs})`;
   }
+  if (analysis.objectBlockExpression) {
+    return `(${trimmed.slice(analysis.expressionStart, analysis.expressionEnd)})`;
+  }
   return script;
+}
+
+/**
+ * Build an expression suitable for hosts (WebDriver and frame invocations) that execute a
+ * function body rather than a top-level JavaScript program. Statement-only scripts become an
+ * IIFE, while expressions retain their value.
+ */
+export function buildEmbeddedEvaluateExpression(
+  script: string | ((...args: never[]) => unknown),
+  args: unknown[] = [],
+): string {
+  if (typeof script === "function") return buildEvaluateExpression(script, args);
+  const trimmed = script.trim();
+  const analysis = analyzeScript(trimmed);
+  if (analysis.hasFunctionBodyReturn) return buildEvaluateExpression(trimmed, args);
+  if (analysis.expressionStart >= 0) {
+    return trimmed.slice(analysis.expressionStart, analysis.expressionEnd);
+  }
+  const serializedArgs = args.map((a) => serializeEvaluateArg(a)).join(", ");
+  return `(function(){ ${trimmed} })(${serializedArgs})`;
+}
+
+function buildFrameStringInvocation(script: string, args: unknown[]): string {
+  return `(function(document, window){ return (${buildEmbeddedEvaluateExpression(script, args)}); })(fDoc, fWin)`;
 }
 
 /**
@@ -216,7 +248,7 @@ export function buildDomFrameEvaluateScript(
   const invoke =
     typeof script === "function"
       ? `(${script.toString()})(fDoc, fWin${serializedArgs ? `, ${serializedArgs}` : ""})`
-      : `(function(document, window){ ${hasTopLevelReturn(script.trim()) ? script : `return (${script});`} })(fDoc, fWin)`;
+      : buildFrameStringInvocation(script, args);
   return `(function(frameSel) {
     ${SHARED_DOM_TRAVERSAL_HELPERS}
     var hits = findAcrossRoots(frameSel, "prefer");
