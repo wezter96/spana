@@ -41,6 +41,9 @@ export function parseAndroidWebViewSockets(procNetUnixOutput: string): AndroidWe
     if (seen.has(socketName)) continue;
     seen.add(socketName);
     const pid = match[2] ? Number.parseInt(match[2], 10) : undefined;
+    if (pid !== undefined && (!Number.isSafeInteger(pid) || pid < 1 || pid > 4_194_304)) {
+      continue;
+    }
     sockets.push({ socketName, ...ifDefined(pid, (value) => ({ pid: value })) });
   }
 
@@ -81,6 +84,10 @@ export function discoverAndroidWebViewSockets(
   return parseAndroidWebViewSockets(output);
 }
 
+function shellQuote(value: string): string {
+  return `'${value.replaceAll("'", "'\\''")}'`;
+}
+
 export function resolveAndroidPackagePids(
   serial: string,
   packageName: string,
@@ -90,8 +97,8 @@ export function resolveAndroidPackagePids(
   let output = "";
   try {
     output = runAdb
-      ? runAdb(`-s ${serial} shell pidof ${packageName}`)
-      : adbShell(serial, `pidof ${packageName}`);
+      ? runAdb(`-s ${serial} shell pidof ${shellQuote(packageName)}`)
+      : adbShell(serial, `pidof ${shellQuote(packageName)}`);
   } catch {
     output = "";
   }
@@ -131,6 +138,18 @@ export class AndroidWebViewCdpChannel implements DomChannel {
   private enableInterception: Promise<unknown> | undefined;
 
   constructor(options: AndroidWebViewCdpOptions) {
+    if (
+      options.timeoutMs !== undefined &&
+      (!Number.isFinite(options.timeoutMs) || options.timeoutMs < 0)
+    ) {
+      throw new RangeError("Android WebView CDP timeoutMs must be a finite non-negative number");
+    }
+    if (
+      options.localPort !== undefined &&
+      (!Number.isInteger(options.localPort) || options.localPort < 1 || options.localPort > 65_535)
+    ) {
+      throw new RangeError("Android WebView CDP localPort must be an integer between 1 and 65535");
+    }
     this.options = options;
   }
 
@@ -341,16 +360,23 @@ export class AndroidWebViewCdpChannel implements DomChannel {
       }
       return;
     }
-    const regex = new RegExp(matcher.source, matcher.flags.replaceAll(/[gy]/g, ""));
+    const regex = new RegExp(matcher.source, matcher.flags);
     this.routes.push({
-      matches: (url) => regex.test(url),
+      matches: (url) => {
+        regex.lastIndex = 0;
+        return regex.test(url);
+      },
       ...ifDefined(response, (value) => ({ response: value })),
     });
   }
 
   async mockNetwork(matcher: BrowserRouteMatcher, response: BrowserMockResponse): Promise<void> {
-    if (response.body !== undefined && response.json !== undefined) {
-      throw new Error("mockNetwork() response cannot include both body and json.");
+    const bodyForms =
+      Number(response.body !== undefined) +
+      Number(response.bodyBase64 !== undefined) +
+      Number(response.json !== undefined);
+    if (bodyForms > 1) {
+      throw new Error("mockNetwork() response cannot include multiple body forms.");
     }
     const headers = { ...response.headers };
     const type =
@@ -361,9 +387,11 @@ export class AndroidWebViewCdpChannel implements DomChannel {
     await this.addRoute(matcher, {
       responseCode: response.status ?? 200,
       responseHeaders: Object.entries(headers).map(([name, value]) => ({ name, value })),
-      body: Buffer.from(
-        response.json !== undefined ? JSON.stringify(response.json) : (response.body ?? ""),
-      ).toString("base64"),
+      body:
+        response.bodyBase64 ??
+        Buffer.from(
+          response.json !== undefined ? JSON.stringify(response.json) : (response.body ?? ""),
+        ).toString("base64"),
     });
   }
 
