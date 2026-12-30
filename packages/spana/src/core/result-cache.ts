@@ -155,8 +155,14 @@ function isCachedFlowEntry(val: unknown): val is CachedFlowEntry {
     typeof val["flowName"] === "string" &&
     typeof val["platform"] === "string" &&
     typeof val["storedAtMs"] === "number" &&
+    Number.isFinite(val["storedAtMs"]) &&
+    val["storedAtMs"] >= 0 &&
     typeof val["durationMs"] === "number" &&
-    typeof val["stepsCount"] === "number"
+    Number.isFinite(val["durationMs"]) &&
+    val["durationMs"] >= 0 &&
+    typeof val["stepsCount"] === "number" &&
+    Number.isSafeInteger(val["stepsCount"]) &&
+    val["stepsCount"] >= 0
   );
 }
 
@@ -166,7 +172,12 @@ function isCachedFlowEntry(val: unknown): val is CachedFlowEntry {
  */
 export function createFlowResultCache(config: ResultCacheConfig = {}): FlowResultCache {
   const dir = resolve(config.dir ?? DEFAULT_CACHE_DIR);
-  const maxAgeMs = config.maxAgeMs ?? DEFAULT_MAX_AGE_MS;
+  const configuredMaxAge = config.maxAgeMs;
+  const maxAgeMs =
+    configuredMaxAge !== undefined && Number.isFinite(configuredMaxAge) && configuredMaxAge >= 0
+      ? configuredMaxAge
+      : DEFAULT_MAX_AGE_MS;
+  const validKey = (key: string) => /^[0-9a-f]{64}$/.test(key);
 
   const entryPath = (key: string) => join(dir, key.slice(0, 2), `${key}.json`);
 
@@ -174,19 +185,21 @@ export function createFlowResultCache(config: ResultCacheConfig = {}): FlowResul
     dir,
     maxAgeMs,
     get(key) {
+      if (!validKey(key)) return null;
       const path = entryPath(key);
       if (!existsSync(path)) return null;
       try {
         const parsed: unknown = JSON.parse(readFileSync(path, "utf8"));
         if (!isCachedFlowEntry(parsed) || parsed.key !== key) return null;
-        if (Date.now() - parsed.storedAtMs > maxAgeMs) return null;
+        const now = Date.now();
+        if (parsed.storedAtMs > now || now - parsed.storedAtMs > maxAgeMs) return null;
         return parsed;
       } catch {
         return null;
       }
     },
     set(key, result) {
-      if (result.status !== "passed") return;
+      if (result.status !== "passed" || !validKey(key)) return;
       try {
         const target = entryPath(key);
         mkdirSync(join(dir, key.slice(0, 2)), { recursive: true });
