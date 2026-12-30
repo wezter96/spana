@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
+import { createHash } from "node:crypto";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -31,6 +32,17 @@ function fakeFetch(body: string, status = 200, contentType?: string): typeof fet
       }),
     { preconnect: fetch.preconnect },
   );
+}
+
+function legacyBuildNetworkCacheKey(method: string, url: string): string {
+  const normalizedMethod = method.toUpperCase();
+  const hash = createHash("sha256").update(`${normalizedMethod} ${url}`).digest("hex").slice(0, 16);
+  const slug = url
+    .replace(/^https?:\/\//, "")
+    .replaceAll(/[^a-zA-Z0-9-_]/g, "_")
+    .replaceAll(/_+/g, "_")
+    .slice(0, 48);
+  return `${normalizedMethod.toLowerCase()}-${slug}-${hash}`;
 }
 
 describe("buildNetworkCacheKey", () => {
@@ -74,6 +86,28 @@ describe("NetworkReplayCache", () => {
       "not json",
     );
     expect(cache.get("GET", "https://api.test/bad")).toBeNull();
+  });
+
+  test("reads recordings written before hash-only cache keys", () => {
+    const cacheDir = tempCacheDir();
+    const cache = new NetworkReplayCache({ cacheDir });
+    const url = "https://api.test/users?token=existing-recording";
+    const legacyKey = legacyBuildNetworkCacheKey("GET", url);
+    writeFileSync(
+      join(cacheDir, `${legacyKey}.json`),
+      JSON.stringify({
+        version: 1,
+        key: legacyKey,
+        method: "GET",
+        url,
+        status: 200,
+        contentType: "application/json",
+        body: '{"from":"legacy"}',
+        recordedAt: "2026-01-01T00:00:00.000Z",
+      }),
+    );
+
+    expect(cache.get("GET", url)).toMatchObject({ key: legacyKey, body: '{"from":"legacy"}' });
   });
 
   test("keeps __proto__ response headers as data and drops non-string header values", () => {

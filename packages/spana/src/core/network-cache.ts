@@ -75,6 +75,17 @@ export function buildNetworkCacheKey(method: string, url: string): string {
   return `${normalizedMethod.toLowerCase()}-${hash}`;
 }
 
+function legacyNetworkCacheKey(method: string, url: string): string {
+  const normalizedMethod = method.toUpperCase();
+  const hash = createHash("sha256").update(`${normalizedMethod} ${url}`).digest("hex").slice(0, 16);
+  const slug = url
+    .replace(/^https?:\/\//, "")
+    .replaceAll(/[^a-zA-Z0-9-_]/g, "_")
+    .replaceAll(/_+/g, "_")
+    .slice(0, 48);
+  return `${normalizedMethod.toLowerCase()}-${slug}-${hash}`;
+}
+
 /**
  * Deterministic local HTTP API response cache (`.spana/network-cache/`).
  * Eliminates real-world backend/DB round-trip latency (often 60–80% of suite wall time)
@@ -92,7 +103,10 @@ export class NetworkReplayCache {
   }
 
   get(method: string, url: string): CachedNetworkEntry | null {
-    const raw = readRawCacheFile(this.entryPath(buildNetworkCacheKey(method, url)));
+    let raw = readRawCacheFile(this.entryPath(buildNetworkCacheKey(method, url)));
+    if (Option.isNone(raw)) {
+      raw = readRawCacheFile(this.entryPath(legacyNetworkCacheKey(method, url)));
+    }
     const decoded = Option.flatMap(raw, Schema.decodeOption(CachedNetworkEntryFromJson));
     if (Option.isNone(decoded)) return null;
     const entry = decoded.value;
