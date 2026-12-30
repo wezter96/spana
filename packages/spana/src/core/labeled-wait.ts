@@ -24,6 +24,23 @@ function currentTimer(): LabeledTimer | undefined {
   return isLabeledTimer(store) ? store : undefined;
 }
 
+const MAX_TIMEOUT_MS = 2_147_483_647;
+
+function setLongTimeout(callback: () => void, timeoutMs: number): () => void {
+  let handle: ReturnType<typeof setTimeout> | undefined;
+  const schedule = (remainingMs: number) => {
+    const chunkMs = Math.min(remainingMs, MAX_TIMEOUT_MS);
+    handle = setTimeout(() => {
+      if (chunkMs === remainingMs) callback();
+      else schedule(remainingMs - chunkMs);
+    }, chunkMs);
+  };
+  schedule(timeoutMs);
+  return () => {
+    if (handle) clearTimeout(handle);
+  };
+}
+
 export interface TimeSinkApi {
   /**
    * Attribute everything inside `fn` to the wait `label` in the time-sink report: its sleeps
@@ -80,21 +97,39 @@ export async function waitUntil<A>(
   const interval = Math.max(1, rawInterval);
   return await timeSink.scope(label, async () => {
     const deadline = performance.now() + timeout;
-    let lastError: unknown;
-    for (;;) {
-      try {
-        const value = await fn();
-        if (value) return value;
-      } catch (error) {
-        lastError = error;
+    const timedOut = Symbol("timedOut");
+    const timeoutPromise = Promise.withResolvers<typeof timedOut>();
+    const cancelTimeout = setLongTimeout(() => timeoutPromise.resolve(timedOut), timeout);
+    const timeoutReached = timeoutPromise.promise;
+    const timeoutError = (lastError: unknown) =>
+      new Error(`waitUntil(${JSON.stringify(label)}) timed out after ${timeout}ms`, {
+        cause: lastError,
+      });
+    try {
+      let lastError: unknown;
+      for (;;) {
+        let attempt: Promise<A>;
+        try {
+          attempt = Promise.resolve(fn());
+        } catch (error) {
+          attempt = Promise.reject(error);
+        }
+        const outcome = await Promise.race([
+          attempt.then(
+            (value) => ({ kind: "value" as const, value }),
+            (error: unknown) => ({ kind: "error" as const, error }),
+          ),
+          timeoutReached,
+        ]);
+        if (outcome === timedOut) throw timeoutError(lastError);
+        if (outcome.kind === "error") lastError = outcome.error;
+        else if (outcome.value) return outcome.value;
+        const left = deadline - performance.now();
+        if (left <= 0) throw timeoutError(lastError);
+        await new Promise((r) => setTimeout(r, Math.min(interval, left)));
       }
-      const left = deadline - performance.now();
-      if (left <= 0) {
-        throw new Error(`waitUntil(${JSON.stringify(label)}) timed out after ${timeout}ms`, {
-          cause: lastError,
-        });
-      }
-      await new Promise((r) => setTimeout(r, Math.min(interval, left)));
+    } finally {
+      cancelTimeout();
     }
   });
 }

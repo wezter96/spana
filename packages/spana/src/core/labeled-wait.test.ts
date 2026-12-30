@@ -20,6 +20,23 @@ describe("timeSink.scope", () => {
     }
   });
 
+  test.each([
+    ["primitive", "not-a-scope"],
+    ["missing userScope", {}],
+    ["primitive userScope", { userScope: "not-a-scope" }],
+    ["non-function getStore", { userScope: { getStore: "not-a-function" } }],
+    ["missing labeled timer", { userScope: { getStore: () => ({}) } }],
+    ["non-function labeled", { userScope: { getStore: () => ({ labeled: "not-a-function" }) } }],
+  ])("runs directly when the timing scope is malformed: %s", async (_name, scopes) => {
+    const original = Reflect.get(globalThis, scopesKey);
+    Reflect.set(globalThis, scopesKey, scopes);
+    try {
+      expect(await timeSink.scope("lock", () => "acquired")).toBe("acquired");
+    } finally {
+      restoreScopes(original);
+    }
+  });
+
   test("delegates to the current labeled timer with the exact label", async () => {
     const original = Reflect.get(globalThis, scopesKey);
     const labels: string[] = [];
@@ -74,6 +91,45 @@ describe("waitUntil", () => {
     );
     expect(result).toEqual({ state: "done" });
     expect(calls).toBe(3);
+  });
+
+  test("does not clamp very large finite timeouts to one millisecond", async () => {
+    const result = await waitUntil(
+      "backend job",
+      () =>
+        new Promise<string>((resolve) => {
+          setTimeout(() => resolve("done"), 5);
+        }),
+      { timeout: 2_147_483_648, interval: 1 },
+    );
+    expect(result).toBe("done");
+  });
+
+  test("times out with a rejected poll attempt as its cause", async () => {
+    const cause = new Error("asynchronous backend failure");
+    let caught: unknown;
+    try {
+      await waitUntil("backend job", () => Promise.reject(cause), { timeout: 0 });
+    } catch (error) {
+      caught = error;
+    }
+
+    expect(caught).toBeInstanceOf(Error);
+    if (!(caught instanceof Error)) throw new Error("expected waitUntil to throw an Error");
+    expect(caught.cause).toBe(cause);
+  });
+
+  test("times out when one poll attempt never settles", async () => {
+    const outcome = await Promise.race([
+      waitUntil("hung backend job", () => new Promise(() => {}), { timeout: 1 }).then(
+        () => "resolved",
+        () => "timed out",
+      ),
+      new Promise<string>((resolve) => {
+        setTimeout(() => resolve("hung"), 50);
+      }),
+    ]);
+    expect(outcome).toBe("timed out");
   });
 
   test("times out with the exact label and preserves the last thrown cause", async () => {
