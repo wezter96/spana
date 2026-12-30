@@ -1,4 +1,6 @@
 import { describe, expect, it } from "bun:test";
+import { createHmac, randomBytes } from "node:crypto";
+import { isRecord } from "../core/type-guards.js";
 import { uncheckedCast } from "../core/unchecked-generic.js";
 import { rejectionOf } from "../testing/rejection-of.js";
 import { createCompositeDomChannel, createSpanaBridgeChannel } from "./bridge-server.js";
@@ -59,6 +61,121 @@ describe("createSpanaBridgeChannel construction", () => {
     expect(channel.port).toBeNull();
     expect(channel.clientMetadata).toBeNull();
     expect(channel.isConnected()).toBe(false);
+  });
+});
+
+function connectAuthenticatedClient(
+  server: ReturnType<typeof createSpanaBridgeChannel>,
+  encodeAuthResponse: (proof: string) => string,
+): Promise<WebSocket> {
+  return new Promise((resolve, reject) => {
+    const url = server.url;
+    if (!url) {
+      reject(new Error("bridge server is not listening"));
+      return;
+    }
+    const ws = new WebSocket(url);
+    const nonce = randomBytes(32).toString("hex");
+    ws.addEventListener("open", () => {
+      ws.send(JSON.stringify({ type: "auth-init", nonce }));
+    });
+    ws.addEventListener("close", () => reject(new Error("bridge client closed before auth-ready")));
+    ws.addEventListener("message", (event) => {
+      const message: unknown = JSON.parse(String(event.data));
+      if (!isRecord(message)) return;
+      if (message["type"] === "auth-challenge" && typeof message["challenge"] === "string") {
+        const proof = createHmac("sha256", server.token)
+          .update(`spana-bridge:v1:app:${nonce}:${message["challenge"]}`)
+          .digest("hex");
+        ws.send(encodeAuthResponse(proof));
+      }
+      if (message["type"] === "auth-ready") resolve(ws);
+    });
+  });
+}
+
+describe("SpanaBridgeChannel hardening", () => {
+  it("rejects invalid ports and timing options eagerly", () => {
+    for (const options of [
+      { port: -1 },
+      { port: 65_536 },
+      { port: 9222.5 },
+      { connectTimeoutMs: Number.NaN },
+      { requestTimeoutMs: Number.NaN },
+    ]) {
+      expect(() => createSpanaBridgeChannel(options)).toThrow(RangeError);
+    }
+  });
+
+  it("rejects invalid wait timeouts asynchronously", async () => {
+    const server = createSpanaBridgeChannel({ port: 0 });
+    expect(await rejectionOf(server.waitForClient(Number.NaN))).toContain(
+      "spana-bridge wait timeoutMs must be a finite non-negative number",
+    );
+    expect(await rejectionOf(server.waitForNextClient(-1))).toContain(
+      "spana-bridge wait timeoutMs must be a finite non-negative number",
+    );
+    await server.disconnect();
+  });
+
+  it("handles cyclic selectors and invalid point coordinates without native scanning", async () => {
+    const server = createSpanaBridgeChannel({ port: 0 });
+    await server.start();
+    const ws = await connectAuthenticatedClient(server, (proof) =>
+      JSON.stringify({ type: "auth-response", proof, meta: {} }),
+    );
+    const methods: string[] = [];
+    ws.addEventListener("message", (event) => {
+      const message: unknown = JSON.parse(String(event.data));
+      if (!isRecord(message) || typeof message["id"] !== "number") return;
+      if (typeof message["method"] === "string") methods.push(message["method"]);
+      ws.send(JSON.stringify({ id: message["id"], result: [] }));
+    });
+
+    try {
+      const cyclic: Record<string, unknown> = { text: "ready" };
+      cyclic["within"] = cyclic;
+      expect(await server.query(uncheckedCast(cyclic))).toEqual([]);
+      expect(methods).toEqual(["evaluate"]);
+
+      methods.length = 0;
+      expect(await server.query({ point: { x: Number.NaN, y: 0 } })).toEqual([]);
+      expect(await server.query({ point: { x: 0, y: Number.POSITIVE_INFINITY } })).toEqual([]);
+      expect(methods).toEqual(["evaluate", "evaluate"]);
+    } finally {
+      ws.close();
+      await server.disconnect();
+    }
+  });
+
+  it("keeps deep and hostile JSON metadata as data without recursive copying", async () => {
+    const server = createSpanaBridgeChannel({ port: 0 });
+    await server.start();
+    const depth = 50_000;
+    const deepMeta = `${'{"next":'.repeat(depth)}{}${"}".repeat(depth)}`;
+    const ws = await connectAuthenticatedClient(
+      server,
+      (proof) =>
+        `{"type":"auth-response","proof":"${proof}","meta":{"shell":"capacitor","deep":${deepMeta},"__proto__":{"polluted":true}}}`,
+    );
+
+    try {
+      const metadata = server.clientMetadata;
+      expect(metadata?.["shell"]).toBe("capacitor");
+      expect(Object.getOwnPropertyDescriptor(metadata ?? {}, "__proto__")?.value).toEqual({
+        polluted: true,
+      });
+      let current: unknown = metadata?.["deep"];
+      let observedDepth = 0;
+      while (isRecord(current) && isRecord(current["next"])) {
+        observedDepth += 1;
+        current = current["next"];
+      }
+      expect(observedDepth).toBe(depth);
+    } finally {
+      ws.close();
+      await server.disconnect();
+    }
   });
 });
 
