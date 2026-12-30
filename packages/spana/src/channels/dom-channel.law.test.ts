@@ -197,6 +197,28 @@ describe("DOM channel serialization laws", () => {
     expect(buildEmbeddedEvaluateExpression(nestedAssignment)).toContain("https://${`nested`}");
   });
 
+  test("object literals and conditional returns use function-body expression semantics", () => {
+    expect(buildEmbeddedEvaluateExpression("{ title: document.title }")).toBe(
+      "{ title: document.title }",
+    );
+    expect(buildEmbeddedEvaluateExpression("{ title: document.title }; // done")).toBe(
+      "{ title: document.title }",
+    );
+    expect(buildEvaluateExpression("{ title: document.title }; // done")).toBe(
+      "({ title: document.title })",
+    );
+    expect(buildEvaluateExpression("if (document.title) return document.title;")).toBe(
+      "(function(){ if (document.title) return document.title; })()",
+    );
+  });
+
+  test("frame string bodies receive serialized evaluation arguments", () => {
+    const frame = buildDomFrameEvaluateScript({ css: "iframe" }, "return arguments[0].title;", [
+      { title: true },
+    ]);
+    expect(frame).toContain(')({["title"]:true})');
+  });
+
   test("embedded evaluation preserves expression values and wraps statement bodies", () => {
     expect(buildEmbeddedEvaluateExpression("document.title;")).toBe("document.title");
     expect(buildEmbeddedEvaluateExpression("document.title // done")).toBe("document.title");
@@ -212,7 +234,9 @@ describe("DOM channel serialization laws", () => {
     expect(buildEvaluateExpression("// return in comment\n2")).toBe("// return in comment\n2");
     expect(buildEvaluateExpression("/* return in block */ 2")).toBe("/* return in block */ 2");
     expect(buildEvaluateExpression("'return in string'")).toBe("'return in string'");
-    expect(buildEvaluateExpression("if (x) { return 1 }")).toBe("if (x) { return 1 }");
+    expect(buildEvaluateExpression("if (x) { return 1 }")).toBe(
+      "(function(){ if (x) { return 1 } })()",
+    );
   });
 
   test("function evaluation arguments are serialized after the function expression", () => {

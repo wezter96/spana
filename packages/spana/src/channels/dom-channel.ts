@@ -1,6 +1,7 @@
 import { Predicate } from "effect";
 import { parse } from "acorn";
 import { ifDefined, whenObj } from "../core/compact.js";
+import { isRecord } from "../core/type-guards.js";
 import type { Element, Bounds } from "../schemas/element.js";
 import type { Selector } from "../schemas/selector.js";
 import type {
@@ -410,9 +411,54 @@ export function serializeEvaluateArg(val: unknown, seen: WeakSet<object> = new W
 }
 
 interface ScriptAnalysis {
-  hasTopLevelReturn: boolean;
+  hasFunctionBodyReturn: boolean;
   expressionStart: number;
   expressionEnd: number;
+  objectBlockExpression: boolean;
+}
+
+function isNestedFunctionType(type: unknown): boolean {
+  return (
+    type === "FunctionDeclaration" ||
+    type === "FunctionExpression" ||
+    type === "ArrowFunctionExpression"
+  );
+}
+
+function containsReturnOutsideFunction(value: unknown): boolean {
+  if (Array.isArray(value)) return value.some(containsReturnOutsideFunction);
+  if (!isRecord(value)) return false;
+  const type = value["type"];
+  if (type === "ReturnStatement") return true;
+  if (isNestedFunctionType(type)) return false;
+  return Object.values(value).some(containsReturnOutsideFunction);
+}
+
+function expressionBlockRange(
+  code: string,
+  program: ReturnType<typeof parse>,
+): { start: number; end: number } | undefined {
+  const first = program.body[0];
+  if (
+    first?.type !== "BlockStatement" ||
+    !program.body.slice(1).every((statement) => statement.type === "EmptyStatement")
+  ) {
+    return undefined;
+  }
+  const candidate = code.slice(first.start, first.end);
+  try {
+    const reparsed = parse(`(${candidate})`, { ecmaVersion: "latest" });
+    const statement = reparsed.body.length === 1 ? reparsed.body[0] : undefined;
+    if (
+      statement?.type === "ExpressionStatement" &&
+      statement.expression.type === "ObjectExpression"
+    ) {
+      return { start: first.start, end: first.end };
+    }
+  } catch {
+    return undefined;
+  }
+  return undefined;
 }
 
 /**
@@ -428,15 +474,26 @@ function analyzeScript(code: string): ScriptAnalysis {
       allowAwaitOutsideFunction: true,
     });
     const onlyStatement = program.body.length === 1 ? program.body[0] : undefined;
+    const objectBlock = expressionBlockRange(code, program);
     return {
-      hasTopLevelReturn: program.body.some((statement) => statement.type === "ReturnStatement"),
+      hasFunctionBodyReturn: program.body.some(containsReturnOutsideFunction),
       expressionStart:
-        onlyStatement?.type === "ExpressionStatement" ? onlyStatement.expression.start : -1,
+        onlyStatement?.type === "ExpressionStatement"
+          ? onlyStatement.expression.start
+          : (objectBlock?.start ?? -1),
       expressionEnd:
-        onlyStatement?.type === "ExpressionStatement" ? onlyStatement.expression.end : -1,
+        onlyStatement?.type === "ExpressionStatement"
+          ? onlyStatement.expression.end
+          : (objectBlock?.end ?? -1),
+      objectBlockExpression: objectBlock !== undefined,
     };
   } catch {
-    return { hasTopLevelReturn: false, expressionStart: -1, expressionEnd: -1 };
+    return {
+      hasFunctionBodyReturn: false,
+      expressionStart: -1,
+      expressionEnd: -1,
+      objectBlockExpression: false,
+    };
   }
 }
 
@@ -453,13 +510,13 @@ export function buildEvaluateExpression(
     return `(${script.toString()})(${serializedArgs})`;
   }
   const trimmed = script.trim();
-  if (
-    !trimmed.startsWith("(") &&
-    !trimmed.startsWith("async") &&
-    analyzeScript(trimmed).hasTopLevelReturn
-  ) {
+  const analysis = analyzeScript(trimmed);
+  if (!trimmed.startsWith("(") && !trimmed.startsWith("async") && analysis.hasFunctionBodyReturn) {
     const serializedArgs = args.map((a) => serializeEvaluateArg(a)).join(", ");
     return `(function(){ ${trimmed} })(${serializedArgs})`;
+  }
+  if (analysis.objectBlockExpression) {
+    return `(${trimmed.slice(analysis.expressionStart, analysis.expressionEnd)})`;
   }
   return script;
 }
@@ -476,7 +533,7 @@ export function buildEmbeddedEvaluateExpression(
   if (typeof script === "function") return buildEvaluateExpression(script, args);
   const trimmed = script.trim();
   const analysis = analyzeScript(trimmed);
-  if (analysis.hasTopLevelReturn) return buildEvaluateExpression(trimmed, args);
+  if (analysis.hasFunctionBodyReturn) return buildEvaluateExpression(trimmed, args);
   if (analysis.expressionStart >= 0) {
     return trimmed.slice(analysis.expressionStart, analysis.expressionEnd);
   }
@@ -484,8 +541,8 @@ export function buildEmbeddedEvaluateExpression(
   return `(function(){ ${trimmed} })(${serializedArgs})`;
 }
 
-function buildFrameStringInvocation(script: string): string {
-  return `(function(document, window){ return (${buildEmbeddedEvaluateExpression(script)}); })(fDoc, fWin)`;
+function buildFrameStringInvocation(script: string, args: unknown[]): string {
+  return `(function(document, window){ return (${buildEmbeddedEvaluateExpression(script, args)}); })(fDoc, fWin)`;
 }
 
 /**
@@ -503,7 +560,7 @@ export function buildDomFrameEvaluateScript(
   const invoke =
     typeof script === "function"
       ? `(${script.toString()})(fDoc, fWin${serializedArgs ? `, ${serializedArgs}` : ""})`
-      : buildFrameStringInvocation(script);
+      : buildFrameStringInvocation(script, args);
   return `(function(frameSel) {
     ${SHARED_DOM_TRAVERSAL_HELPERS}
     var hits = findAcrossRoots(frameSel, "prefer");
