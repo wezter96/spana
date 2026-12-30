@@ -1023,7 +1023,7 @@ const iosSigningConfigSchema = c.object(() => ({
 
 const bridgeConfigSchema = c.object(() => ({
   enabled: c.boolean().exactOptional(),
-  port: c.number().int().positive().exactOptional(),
+  port: c.number().int().nonnegative().exactOptional(),
   host: c.oneOf(["localhost", "127.0.0.1", "::1"]).exactOptional(),
   url: c.string().min(1).exactOptional(),
   connectTimeout: c.number().positive().exactOptional(),
