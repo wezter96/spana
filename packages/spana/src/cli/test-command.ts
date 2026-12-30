@@ -30,10 +30,21 @@ async function prelaunchEarly(opts: TestCommandOptions, config: ProvConfig, exec
   return speculativelyPrelaunchWebBrowser(config);
 }
 
-async function runTestCommandOnce(opts: TestCommandOptions): Promise<RunTestCommandOnceResult> {
+let watchReloadCounter = 0;
+
+async function runTestCommandOnce(
+  opts: TestCommandOptions,
+  internal?: { watchRerun?: boolean },
+): Promise<RunTestCommandOnceResult> {
   // app.snapshot state lives for one run; watch mode keeps the process between runs.
   const { stateSnapshots } = await import("../api/state-snapshot.js");
   stateSnapshots.clear();
+  let stepReloadKey: string | undefined;
+  if (internal?.watchRerun) {
+    const { globalRegistry } = await import("../gherkin/registry.js");
+    globalRegistry.clear();
+    stepReloadKey = `watch-${Date.now()}-${++watchReloadCounter}`;
+  }
   const runStartedAt = Date.now();
 
   const validationError = validateOptions(opts);
@@ -67,6 +78,7 @@ async function runTestCommandOnce(opts: TestCommandOptions): Promise<RunTestComm
       executionMode,
       resolveFromConfig,
       runStartedAt,
+      ...ifDefined(stepReloadKey, (value) => ({ stepReloadKey: value })),
     });
   }
 
@@ -81,6 +93,7 @@ async function runTestCommandOnce(opts: TestCommandOptions): Promise<RunTestComm
     executionMode,
     resolveFromConfig,
     runStartedAt,
+    ...ifDefined(stepReloadKey, (value) => ({ stepReloadKey: value })),
   });
 }
 
@@ -105,7 +118,7 @@ export async function runTestCommandWithResult(
     onChange: async (changedPaths) => {
       console.log(`\nChange detected:\n${changedPaths.map((path) => `  ${path}`).join("\n")}\n`);
       try {
-        lastResult = await runTestCommandOnce({ ...opts, watch: false });
+        lastResult = await runTestCommandOnce({ ...opts, watch: false }, { watchRerun: true });
       } catch (error) {
         console.log(`Watch rerun failed: ${normalizeErrorMessage(error)}`);
       }

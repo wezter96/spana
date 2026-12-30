@@ -3,6 +3,7 @@ import type { compileFeature as CompileFeatureFn } from "../gherkin/compiler.js"
 import { ifTruthy } from "./compact.js";
 import { readdir, readFile, stat } from "node:fs/promises";
 import { join, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
 import { isRecord } from "./type-guards.js";
 import type { FlowDefinition, FlowSkipCondition } from "../api/flow.js";
 import type { Platform } from "../schemas/selector.js";
@@ -136,21 +137,35 @@ async function loadFeatureFile(filePath: string): Promise<FlowDefinition[]> {
   return compileFeature(source, filePath);
 }
 
+export interface LoadStepFilesOptions {
+  /** When set, bypass the ESM module cache once per key so watch reruns reload step files cleanly. */
+  reloadKey?: string | undefined;
+}
+
 /**
  * Load step definition files so their Given/When/Then registrations
  * are available before feature compilation.
  */
-async function loadStepFile(path: string): Promise<void> {
-  const stepModule: unknown = await import(resolve(path));
+async function loadStepFile(path: string, reloadKey?: string): Promise<void> {
+  const absolute = resolve(path);
+  let specifier = absolute;
+  if (reloadKey !== undefined) {
+    const fileStat = await stat(absolute);
+    specifier = `${pathToFileURL(absolute).href}?spana_reload=${encodeURIComponent(reloadKey)}-${fileStat.mtimeMs}-${fileStat.size}`;
+  }
+  const stepModule: unknown = await import(specifier);
   if (stepModule === null) {
     throw new Error(`Invalid step module: ${path}`);
   }
 }
 
-export async function loadStepFiles(paths: string[]): Promise<void> {
+export async function loadStepFiles(
+  paths: string[],
+  options?: LoadStepFilesOptions,
+): Promise<void> {
   await paths.reduce<Promise<void>>(async (chain, p) => {
     await chain;
-    await loadStepFile(p);
+    await loadStepFile(p, options?.reloadKey);
   }, Promise.resolve());
 }
 

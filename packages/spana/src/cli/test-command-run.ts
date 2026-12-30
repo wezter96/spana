@@ -573,12 +573,14 @@ function buildFlowDiscoveryInput(params: {
   platforms: Platform[];
   resolvedTimingsFile?: string | undefined;
   outputDir: string;
+  stepReloadKey?: string | undefined;
 }): FlowDiscoveryInput {
   return {
     flowDir: params.flowDir,
     flowDirs: params.flowDirs,
     cwd: params.workDir,
     configPath: params.configPath,
+    ...ifDefined(params.stepReloadKey, (value) => ({ stepReloadKey: value })),
     tags: params.opts.tags,
     grep: params.opts.grep,
     grepInvert: params.opts.grepInvert,
@@ -656,6 +658,7 @@ export async function runStandardFlowExecution(params: {
   resolveFromConfig: (p: string) => string;
   runStartedAt: number;
   prelaunchedWeb: PrelaunchedWebBrowser | undefined;
+  stepReloadKey?: string | undefined;
 }): Promise<RunTestCommandOnceResult> {
   const { opts, config, configPath, configDir, executionMode, resolveFromConfig, runStartedAt } =
     params;
@@ -666,6 +669,7 @@ export async function runStandardFlowExecution(params: {
     config,
     ...paths,
     ...ifDefined(configPath, (defined) => ({ configPath: defined })),
+    ...ifDefined(params.stepReloadKey, (defined) => ({ stepReloadKey: defined })),
     platforms,
   });
 

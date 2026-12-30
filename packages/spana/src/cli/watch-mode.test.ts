@@ -1,7 +1,10 @@
 import { afterAll, describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { uncheckedCast } from "../core/unchecked-generic.js";
+import { globalRegistry } from "../gherkin/registry.js";
+import { discoverAndFilterFlows } from "./test-command-discovery.js";
 import {
   collectWatchRoots,
   diffWatchSnapshots,
@@ -124,5 +127,66 @@ describe("watch mode filesystem snapshots", () => {
     rmSync(target);
     const after = await snapshotWatchRoots([root]);
     expect(diffWatchSnapshots(before, after)).toEqual([target]);
+  });
+
+  test("clearing registry and reloading step files drops deleted Gherkin hooks and keeps active steps", async () => {
+    const root = fixture("gherkin-reload");
+    const stepsDir = join(root, "steps");
+    mkdirSync(stepsDir, { recursive: true });
+    const gherkinMod = join(process.cwd(), "packages/spana/src/gherkin/index.ts");
+
+    write(
+      join(root, "smoke.feature"),
+      ["Feature: Watch reload", "  Scenario: runs active step", "    Given an active step"].join(
+        "\n",
+      ),
+    );
+    const logPath = join(root, "events.log");
+    const hookFile = join(stepsDir, "hook.steps.ts");
+    const mainStepsFile = join(stepsDir, "main.steps.ts");
+    write(
+      hookFile,
+      `import { appendFileSync } from "node:fs";
+import { Before } from ${JSON.stringify(gherkinMod)};
+Before(async () => { appendFileSync(${JSON.stringify(logPath)}, "before-hook\\n"); });
+`,
+    );
+    write(
+      mainStepsFile,
+      `import { appendFileSync } from "node:fs";
+import { Given } from ${JSON.stringify(gherkinMod)};
+Given("an active step", async () => { appendFileSync(${JSON.stringify(logPath)}, "active-step\\n"); });
+`,
+    );
+
+    const runDiscoveryAndFlow = async (reloadKey?: string) => {
+      globalRegistry.clear();
+      const found = await discoverAndFilterFlows({
+        flowDir: root,
+        platforms: ["web"],
+        outputDir: join(root, "out"),
+        ...(reloadKey !== undefined ? { stepReloadKey: reloadKey } : {}),
+      });
+      if (!found.ok) throw new Error("expected discovery to succeed");
+      const flow = found.selectedFlows[0];
+      if (!flow) throw new Error("expected one compiled feature scenario");
+      await flow.fn(uncheckedCast({ platform: "web" }));
+    };
+
+    try {
+      await runDiscoveryAndFlow();
+      expect(readFileSync(logPath, "utf8").trim().split("\n")).toEqual([
+        "before-hook",
+        "active-step",
+      ]);
+
+      write(logPath, "");
+      rmSync(hookFile);
+
+      await runDiscoveryAndFlow("watch-1");
+      expect(readFileSync(logPath, "utf8").trim().split("\n")).toEqual(["active-step"]);
+    } finally {
+      globalRegistry.clear();
+    }
   });
 });
