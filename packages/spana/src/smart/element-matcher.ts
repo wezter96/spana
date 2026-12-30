@@ -126,7 +126,9 @@ interface CompiledTextSpec {
 }
 
 function compileTextSpec(spec: unknown, exact?: boolean): CompiledTextSpec {
-  if (Predicate.isRegExp(spec)) return { regex: spec, exact: Boolean(exact) };
+  if (Predicate.isRegExp(spec)) {
+    return { regex: new RegExp(spec.source, spec.flags), exact: Boolean(exact) };
+  }
   if (typeof spec !== "string") return { exact: Boolean(exact), never: true };
   const norm = normalizeWs(spec);
   return { needle: exact ? norm : norm.toLowerCase(), exact: Boolean(exact) };
@@ -136,6 +138,7 @@ function matchCompiledTextSpec(actual: string, compiled: CompiledTextSpec): bool
   if (compiled.never) return false;
   const normActual = normalizeWs(actual);
   if (compiled.regex) {
+    compiled.regex.lastIndex = 0;
     return compiled.regex.test(actual) || compiled.regex.test(normActual);
   }
   return compiled.exact
