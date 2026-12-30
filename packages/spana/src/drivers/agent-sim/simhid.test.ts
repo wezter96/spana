@@ -1,6 +1,7 @@
 import { runEffectPromise } from "../../effect/runtime.js";
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { rejectionOf } from "../../testing/rejection-of.js";
 import { createServer, type Server } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -132,6 +133,28 @@ describe("SimHidSocketClient", () => {
     expect(receivedLines.some((l) => l.startsWith("touch2 up "))).toBe(true);
     expect(receivedLines).toContain("button home down");
     expect(receivedLines).toContain("button home up");
+  });
+
+  test("rejects non-finite gesture input before writing to simhid.sock", async () => {
+    receivedLines.length = 0;
+    const client = new SimHidSocketClient(socketPath);
+    try {
+      expect(await rejectionOf(client.tap(Number.NaN, 400, 400, 800))).toContain("finite");
+      expect(await rejectionOf(client.tap(200, Infinity, 400, 800))).toContain("finite");
+      expect(await rejectionOf(client.tap(200, 400, 0, 800))).toContain("positive");
+      expect(await rejectionOf(client.swipe(200, 600, 200, Number.NaN, 60, 400, 800))).toContain(
+        "finite",
+      );
+      expect(await rejectionOf(client.swipe(200, 600, 200, 200, Infinity, 400, 800))).toContain(
+        "finite",
+      );
+      expect(await rejectionOf(client.pinch(200, 400, Number.NaN, 20, 60, 400, 800))).toContain(
+        "finite",
+      );
+      expect(receivedLines).toEqual([]);
+    } finally {
+      client.close();
+    }
   });
 
   test("agent-sim driver routes taps directly to simhid.sock without invoking the CLI", async () => {

@@ -139,6 +139,20 @@ export function resolveSimHidSocketPath(deviceName?: string, dataDir?: string): 
  * Eliminates per-step `agent-sim` CLI process spawn overhead for taps, swipes, long-presses,
  * pinches, and hardware buttons on Linux iOS Simulators.
  */
+function finiteSimHidValue(value: number): number {
+  if (!Number.isFinite(value)) {
+    throw new Error("simhid gesture coordinates and durations must be finite");
+  }
+  return value;
+}
+
+function finitePositiveSimHidValue(value: number): number {
+  if (!Number.isFinite(value) || value <= 0) {
+    throw new Error("simhid screen dimensions must be finite positive values");
+  }
+  return value;
+}
+
 export class SimHidSocketClient {
   private socketPath: string;
   private sock: Socket | null = null;
@@ -196,6 +210,11 @@ export class SimHidSocketClient {
     screenHeight: number,
     opts?: { holdMs?: number; orientation?: AgentSimOrientation },
   ): Promise<void> {
+    finiteSimHidValue(x);
+    finiteSimHidValue(y);
+    finitePositiveSimHidValue(screenWidth);
+    finitePositiveSimHidValue(screenHeight);
+    if (opts?.holdMs !== undefined) finiteSimHidValue(opts.holdMs);
     const [rx, ry] = uprightToPanelRatio(x, y, screenWidth, screenHeight, opts?.orientation);
     const holdMs = Math.max(15, opts?.holdMs ?? DEFAULT_TAP_HOLD_MS);
     await this.sendLine(`touch down ${rx.toFixed(5)} ${ry.toFixed(5)} ${edgeTag(rx, ry)}`);
@@ -213,6 +232,13 @@ export class SimHidSocketClient {
     screenHeight: number,
     orientation?: AgentSimOrientation,
   ): Promise<void> {
+    finiteSimHidValue(fromX);
+    finiteSimHidValue(fromY);
+    finiteSimHidValue(toX);
+    finiteSimHidValue(toY);
+    finiteSimHidValue(durationMs);
+    finitePositiveSimHidValue(screenWidth);
+    finitePositiveSimHidValue(screenHeight);
     const dur = Math.max(50, durationMs);
     const steps = Math.max(4, Math.min(60, Math.round(dur / 16)));
     const stepDelay = dur / steps;
@@ -242,6 +268,13 @@ export class SimHidSocketClient {
     screenHeight: number,
     orientation?: AgentSimOrientation,
   ): Promise<void> {
+    finiteSimHidValue(cx);
+    finiteSimHidValue(cy);
+    finiteSimHidValue(r1);
+    finiteSimHidValue(r2);
+    finiteSimHidValue(durationMs);
+    finitePositiveSimHidValue(screenWidth);
+    finitePositiveSimHidValue(screenHeight);
     const dur = Math.max(50, durationMs);
     const steps = Math.max(4, Math.min(60, Math.round(dur / 16)));
     const stepDelay = dur / steps;
