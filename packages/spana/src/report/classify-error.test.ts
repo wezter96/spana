@@ -174,6 +174,13 @@ describe("classifyError", () => {
     }
   });
 
+  it("does not treat hyphens inside selector text as timeout evidence", () => {
+    const result = classifyError(
+      new Error('Element matching text "session-timeout" was not found'),
+    );
+    expect(result.category).toBe("element-not-found");
+  });
+
   it("classifies transport loss uniformly across browser, desktop, and mobile driver transports", () => {
     const cases = [
       ["cdp", "CDP WebSocket closed"],

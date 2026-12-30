@@ -330,7 +330,7 @@ const tagOnlyRules: readonly PatternRule[] = [
 /** Heuristic fallback rules for errors that aren't Effect TaggedErrors. */
 const heuristicRules: readonly PatternRule[] = [
   {
-    pattern: /timed? ?out|timeout/i,
+    pattern: /(^|[^A-Za-z-])(?:timed? ?out|timeout)(?![A-Za-z-])/i,
     category: "timeout",
     suggestion:
       "The operation timed out. Try increasing `defaults.waitTimeout` in spana.config.ts.",
