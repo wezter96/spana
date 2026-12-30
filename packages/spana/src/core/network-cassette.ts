@@ -71,8 +71,10 @@ function parseCassetteEntriesFromJson(jsonText: string): CassetteEntry[] {
     const parsed = Schema.decodeUnknownOption(RawCassetteEntrySchema)(item);
     if (Option.isNone(parsed)) continue;
     const entry = parsed.value;
+    if (!Number.isSafeInteger(entry.n) || entry.n < 0) continue;
+    if (!Number.isSafeInteger(entry.status) || entry.status < 100 || entry.status > 999) continue;
     out.push({
-      key: entry.key,
+      key: normalizePersistedCassetteKey(entry.key),
       n: entry.n,
       status: entry.status,
       headers: { ...entry.headers },
@@ -124,6 +126,15 @@ function buildRequestKey(method: string, url: string, postData: string | undefin
   const body = postData ?? "";
   const bodyHash = body ? createHash("sha256").update(body).digest("hex").slice(0, 12) : "";
   return `${method.toUpperCase()} ${url} ${bodyHash}`;
+}
+
+/** Persisted keys are opaque because request URLs can carry credentials or query tokens. */
+function persistCassetteKey(key: string): string {
+  return createHash("sha256").update(key).digest("hex");
+}
+
+function normalizePersistedCassetteKey(key: string): string {
+  return /^[0-9a-f]{64}$/.test(key) ? key : persistCassetteKey(key);
 }
 
 function toMockResponse(hit: CassetteEntry): BrowserMockResponse {
@@ -215,7 +226,8 @@ export async function attachNetworkCassette(
   const handler: BrowserRouteHandler = async (route) => {
     const req = route.request();
     if (!isCassetteResourceType(req.resourceType)) return route.fallback();
-    const key = buildRequestKey(req.method, req.url, req.postData() ?? undefined);
+    const logicalKey = buildRequestKey(req.method, req.url, req.postData() ?? undefined);
+    const key = persistCassetteKey(logicalKey);
     const n = seen.get(key) ?? 0;
     seen.set(key, n + 1);
 
@@ -226,7 +238,7 @@ export async function attachNetworkCassette(
       return route.fulfill(toMockResponse(hit));
     }
     if (config.mode === "replay") {
-      stats.missed.push(key);
+      stats.missed.push(logicalKey);
       return route.abort("failed");
     }
     return recordAndFulfillRoute(route, key, n, recorded, stats);
