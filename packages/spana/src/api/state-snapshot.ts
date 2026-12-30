@@ -23,39 +23,54 @@ export interface StateSnapshot {
 }
 
 // Shared by capture and restore: a tagged JSON encoding for structured-clone values.
-const CODEC = `
+export const STATE_SNAPSHOT_CODEC = `
+  const encoding = new WeakSet();
   const enc = (v) => {
     if (v === undefined) return { __s: "u" };
+    if (typeof v === "bigint") return { __s: "bi", v: String(v) };
     if (v === null || typeof v !== "object") {
       return typeof v === "number" && !Number.isFinite(v) ? { __s: "n", v: String(v) } : v;
     }
-    if (v instanceof Date) return { __s: "d", v: v.toISOString() };
-    if (typeof Blob !== "undefined" && v instanceof Blob) {
-      throw new Error("app.snapshot(): an IndexedDB value is a Blob or File, which cannot be saved");
+    if (encoding.has(v)) {
+      throw new Error("app.snapshot(): an IndexedDB value is cyclic and cannot be saved");
     }
-    if (v instanceof ArrayBuffer) return { __s: "ab", v: Array.from(new Uint8Array(v)) };
-    if (ArrayBuffer.isView(v)) {
-      return { __s: "ta", t: v.constructor.name, v: Array.from(new Uint8Array(v.buffer, v.byteOffset, v.byteLength)) };
+    encoding.add(v);
+    try {
+      if (v instanceof Date) return { __s: "d", v: String(v.getTime()) };
+      if (v instanceof RegExp) return { __s: "re", v: [v.source, v.flags] };
+      if (typeof Blob !== "undefined" && v instanceof Blob) {
+        throw new Error("app.snapshot(): an IndexedDB value is a Blob or File, which cannot be saved");
+      }
+      if (v instanceof ArrayBuffer) return { __s: "ab", v: Array.from(new Uint8Array(v)) };
+      if (ArrayBuffer.isView(v)) {
+        return { __s: "ta", t: v.constructor.name, v: Array.from(new Uint8Array(v.buffer, v.byteOffset, v.byteLength)) };
+      }
+      if (v instanceof Map) return { __s: "m", v: Array.from(v, ([k, x]) => [enc(k), enc(x)]) };
+      if (v instanceof Set) return { __s: "set", v: Array.from(v, enc) };
+      if (Array.isArray(v)) return v.map(enc);
+      const o = {};
+      for (const k of Object.keys(v)) {
+        Object.defineProperty(o, k, { value: enc(v[k]), enumerable: true, writable: true, configurable: true });
+      }
+      return { __s: "o", v: o };
+    } finally {
+      encoding.delete(v);
     }
-    if (v instanceof Map) return { __s: "m", v: Array.from(v, ([k, x]) => [enc(k), enc(x)]) };
-    if (v instanceof Set) return { __s: "set", v: Array.from(v, enc) };
-    if (Array.isArray(v)) return v.map(enc);
-    const o = {};
-    for (const k of Object.keys(v)) o[k] = enc(v[k]);
-    return { __s: "o", v: o };
   };
   const dec = (v) => {
     if (v === null || typeof v !== "object") return v;
     if (Array.isArray(v)) return v.map(dec);
     switch (v.__s) {
       case "u": return undefined;
+      case "bi": return BigInt(v.v);
       case "n": return Number(v.v);
-      case "d": return new Date(v.v);
+      case "d": { const time = Number(v.v); return new Date(Number.isNaN(time) && v.v !== "NaN" ? v.v : time); }
+      case "re": return new RegExp(v.v[0], v.v[1]);
       case "ab": return new Uint8Array(v.v).buffer;
       case "ta": { const b = new Uint8Array(v.v).buffer; const C = globalThis[v.t] || Uint8Array; return C === DataView ? new DataView(b) : new C(b); }
       case "m": return new Map(v.v.map(([k, x]) => [dec(k), dec(x)]));
       case "set": return new Set(v.v.map(dec));
-      case "o": { const o = {}; for (const k of Object.keys(v.v)) o[k] = dec(v.v[k]); return o; }
+      case "o": { const o = {}; for (const k of Object.keys(v.v)) Object.defineProperty(o, k, { value: dec(v.v[k]), enumerable: true, writable: true, configurable: true }); return o; }
       default: return v;
     }
   };
@@ -63,8 +78,8 @@ const CODEC = `
 `;
 
 export const CAPTURE_STATE_SCRIPT = `(async () => {
-  ${CODEC}
-  const dump = (s) => { const o = {}; for (let i = 0; i < s.length; i++) { const k = s.key(i); o[k] = s.getItem(k); } return o; };
+  ${STATE_SNAPSHOT_CODEC}
+  const dump = (s) => { const o = {}; for (let i = 0; i < s.length; i++) { const k = s.key(i); Object.defineProperty(o, k, { value: s.getItem(k), enumerable: true, writable: true, configurable: true }); } return o; };
   const dbs = [];
   const infos = indexedDB.databases ? await indexedDB.databases() : [];
   for (const info of infos) {
@@ -96,8 +111,9 @@ export const CAPTURE_STATE_SCRIPT = `(async () => {
 export function buildRestoreStateScript(snapshot: StateSnapshot): string {
   // Only origin storage belongs in the page. Cookies and credentials use driver APIs.
   const { origin, localStorage, sessionStorage, indexedDB } = snapshot;
+  const payloadJson = JSON.stringify({ origin, localStorage, sessionStorage, indexedDB });
   return `(async (s) => {
-  ${CODEC}
+  ${STATE_SNAPSHOT_CODEC}
   if (location.origin !== s.origin) throw new Error("app.snapshot(): the page is on " + location.origin + ", the snapshot is for " + s.origin);
   localStorage.clear();
   for (const k of Object.keys(s.localStorage)) localStorage.setItem(k, s.localStorage[k]);
@@ -130,7 +146,7 @@ export function buildRestoreStateScript(snapshot: StateSnapshot): string {
     db.close();
   }
   return true;
-})(${JSON.stringify({ origin, localStorage, sessionStorage, indexedDB })})`;
+})(JSON.parse(${JSON.stringify(payloadJson)}))`;
 }
 
 /** Empty this origin's localStorage, sessionStorage and IndexedDB (before setup runs again). */
