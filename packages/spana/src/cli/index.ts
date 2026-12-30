@@ -204,7 +204,7 @@ if (command === "test") {
       configPath = next;
       i++;
     } else if (arg === "--retries" && next) {
-      retries = parseInt(next, 10);
+      retries = Number(next);
       i++;
     } else if (arg === "--device" && next) {
       device = next;
@@ -262,7 +262,7 @@ if (command === "test") {
       writeTimingsFile = next;
       i++;
     } else if (arg === "--bail" && next) {
-      bail = Number.parseInt(next, 10);
+      bail = Number(next);
       i++;
       if (!Number.isInteger(bail) || bail < 1) {
         console.log("Invalid --bail value. Use --bail <n> with n >= 1.");
@@ -275,10 +275,10 @@ if (command === "test") {
     } else if (arg === "--parallel") {
       parallel = true;
     } else if (arg === "--workers" && next) {
-      workers = parseInt(next, 10);
+      workers = Number(next);
       i++;
     } else if (arg === "--processes" && next) {
-      processes = parseInt(next, 10);
+      processes = Number(next);
       i++;
     } else if (arg === "--max-contexts-per-browser" && next) {
       maxContextsPerBrowser = Number(next);

@@ -211,6 +211,12 @@ function validateDriverAndBrowser(opts: TestCommandOptions): string | null {
 }
 
 function validateNumericOptions(opts: TestCommandOptions): string | null {
+  if (opts.workers !== undefined && !isPositiveInteger(opts.workers)) {
+    return "Invalid --workers value. Use a positive integer.";
+  }
+  if (opts.retries !== undefined && !(Number.isInteger(opts.retries) && opts.retries >= 0)) {
+    return "Invalid --retries value. Use a non-negative integer.";
+  }
   if (opts.processes !== undefined && !isPositiveInteger(opts.processes)) {
     return "Invalid --processes value. Use a positive integer.";
   }
