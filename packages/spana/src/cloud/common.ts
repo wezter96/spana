@@ -141,8 +141,12 @@ export async function uploadMultipartJson(options: {
   return json;
 }
 
+function hasProcessExited(child: ChildProcess): boolean {
+  return child.exitCode !== null || child.signalCode !== null;
+}
+
 async function waitForExit(child: ChildProcess, timeoutMs: number): Promise<boolean> {
-  if (child.exitCode !== null) {
+  if (hasProcessExited(child)) {
     return true;
   }
 
@@ -169,7 +173,7 @@ async function waitForExit(child: ChildProcess, timeoutMs: number): Promise<bool
 }
 
 async function stopManagedProcess(child: ChildProcess, label: string): Promise<void> {
-  if (child.exitCode !== null) {
+  if (hasProcessExited(child)) {
     return;
   }
 
