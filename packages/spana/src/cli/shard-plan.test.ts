@@ -148,6 +148,18 @@ describe("heterogeneous shard machines", () => {
     }
   });
 
+  test("preserves exact weighted placement ties for ordinary timing hints", () => {
+    const partitions = planShards(
+      ["10", "5", "3a", "3b"],
+      { current: 1, total: 2, weights: [1, 3] },
+      {
+        durationHintsMs: { "10": 10_000, "5": 5_000, "3a": 3_000, "3b": 3_000 },
+        getName: (name) => name,
+      },
+    );
+    expect(partitions).toEqual([["5"], ["10", "3a", "3b"]]);
+  });
+
   test("keeps unknown-flow fallback costs finite when timing hints are extreme", () => {
     const partitions = planShards(
       ["a", "b", "c", "d"],

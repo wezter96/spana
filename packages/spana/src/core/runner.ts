@@ -315,15 +315,20 @@ function buildShardJobs<T>(items: T[], options?: BalancedShardOptions<T>) {
   const hints = options?.durationHintsMs ?? {};
   const known = Object.values(hints).filter((value) => Number.isFinite(value) && value > 0);
   let fallback = 1000;
-  if (known.length) {
+  const sortedKnown = known.toSorted((a, b) => a - b);
+  if (sortedKnown.length) {
     let mean = 0;
     let count = 0;
-    for (const value of known.toSorted((a, b) => a - b)) {
+    for (const value of sortedKnown) {
       count++;
       mean += (value - mean) / count;
     }
     fallback = mean;
   }
+  // Keep ordinary timings in their original units so exact weighted placement ties do not depend
+  // on an extra division. Scale only when a worst-case serial group could overflow finite costs.
+  const maxKnown = sortedKnown.at(-1) ?? 0;
+  const costScale = maxKnown > Number.MAX_VALUE / Math.max(1, items.length) ? fallback : 1;
   const groups = new Map<string, ShardJob>();
   const jobs: ShardJob[] = [];
   for (const [index, item] of items.entries()) {
@@ -336,10 +341,10 @@ function buildShardJobs<T>(items: T[], options?: BalancedShardOptions<T>) {
       if (group) groups.set(group, job);
     }
     job.indices.push(index);
-    // Costs are unitless multiples of the fallback duration: dividing before summing keeps
-    // extreme finite timings (and large serial groups) from overflowing into Infinity.
     job.cost +=
-      duration !== undefined && Number.isFinite(duration) && duration > 0 ? duration / fallback : 1;
+      duration !== undefined && Number.isFinite(duration) && duration > 0
+        ? duration / costScale
+        : fallback / costScale;
   }
   return { jobs, timed: known.length > 0 && Boolean(options?.getName) };
 }
