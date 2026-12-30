@@ -446,7 +446,10 @@ export function stringMatcherToCdpUrlPattern(matcher: string): string {
 }
 
 export function matchUrl(matcher: BrowserRouteMatcher, url: string): boolean {
-  if (Predicate.isRegExp(matcher)) return matcher.test(url);
+  if (Predicate.isRegExp(matcher)) {
+    if (!matcher.global && !matcher.sticky) return matcher.test(url);
+    return new RegExp(matcher.source, matcher.flags).test(url);
+  }
   if (matcher.includes("*")) return getCachedUrlGlobRegex(matcher).test(url);
   return url.includes(matcher);
 }
@@ -876,7 +879,8 @@ export function resolveMouseInputArgs(
     targetY,
     button,
     mask: resolveMouseButtonMask(button),
-    hasExplicitCoords: typeof x === "number" && typeof y === "number",
+    hasExplicitCoords:
+      typeof x === "number" && typeof y === "number" && Number.isFinite(x) && Number.isFinite(y),
   };
 }
 
