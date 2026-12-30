@@ -67,14 +67,21 @@ function parseCassetteEntriesFromJson(jsonText: string): CassetteEntry[] {
   if (!decoded.entries) return [];
 
   const out: CassetteEntry[] = [];
+  const corruptKeys = new Set<string>();
   for (const item of decoded.entries) {
     const parsed = Schema.decodeUnknownOption(RawCassetteEntrySchema)(item);
     if (Option.isNone(parsed)) continue;
     const entry = parsed.value;
-    if (!Number.isSafeInteger(entry.n) || entry.n < 0) continue;
-    if (!Number.isSafeInteger(entry.status) || entry.status < 100 || entry.status > 999) continue;
+    const key = normalizePersistedCassetteKey(entry.key);
+    const validOccurrence = Number.isSafeInteger(entry.n) && entry.n >= 0;
+    const validStatus =
+      Number.isSafeInteger(entry.status) && entry.status >= 100 && entry.status <= 999;
+    if (!validOccurrence || !validStatus) {
+      corruptKeys.add(key);
+      continue;
+    }
     out.push({
-      key: normalizePersistedCassetteKey(entry.key),
+      key,
       n: entry.n,
       status: entry.status,
       headers: { ...entry.headers },
@@ -82,7 +89,7 @@ function parseCassetteEntriesFromJson(jsonText: string): CassetteEntry[] {
       ...ifDefined(entry.base64, (base64) => ({ base64 })),
     });
   }
-  return out;
+  return out.filter((entry) => !corruptKeys.has(entry.key));
 }
 
 const TEXT_TYPE = /json|text|xml|javascript|x-www-form-urlencoded|graphql/i;

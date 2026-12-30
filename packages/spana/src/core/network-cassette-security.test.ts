@@ -160,7 +160,7 @@ test("legacy raw-key cassettes still replay after keys are hashed", async () => 
   }
 });
 
-test("corrupt cassette entry counts and statuses do not replay", async () => {
+test("corrupt cassette entries poison their request key", async () => {
   const tmp = tempCassetteDir();
   try {
     const url = "https://example.test/api";
@@ -169,8 +169,8 @@ test("corrupt cassette entry counts and statuses do not replay", async () => {
       JSON.stringify({
         version: 1,
         entries: [
-          { key: `GET ${url} `, n: -1, status: 200, headers: {}, body: "negative" },
           { key: `GET ${url} `, n: 0, status: 99, headers: {}, body: "bad-status" },
+          { key: `GET ${url} `, n: 1, status: 200, headers: {}, body: "later-valid" },
         ],
       }),
     );
@@ -184,6 +184,38 @@ test("corrupt cassette entry counts and statuses do not replay", async () => {
     await harness.handler()(exchange.route);
     expect(exchange.fulfilled).toHaveLength(0);
     expect(exchange.aborted).toEqual(["failed"]);
+  } finally {
+    tmp.cleanup();
+  }
+});
+
+test("auto mode replaces a poisoned request key instead of replaying a later response", async () => {
+  const tmp = tempCassetteDir();
+  try {
+    const url = "https://example.test/api";
+    writeFileSync(
+      cassetteFilePath(tmp.dir, "flow"),
+      JSON.stringify({
+        version: 1,
+        entries: [
+          { key: `GET ${url} `, n: 0, status: 99, headers: {}, body: "bad-status" },
+          { key: `GET ${url} `, n: 1, status: 200, headers: {}, body: "later-valid" },
+        ],
+      }),
+    );
+    const harness = cassetteHarness();
+    const cassette = await attachNetworkCassette(
+      harness.app,
+      { mode: "auto", match: "**/*", dir: tmp.dir },
+      "flow",
+    );
+    const exchange = fakeRoute(url, "replacement");
+    await harness.handler()(exchange.route);
+    expect(exchange.fulfilled[0]?.body).toBe("replacement");
+    cassette.save();
+    const raw = readFileSync(cassetteFilePath(tmp.dir, "flow"), "utf8");
+    expect(raw).toContain("replacement");
+    expect(raw).not.toContain("later-valid");
   } finally {
     tmp.cleanup();
   }
