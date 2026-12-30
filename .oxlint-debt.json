@@ -2,5 +2,5 @@
   "$schema": "./node_modules/oxlint/configuration_schema.json",
   "extends": ["./.oxlintrc.json"],
   "rules": {},
-  "ignorePatterns": ["apps/web/src/routeTree.gen.ts", "tools/oxlint/anti-slop/**"]
+  "ignorePatterns": ["apps/web/src/routeTree.gen.ts", "tools/oxlint/anti-slop/**", "videos/**"]
 }
