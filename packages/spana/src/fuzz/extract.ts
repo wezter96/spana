@@ -40,16 +40,22 @@ const DEFAULT_HISTORY_LIMIT = 32;
  */
 export class ExtractorCell<T, S = FuzzStateSnapshot> {
   private readonly fallback: CellRuntime<T> = emptyCellRuntime();
-  private active: CellRuntime<T> | null = null;
+  private readonly activeRuntimes: Array<CellRuntime<T>> = [];
 
   constructor(
     readonly name: string,
     readonly query: (state: S) => T,
     readonly historyLimit: number = DEFAULT_HISTORY_LIMIT,
-  ) {}
+  ) {
+    if (!Number.isSafeInteger(historyLimit) || historyLimit < 1) {
+      throw new RangeError(
+        `Extractor historyLimit must be a positive integer, got ${String(historyLimit)}`,
+      );
+    }
+  }
 
   private runtime(): CellRuntime<T> {
-    return this.active ?? this.fallback;
+    return this.activeRuntimes[this.activeRuntimes.length - 1] ?? this.fallback;
   }
 
   /** Current extracted value (throws if read before the first snapshot). */
@@ -78,12 +84,12 @@ export class ExtractorCell<T, S = FuzzStateSnapshot> {
 
   /** @internal */
   bind(runtime: CellRuntime<T>): void {
-    this.active = runtime;
+    this.activeRuntimes.push(runtime);
   }
 
   /** @internal */
   unbind(): void {
-    this.active = null;
+    this.activeRuntimes.pop();
   }
 
   /** @internal */
