@@ -220,3 +220,32 @@ test("auto mode replaces a poisoned request key instead of replaying a later res
     tmp.cleanup();
   }
 });
+
+test("auto saves preserve valid responses for an unvisited corrupt key", async () => {
+  const tmp = tempCassetteDir();
+  try {
+    const poisonedUrl = "https://example.test/poisoned";
+    writeFileSync(
+      cassetteFilePath(tmp.dir, "flow"),
+      JSON.stringify({
+        version: 1,
+        entries: [
+          { key: `GET ${poisonedUrl} `, n: 0, status: 99, headers: {}, body: "bad-status" },
+          { key: `GET ${poisonedUrl} `, n: 1, status: 200, headers: {}, body: "still-valid" },
+        ],
+      }),
+    );
+    const harness = cassetteHarness();
+    const cassette = await attachNetworkCassette(
+      harness.app,
+      { mode: "auto", match: "**/*", dir: tmp.dir },
+      "flow",
+    );
+    await harness.handler()(fakeRoute("https://example.test/unrelated").route);
+    cassette.save();
+    const raw = readFileSync(cassetteFilePath(tmp.dir, "flow"), "utf8");
+    expect(raw).toContain("still-valid");
+  } finally {
+    tmp.cleanup();
+  }
+});

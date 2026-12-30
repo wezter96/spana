@@ -62,11 +62,19 @@ const RawCassetteEntrySchema = Schema.Struct({
   base64: Schema.optional(Schema.Boolean),
 });
 
-function parseCassetteEntriesFromJson(jsonText: string): CassetteEntry[] {
-  const decoded = Schema.decodeSync(RawCassetteFileSchema)(jsonText);
-  if (!decoded.entries) return [];
+interface ParsedCassetteEntries {
+  /** Valid entries worth preserving when auto mode saves unrelated recordings. */
+  entries: CassetteEntry[];
+  /** Entries safe to serve; a corrupt entry poisons every response for its request key. */
+  replayEntries: CassetteEntry[];
+  corruptKeys: ReadonlySet<string>;
+}
 
-  const out: CassetteEntry[] = [];
+function parseCassetteEntriesFromJson(jsonText: string): ParsedCassetteEntries {
+  const decoded = Schema.decodeSync(RawCassetteFileSchema)(jsonText);
+  if (!decoded.entries) return { entries: [], replayEntries: [], corruptKeys: new Set() };
+
+  const entries: CassetteEntry[] = [];
   const corruptKeys = new Set<string>();
   for (const item of decoded.entries) {
     const parsed = Schema.decodeUnknownOption(RawCassetteEntrySchema)(item);
@@ -80,7 +88,7 @@ function parseCassetteEntriesFromJson(jsonText: string): CassetteEntry[] {
       corruptKeys.add(key);
       continue;
     }
-    out.push({
+    entries.push({
       key,
       n: entry.n,
       status: entry.status,
@@ -89,7 +97,11 @@ function parseCassetteEntriesFromJson(jsonText: string): CassetteEntry[] {
       ...ifDefined(entry.base64, (base64) => ({ base64 })),
     });
   }
-  return out.filter((entry) => !corruptKeys.has(entry.key));
+  return {
+    entries,
+    replayEntries: entries.filter((entry) => !corruptKeys.has(entry.key)),
+    corruptKeys,
+  };
 }
 
 const TEXT_TYPE = /json|text|xml|javascript|x-www-form-urlencoded|graphql/i;
@@ -221,13 +233,15 @@ export async function attachNetworkCassette(
 ): Promise<AttachedCassette> {
   const dir = resolve(cwd, config.dir ?? ".spana/network-cassettes");
   const path = cassettePath(dir, flowKey);
-  const existing: CassetteEntry[] =
+  const parsedCassette =
     config.mode !== "record" && existsSync(path)
       ? parseCassetteEntriesFromJson(readFileSync(path, "utf8"))
-      : [];
-  const byKey = indexEntriesByKey(existing);
+      : { entries: [], replayEntries: [], corruptKeys: new Set<string>() };
+  const existing = parsedCassette.entries;
+  const byKey = indexEntriesByKey(parsedCassette.replayEntries);
   const seen = new Map<string, number>();
   const recorded: CassetteEntry[] = [];
+  const replacedCorruptKeys = new Set<string>();
   const stats: AttachedCassette["stats"] = { replayed: 0, recorded: 0, missed: [] };
 
   const handler: BrowserRouteHandler = async (route) => {
@@ -248,7 +262,9 @@ export async function attachNetworkCassette(
       stats.missed.push(logicalKey);
       return route.abort("failed");
     }
-    return recordAndFulfillRoute(route, key, n, recorded, stats);
+    await recordAndFulfillRoute(route, key, n, recorded, stats);
+    if (parsedCassette.corruptKeys.has(key)) replacedCorruptKeys.add(key);
+    return;
   };
   await app.route(config.match, handler);
 
@@ -257,7 +273,8 @@ export async function attachNetworkCassette(
     detach: () => app.unroute(config.match, handler).catch(() => undefined),
     save() {
       if (config.mode === "replay" || stats.recorded === 0) return;
-      const merged = config.mode === "record" ? recorded : [...existing, ...recorded];
+      const preservedExisting = existing.filter((entry) => !replacedCorruptKeys.has(entry.key));
+      const merged = config.mode === "record" ? recorded : [...preservedExisting, ...recorded];
       mkdirSync(dir, { recursive: true });
       const file: CassetteFile = { version: 1, entries: merged };
       writeFileSync(path, `${JSON.stringify(file, null, 1)}\n`, "utf8");
