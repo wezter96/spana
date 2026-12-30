@@ -27,4 +27,30 @@ describe("fuzz action trees", () => {
         .sample(createRng(1)),
     ).toThrow("cyclic action tree");
   });
+
+  test("mapping uses the branch snapshot from the current draw", () => {
+    const first: [number, Tree<string>] = [1, leaf("first")];
+    const second: [number, Tree<string>] = [1, leaf("second")];
+    const branches: Array<[number, Tree<string>]> = [first, second];
+    const tree = branch(branches);
+    let appendLate = true;
+    const mapped = actions(() => tree).map((value) => {
+      if (value === "first") {
+        second[0] = 0;
+        if (appendLate) {
+          branches.push([1, leaf("late")]);
+          appendLate = false;
+        }
+      }
+      return value;
+    });
+    const drawn = mapped.generate();
+    if (!("branches" in drawn)) throw new Error("expected branches");
+    expect(drawn.branches.map(([weight]) => weight)).toEqual([1, 1]);
+    expect(drawn.branches).toHaveLength(2);
+
+    const nextDraw = mapped.generate();
+    if (!("branches" in nextDraw)) throw new Error("expected branches");
+    expect(nextDraw.branches).toHaveLength(3);
+  });
 });

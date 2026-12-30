@@ -160,14 +160,25 @@ function sampleTree<A>(tree: Tree<A>, rng: SeededRng): A | undefined {
 
 interface FlatMapFrame<A, B> {
   readonly tree: Tree<A>;
+  readonly branches: readonly (readonly [number, Tree<A>])[];
   nextIndex: number;
   readonly mapped: Array<Tree<B>>;
+}
+
+function flatMapFrameFor<A, B>(tree: Tree<A>): FlatMapFrame<A, B> {
+  return {
+    tree,
+    branches:
+      "value" in tree ? [] : tree.branches.map(([weight, subtree]) => [weight, subtree] as const),
+    nextIndex: 0,
+    mapped: [],
+  };
 }
 
 function flatMapTree<A, B>(tree: Tree<A>, fn: (value: A) => Tree<B>): Tree<B> {
   if ("value" in tree) return fn(tree.value);
   const visiting = new Set<Tree<A>>();
-  const stack: FlatMapFrame<A, B>[] = [{ tree, nextIndex: 0, mapped: [] }];
+  const stack: FlatMapFrame<A, B>[] = [flatMapFrameFor(tree)];
   let result: Tree<B> | undefined;
   const complete = (value: Tree<B>): void => {
     stack.pop();
@@ -190,15 +201,15 @@ function flatMapTree<A, B>(tree: Tree<A>, fn: (value: A) => Tree<B>): Tree<B> {
       }
       visiting.add(current);
     }
-    if (frame.nextIndex < current.branches.length) {
-      const branchEntry = current.branches[frame.nextIndex];
+    if (frame.nextIndex < frame.branches.length) {
+      const branchEntry = frame.branches[frame.nextIndex];
       frame.nextIndex++;
-      if (branchEntry) stack.push({ tree: branchEntry[1], nextIndex: 0, mapped: [] });
+      if (branchEntry) stack.push(flatMapFrameFor(branchEntry[1]));
       continue;
     }
     visiting.delete(current);
     complete({
-      branches: current.branches.map(([weight], index) => {
+      branches: frame.branches.map(([weight], index) => {
         const mapped = frame.mapped[index];
         return [weight, mapped ?? { branches: [] }] as const;
       }),
