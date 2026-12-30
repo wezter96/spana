@@ -79,6 +79,15 @@ function isInternalFrame(file: string): boolean {
   return INTERNAL_FRAME_PATTERNS.some((re) => re.test(normalized));
 }
 
+function matchesPreferredFile(file: string, preferredFile: string): boolean {
+  if (file === preferredFile) return true;
+  const normalizedFile = file.replaceAll("\\", "/");
+  const normalizedPreferred = preferredFile.replaceAll("\\", "/");
+  return (
+    normalizedFile === normalizedPreferred || normalizedFile.endsWith(`/${normalizedPreferred}`)
+  );
+}
+
 function pickRelevantFrame(
   frames: readonly ParsedStackFrame[],
   preferredFile?: string,
@@ -86,11 +95,7 @@ function pickRelevantFrame(
   const normalizedPreferred = preferredFile ? normalizeStackFile(preferredFile) : undefined;
   // 1. Prefer exact match to the failing flow file
   const exact = normalizedPreferred
-    ? frames.find(
-        (f) =>
-          (f.file === normalizedPreferred || f.file.endsWith(normalizedPreferred)) &&
-          existsSync(f.file),
-      )
+    ? frames.find((f) => matchesPreferredFile(f.file, normalizedPreferred) && existsSync(f.file))
     : undefined;
   if (exact) return exact;
 

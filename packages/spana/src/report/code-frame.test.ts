@@ -78,6 +78,15 @@ describe("extractCodeFrame", () => {
     );
   });
 
+  test("preferred file suffix matching requires a path boundary", () => {
+    const dir = tempDir();
+    const flow = writeFlow(dir);
+    const wrong = writeFlow(dir, "evil-example.flow.ts");
+    const stack = ["Error: boom", `at wrong (${wrong}:2:5)`, `at user (${flow}:2:5)`].join("\n");
+
+    expect(extractCodeFrame(stack, "example.flow.ts", 0)?.location.file).toBe(flow);
+  });
+
   test("falls back to an existing flow frame before ordinary user frames", () => {
     const dir = tempDir();
     const flow = writeFlow(dir);

@@ -68,6 +68,21 @@ describe("collectDiagnosticSections", () => {
     );
   });
 
+  test("deep hierarchy snapshots do not overflow the stack", () => {
+    const dir = tempDir();
+    const depth = 50_000;
+    const opening = Array.from(
+      { length: depth },
+      (_, index) => `{"id":"depth-${depth - 1 - index}","children":[`,
+    ).join("");
+    const json = `${opening}{"id":"leaf"}${"]}".repeat(depth)}`;
+    const attachment = writeAttachment(dir, "app-hierarchy", json);
+    const [section] = collectDiagnosticSections([attachment]);
+
+    expect(section?.body).toContain('- testID="depth-49999" [bounds=0,0 0x0]');
+    expect(section?.body).toContain("... truncated");
+  });
+
   test("truncates hierarchy previews with the exact remaining element count", () => {
     const dir = tempDir();
     const hierarchy = {
