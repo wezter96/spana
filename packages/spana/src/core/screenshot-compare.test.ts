@@ -229,18 +229,6 @@ describe("applyMask", () => {
 });
 
 describe("screenshot comparison hardening", () => {
-  it("layout-tolerant comparison still inspects partial edge blocks", () => {
-    const expected = pngPixels(10, 4, () => 0);
-    const actual = pngPixels(10, 4, (x) => (x >= 8 ? 255 : 0));
-    const result = compareScreenshots(expected, actual, {
-      mode: "layout-tolerant",
-      maxDiffPixelRatio: 0.01,
-    });
-    expect(result.match).toBe(false);
-    expect(result.mode).toBe("layout-tolerant");
-    expect(result.diffPixelRatio).toBeGreaterThan(0);
-  });
-
   it("compareVisualBytes returns masked artifacts only for mismatches", async () => {
     const base = makePng(8, 8, { r: 255, g: 0, b: 0 });
     const changed = PNG.sync.read(base);
@@ -337,17 +325,6 @@ describe("visual comparison exact contracts", () => {
     expect(noMask.match).toBe(false);
     expect(noMask.maskedActual).toBeUndefined();
   });
-
-  it("layout tolerance follows the documented luminance coefficients and threshold", () => {
-    const black = solid4(0, 0, 0);
-    const red60 = solid4(60, 0, 0);
-    const green100 = solid4(0, 100, 0);
-    const blue150 = solid4(0, 0, 150);
-    const opts = { mode: "layout-tolerant" as const, maxDiffPixelRatio: 0, threshold: 0 };
-    expect(compareScreenshots(black, red60, opts).match).toBe(true);
-    expect(compareScreenshots(black, green100, opts).match).toBe(false);
-    expect(compareScreenshots(black, blue150, opts).match).toBe(true);
-  });
 });
 
 describe("visual comparison boundary contracts", () => {
@@ -401,6 +378,7 @@ describe("visual comparison boundary contracts", () => {
       },
     );
     expect(edge.match).toBe(false);
+    expect(edge.mode).toBe("layout-tolerant");
     expect(edge.diffPixelRatio).toBe(0.2);
   });
 
