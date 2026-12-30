@@ -110,10 +110,21 @@ function extractPromptFromBody(body: unknown): string {
 
 function splitContentChunks(content: string, chunkSize: number): string[] {
   if (!content) return [];
-  const size = Math.max(1, chunkSize);
+  const size = Number.isFinite(chunkSize) ? Math.max(1, Math.floor(chunkSize)) : content.length;
   const out: string[] = [];
-  for (let i = 0; i < content.length; i += size) {
-    out.push(content.slice(i, i + size));
+  for (let i = 0; i < content.length;) {
+    let end = Math.min(content.length, i + size);
+    if (
+      end < content.length &&
+      content.charCodeAt(end - 1) >= 0xd800 &&
+      content.charCodeAt(end - 1) <= 0xdbff &&
+      content.charCodeAt(end) >= 0xdc00 &&
+      content.charCodeAt(end) <= 0xdfff
+    ) {
+      end += 1;
+    }
+    out.push(content.slice(i, end));
+    i = end;
   }
   return out;
 }
@@ -123,7 +134,7 @@ function matchesTurn(turn: AiChatTurnSpec, req: AiChatRequest): boolean {
   if (m === undefined) return true;
   if (typeof m === "function") return m(req);
   if (typeof m === "string") return req.prompt.includes(m);
-  return m.test(req.prompt);
+  return new RegExp(m.source, m.flags).test(req.prompt);
 }
 
 function encodeOpenAiFrames(turn: AiChatTurnSpec, chunks: string[], id: string): string[] {
