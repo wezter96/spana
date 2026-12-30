@@ -1014,9 +1014,11 @@ export function selectCdpTarget(
   if (attachable.length === 0) return undefined;
 
   if (filter) {
+    const regexFilter =
+      typeof filter === "string" ? undefined : new RegExp(filter.source, filter.flags);
     const matched = attachable.find((t) => {
       const hay = `${t.title ?? ""} ${t.url ?? ""}`;
-      return typeof filter === "string" ? hay.includes(filter) : filter.test(hay);
+      return typeof filter === "string" ? hay.includes(filter) : regexFilter?.test(hay) === true;
     });
     if (matched) return matched;
   }
