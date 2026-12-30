@@ -466,6 +466,12 @@ export function advanceIdleCall(
 ): string {
   const maxAdvanceMs = opts?.maxAdvanceMs ?? defaultAdvanceMs;
   const maxSteps = opts?.maxSteps ?? DEFAULT_MAX_CLOCK_STEPS;
+  if (!Number.isFinite(maxAdvanceMs) || maxAdvanceMs < 0) {
+    throw new TypeError(`maxAdvanceMs must be a finite non-negative number, got ${maxAdvanceMs}`);
+  }
+  if (!Number.isSafeInteger(maxSteps) || maxSteps <= 0) {
+    throw new TypeError(`maxSteps must be a positive safe integer, got ${maxSteps}`);
+  }
   return `advanceIdle(${maxAdvanceMs}, ${maxSteps}, ${opts?.includeIntervals === true})`;
 }
 
