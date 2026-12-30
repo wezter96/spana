@@ -37,8 +37,12 @@ function runHdcCommand(
   return (deps?.command ?? defaultHdcCommand)(hdc, args, options);
 }
 
+function isHdcPort(value: number): boolean {
+  return Number.isInteger(value) && value >= 1 && value <= 65_535;
+}
+
 function validateHdcPort(name: string, value: number): void {
-  if (!Number.isInteger(value) || value < 1 || value > 65_535) {
+  if (!isHdcPort(value)) {
     throw new Error(
       `${name} must be an integer TCP port between 1 and 65535 (got ${String(value)})`,
     );
@@ -170,8 +174,12 @@ function hdcPortOperation(
   remove: boolean,
   deps?: HdcCommandDeps,
 ): void {
-  validateHdcPort("hostPort", hostPort);
-  validateHdcPort("devicePort", devicePort);
+  if (remove) {
+    if (!isHdcPort(hostPort) || !isHdcPort(devicePort)) return;
+  } else {
+    validateHdcPort("hostPort", hostPort);
+    validateHdcPort("devicePort", devicePort);
+  }
   const hdc = deps?.hdcPath ?? (remove ? findHDC() : requireHdc(deps));
   if (!hdc) return;
   const firstPort = operation === "fport" ? hostPort : devicePort;

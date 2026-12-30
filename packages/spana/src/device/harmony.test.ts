@@ -145,8 +145,9 @@ describe("hdc command construction", () => {
     const { calls, deps } = commandRecorder();
     const message = `${name} must be an integer TCP port between 1 and 65535`;
     expect(() => hdcFport("device-1", hostPort, devicePort, deps)).toThrow(message);
-    expect(() => hdcFportRemove("device-1", hostPort, devicePort, deps)).toThrow(message);
     expect(() => hdcRport("device-1", devicePort, hostPort, deps)).toThrow(message);
+    expect(() => hdcFportRemove("device-1", hostPort, devicePort, deps)).not.toThrow();
+    expect(() => hdcRportRemove("device-1", devicePort, hostPort, deps)).not.toThrow();
     expect(calls).toEqual([]);
   });
 });
