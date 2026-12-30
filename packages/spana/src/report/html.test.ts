@@ -155,6 +155,27 @@ describe("createHtmlReporter", () => {
     expect(html).toContain("(web&lt;img src=x onerror=alert(1)&gt;)");
   });
 
+  test("reads visual diff directories for slash-prefixed flow names", () => {
+    const outputDir = createTempDir();
+    const diffDir = join(outputDir, "checkout-web");
+    mkdirSync(diffDir, { recursive: true });
+    writeFileSync(join(diffDir, "shot-diff.png"), "diff");
+
+    createHtmlReporter(outputDir).onRunComplete({
+      total: 1,
+      passed: 0,
+      failed: 1,
+      skipped: 0,
+      flaky: 0,
+      durationMs: 10,
+      platforms: ["web"],
+      results: [{ name: "/checkout", platform: "web", status: "failed", durationMs: 10 }],
+    });
+
+    const html = readFileSync(join(outputDir, "report.html"), "utf8");
+    expect(html).toContain("Visual diff");
+  });
+
   test("does not read visual diff directories outside the report output", () => {
     const parentDir = createTempDir();
     const outputDir = join(parentDir, "report");

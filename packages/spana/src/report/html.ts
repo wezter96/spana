@@ -126,7 +126,7 @@ function readDiffFiles(dir: string): string[] {
 
 function renderDiffTriptych(flowName: string, platform: string, outputDir: string): string {
   const outputRoot = resolve(outputDir);
-  const dir = resolve(outputRoot, `${flowName}-${platform}`);
+  const dir = resolve(join(outputRoot, `${flowName}-${platform}`));
   const outputPrefix = outputRoot.endsWith(sep) ? outputRoot : outputRoot + sep;
   if (!dir.startsWith(outputPrefix)) return "";
   const diffFiles = readDiffFiles(dir);
