@@ -460,6 +460,7 @@ async function executeSingleProcessRun(
   const cleanupScope = createFinalizerScope();
   const unregisterSignals = registerSignalCleanup(cleanupScope, runtimes);
 
+  let platformConfigsBuilt = false;
   try {
     const startedServers = await startSharedWebServers(config.webServer, params.configDir);
     cleanupScope.add(() => startedServers.stopAll());
@@ -480,6 +481,7 @@ async function executeSingleProcessRun(
       resolveFromConfig: params.resolveFromConfig,
       prelaunchedWeb: params.prelaunchedWeb,
     });
+    platformConfigsBuilt = true;
 
     const { redactor, reporters } = await setupReporters(
       params.reporterNames,
@@ -554,6 +556,7 @@ async function executeSingleProcessRun(
       summary: summarizeTestResults(redactedResults, result.totalDurationMs, overallSuccess),
     };
   } finally {
+    if (!platformConfigsBuilt) await closePrelaunchedWeb(params.prelaunchedWeb);
     await Promise.allSettled(runtimes.map((rt) => rt.cleanup()));
     await cleanupScope.close();
     unregisterSignals();
