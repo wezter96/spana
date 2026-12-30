@@ -136,6 +136,24 @@ describe("parseXctraceExportXml", () => {
     expect(parsed.frames?.hitchTimeRatio).toBeUndefined();
   });
 
+  test("invalid frame rows do not stretch the span or inflate hitch counts", () => {
+    const xml = `<trace-toc><run><data>
+      <table schema="hitches-summary"><row><duration>-1</duration></row><row><duration>20000000</duration></row></table>
+      <table schema="coreanimation-lifetime-interval">
+        <row><start-time>0</start-time><duration>16666666</duration></row>
+        <row><start-time>16666666</start-time><duration>16666666</duration></row>
+        <row><start-time>1000000000000</start-time><duration>-1</duration></row>
+      </table>
+    </data></run></trace-toc>`;
+
+    expect(parseXctraceExportXml(xml).frames).toMatchObject({
+      total: 2,
+      janky: 1,
+      jankPercent: 50,
+      fps: 60,
+    });
+  });
+
   test("warns when neither supported table is present", () => {
     expect(parseXctraceExportXml("<trace-toc />")).toEqual({
       warnings: ["xctrace export held no Time Profiler or hitch rows"],

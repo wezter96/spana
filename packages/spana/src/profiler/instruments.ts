@@ -205,20 +205,30 @@ function hitchFrames(xml: string, hitches: XmlValue[][], frames: XmlValue[][]): 
   };
   const validFrames = frames.filter(positiveDuration);
   const frameDurations = validFrames.map(durationMs);
-  const starts = validFrames
-    .map((r) => nsToMs(valueOf(r, "start-time")?.text))
-    .filter(Number.isFinite);
-  const span =
-    starts.length > 1
-      ? Math.max(...starts) - Math.min(...starts) + (frameDurations.at(-1) ?? 0)
-      : 0;
+  const frameSamples = validFrames.flatMap((row) => {
+    const start = nsToMs(valueOf(row, "start-time")?.text);
+    const duration = durationMs(row);
+    const end = start + duration;
+    return Number.isFinite(start) && Number.isFinite(end) ? [{ start, end }] : [];
+  });
+  let minStart = Number.POSITIVE_INFINITY;
+  let maxEnd = 0;
+  for (const sample of frameSamples) {
+    minStart = Math.min(minStart, sample.start);
+    maxEnd = Math.max(maxEnd, sample.end);
+  }
+  const span = frameSamples.length > 1 ? maxEnd - minStart : 0;
+  const countableHitches = hitches.filter((row) => {
+    const duration = durationMs(row);
+    return !Number.isFinite(duration) || duration > 0;
+  });
   const metrics = summarizeFrames(
     frameDurations.length > 0 ? frameDurations : hitches.filter(positiveDuration).map(durationMs),
     span,
   );
   if (frameDurations.length > 0) {
-    metrics.janky = hitches.length;
-    metrics.jankPercent = Math.round((hitches.length / metrics.total) * 10_000) / 100;
+    metrics.janky = countableHitches.length;
+    metrics.jankPercent = Math.round((countableHitches.length / metrics.total) * 10_000) / 100;
   }
   const ratio = /<hitch-time-ratio\b[^>]*>([\d.]+)</.exec(xml)?.[1];
   if (ratio !== undefined) {
