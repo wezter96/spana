@@ -138,6 +138,13 @@ function defaultExecRunner(
   });
 }
 
+function finiteGestureValue(value: number): number {
+  if (!Number.isFinite(value)) {
+    throw new Error("macOS gesture coordinates and durations must be finite");
+  }
+  return value;
+}
+
 function macEffect<A>(label: string, fn: () => Promise<A>): Effect.Effect<A, DriverError> {
   return Effect.tryPromise({
     try: fn,
@@ -289,6 +296,8 @@ function buildMacOSDriverService(
 
     tapAtCoordinate: (x, y) =>
       macEffect("tap", async () => {
+        finiteGestureValue(x);
+        finiteGestureValue(y);
         if (w3c) await w3c.tap(x, y);
         else if (background) await background.tap(x, y);
         else if (nativeDaemon) await nativeDaemon.request({ op: "tap", x, y, clicks: 1 });
@@ -297,6 +306,8 @@ function buildMacOSDriverService(
 
     doubleTapAtCoordinate: (x, y) =>
       macEffect("doubleTap", async () => {
+        finiteGestureValue(x);
+        finiteGestureValue(y);
         if (w3c) await w3c.doubleTap(x, y);
         else if (background) await background.doubleTap(x, y);
         else if (nativeDaemon) await nativeDaemon.request({ op: "tap", x, y, clicks: 2 });
@@ -329,6 +340,9 @@ function buildMacOSDriverService(
 
     longPressAtCoordinate: (x, y, durationMs) =>
       macEffect("longPress", async () => {
+        finiteGestureValue(x);
+        finiteGestureValue(y);
+        finiteGestureValue(durationMs);
         if (w3c) {
           await w3c.longPress(x, y, durationMs);
           return;
@@ -352,6 +366,11 @@ function buildMacOSDriverService(
 
     swipe: (sx, sy, ex, ey, durationMs) =>
       macEffect("swipe", async () => {
+        finiteGestureValue(sx);
+        finiteGestureValue(sy);
+        finiteGestureValue(ex);
+        finiteGestureValue(ey);
+        finiteGestureValue(durationMs);
         if (w3c) await w3c.swipe(sx, sy, ex, ey, durationMs);
         else if (background) await background.drag(sx, sy, ex, ey);
         else await runJxa(buildCGDragScript(sx, sy, ex, ey, durationMs));

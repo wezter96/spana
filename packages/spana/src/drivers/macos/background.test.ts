@@ -101,6 +101,24 @@ describe("macOS background engine", () => {
     expect(isClosed()).toBe(true);
   });
 
+  test("rejects non-finite gesture coordinates before window dispatch", async () => {
+    const { driver, steps } = await backgroundDriver();
+
+    expect(await rejectionOf(Effect.runPromise(driver.tapAtCoordinate(Number.NaN, 20)))).toContain(
+      "finite",
+    );
+    expect(
+      await rejectionOf(Effect.runPromise(driver.doubleTapAtCoordinate(10, Infinity))),
+    ).toContain("finite");
+    expect(
+      await rejectionOf(Effect.runPromise(driver.longPressAtCoordinate(10, 20, Number.NaN))),
+    ).toContain("finite");
+    expect(
+      await rejectionOf(Effect.runPromise(driver.swipe(10, 20, 30, Number.NaN, 100))),
+    ).toContain("finite");
+    expect(steps).toEqual([]);
+  });
+
   test("types into, and pictures, the window a tap opened", async () => {
     const { driver, steps, openWindow } = await backgroundDriver();
     await Effect.runPromise(driver.tapAtCoordinate(10, 20));
