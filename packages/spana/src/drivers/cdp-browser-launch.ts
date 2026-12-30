@@ -220,13 +220,20 @@ function formatPrematureExitHint(tail: string): string {
   return "";
 }
 
-function parseActivePortFile(activePortFile: string): { port: number; wsPath: string } | null {
-  const [portLine, wsPath = ""] = readFileSync(activePortFile, "utf8")
+export function parseActivePortContents(contents: string): { port: number; wsPath: string } | null {
+  const [portLine, wsPath = ""] = contents
     .split(/\r?\n/)
     .map((l) => l.trim())
     .filter(Boolean);
-  const port = Number.parseInt(portLine ?? "", 10);
-  return !Number.isFinite(port) || port <= 0 || !wsPath.startsWith("/") ? null : { port, wsPath };
+  if (!/^\d+$/.test(portLine ?? "")) return null;
+  const port = Number(portLine);
+  return !Number.isSafeInteger(port) || port <= 0 || port > 65535 || !wsPath.startsWith("/")
+    ? null
+    : { port, wsPath };
+}
+
+function parseActivePortFile(activePortFile: string): { port: number; wsPath: string } | null {
+  return parseActivePortContents(readFileSync(activePortFile, "utf8"));
 }
 
 async function tryReadActivePortEndpoint(
