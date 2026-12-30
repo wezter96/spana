@@ -102,6 +102,10 @@ export function findWebViewFrame(nativeRoot: Element): Bounds | undefined {
   const webviews = all.filter(
     (el) =>
       el.visible !== false &&
+      Number.isFinite(el.bounds.x) &&
+      Number.isFinite(el.bounds.y) &&
+      Number.isFinite(el.bounds.width) &&
+      Number.isFinite(el.bounds.height) &&
       el.bounds.width > 0 &&
       el.bounds.height > 0 &&
       ((el.elementType && WEBVIEW_TYPES.has(el.elementType)) ||
@@ -147,7 +151,9 @@ function resolveCoordinateScale(
     return webViewFrame.width / match.viewportWidth;
   }
   if (options.platform === "android") {
-    return match.devicePixelRatio || 1;
+    return Number.isFinite(match.devicePixelRatio) && match.devicePixelRatio > 0
+      ? match.devicePixelRatio
+      : 1;
   }
   return 1;
 }
