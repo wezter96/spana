@@ -1,4 +1,5 @@
 import { ifDefined } from "../core/compact.js";
+import { normalizeErrorMessage } from "./command-errors.js";
 import {
   loadWebLauncher,
   speculativelyPrelaunchWebBrowser,
@@ -103,7 +104,11 @@ export async function runTestCommandWithResult(
     roots: lastResult.watchRoots,
     onChange: async (changedPaths) => {
       console.log(`\nChange detected:\n${changedPaths.map((path) => `  ${path}`).join("\n")}\n`);
-      lastResult = await runTestCommandOnce({ ...opts, watch: false });
+      try {
+        lastResult = await runTestCommandOnce({ ...opts, watch: false });
+      } catch (error) {
+        console.log(`Watch rerun failed: ${normalizeErrorMessage(error)}`);
+      }
     },
   });
 
