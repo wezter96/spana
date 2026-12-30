@@ -68,6 +68,10 @@ export interface ParallelRunnerConfig {
   onFlowComplete?: (result: TestResult, workerName: string) => void;
 }
 
+function validDurationHintMs(value: number | undefined): number | undefined {
+  return value !== undefined && Number.isFinite(value) && value >= 0 ? value : undefined;
+}
+
 /**
  * Group flows by `serialGroup` FIRST (preserving definition order inside each serial group),
  * then order work units descending by total known duration hint (longest first, preserving
@@ -98,7 +102,7 @@ export function buildOrderedWorkUnits(
     return units;
   }
   const unitWeight = (unit: FlowDefinition[]): number =>
-    unit.reduce((sum, f) => sum + (durationHintsMs[f.name] ?? 0), 0);
+    unit.reduce((sum, f) => sum + (validDurationHintMs(durationHintsMs[f.name]) ?? 0), 0);
   return units
     .map((unit, idx) => ({ unit, idx, weight: unitWeight(unit) }))
     .toSorted((a, b) => b.weight - a.weight || a.idx - b.idx)
@@ -160,12 +164,15 @@ function tryAsDriverEffect<A>(fn: () => Promise<A>): Effect.Effect<A> {
 function buildUnitWeightFn(
   durationHintsMs?: Record<string, number>,
 ): (unit: FlowDefinition[]) => number {
-  const knownHints = durationHintsMs ? Object.values(durationHintsMs).filter((v) => v > 0) : [];
+  const knownHints = durationHintsMs
+    ? Object.values(durationHintsMs).filter((v) => validDurationHintMs(v) !== undefined && v > 0)
+    : [];
   if (knownHints.length === 0 || !durationHintsMs) {
     return (unit) => unit.length;
   }
   const defaultHint = knownHints.reduce((a, b) => a + b, 0) / knownHints.length;
-  return (unit) => unit.reduce((sum, f) => sum + (durationHintsMs[f.name] ?? defaultHint), 0);
+  return (unit) =>
+    unit.reduce((sum, f) => sum + (validDurationHintMs(durationHintsMs[f.name]) ?? defaultHint), 0);
 }
 
 function buildBailSkipResult(flow: FlowDefinition, platform: EngineConfig["platform"]): TestResult {
