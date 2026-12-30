@@ -8,7 +8,7 @@ import { resolveIOSKey } from "../native-keys.js";
 import { deviceEffect, iosSimulatorControls, type HardwareKey } from "../device-controls.js";
 import type { RawDriverService, LaunchOptions, NetworkConditions } from "../raw-driver.js";
 import { WDAClient, type WdaInlineElement } from "./client.js";
-import { IosHidClient } from "./ios-hid.js";
+import { IosHidClient, IosHidInputError } from "./ios-hid.js";
 import {
   installedUrlSchemesOnSimulator,
   launchOnSimulator,
@@ -519,7 +519,7 @@ async function withHidFallback(
       await hidFn(state.hidClient);
       return;
     } catch (err) {
-      if (state.inputEngine === "hid") throw err;
+      if (err instanceof IosHidInputError || state.inputEngine === "hid") throw err;
       const failingHid = state.hidClient;
       state.hidClient = null;
       if (state.ownedHid) {

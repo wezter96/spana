@@ -206,6 +206,25 @@ describe("IosHidClient", () => {
     expect(fallbackCall?.path).toBe("/session/hid-test-sess/actions");
   });
 
+  test("invalid driver gestures do not disable a healthy HID client or fall back to WDA", async () => {
+    wdaCalls.length = 0;
+    const driver = await runEffectPromise(
+      createWDADriver("127.0.0.1", wdaPort, "com.example.app", undefined, 100, {
+        hidClient,
+        inputEngine: "auto",
+      }),
+    );
+    const baseline = wdaCalls.length;
+
+    expect(await rejectionOf(runEffectPromise(driver.tapAtCoordinate(Number.NaN, 20)))).toContain(
+      "finite",
+    );
+    expect(wdaCalls).toHaveLength(baseline);
+
+    await runEffectPromise(driver.tapAtCoordinate(150, 300));
+    expect(wdaCalls).toHaveLength(baseline);
+  });
+
   test("rejects startup cleanly when helper reports ready: false", async () => {
     const errMsg = await rejectionOf(
       IosHidClient.connect("BAD-UDID", { binaryPath: failingHelperPath }),

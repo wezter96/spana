@@ -122,9 +122,16 @@ interface PendingCall {
  * Supports both legacy IndigoHID (`CoreSimulator < 1155.4`, Xcode 15–26) and modern
  * DTUHID (`CoreSimulator >= 1155.4`, Xcode 27+).
  */
+export class IosHidInputError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "IosHidInputError";
+  }
+}
+
 function finiteHidValue(value: number): number {
   if (!Number.isFinite(value)) {
-    throw new Error("iOS HID gesture coordinates and durations must be finite");
+    throw new IosHidInputError("iOS HID gesture coordinates and durations must be finite");
   }
   return value;
 }
