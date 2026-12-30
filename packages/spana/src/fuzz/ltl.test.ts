@@ -428,4 +428,31 @@ describe("3-valued finite-trace LTL evaluator", () => {
     expect(result.steps.at(-1)?.status).toBe("pending");
     expect(result.final.status).toBe("false");
   });
+
+  test("until() evaluates long settled delegation chains iteratively", () => {
+    const result = evalTrace(
+      () =>
+        always(
+          until(
+            now(() => true),
+            next(() => false),
+          ),
+        ),
+      Array.from({ length: 500 }, (_, ms) => row(ms)),
+    );
+    expect(result.final.status).toBe("false");
+  });
+
+  test("until() attributes terminal counterexamples to failed left obligations", () => {
+    const result = evalTrace(
+      (state) =>
+        until(
+          next(next(() => state.val)),
+          now(() => state.val),
+        ),
+      [row(0), row(1, true)],
+    );
+    expect(result.final.status).toBe("false");
+    expect(result.final.reason).toContain("had no subsequent state");
+  });
 });

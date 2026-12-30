@@ -406,14 +406,19 @@ function foldUntil(states: readonly UntilState[]): TruthValue {
   return acc;
 }
 
+function isSettledNeutralUntilState(state: UntilState): boolean {
+  return isConst(state.left) && state.left.value && isConst(state.right) && !state.right.value;
+}
+
 function stepUntil(node: Extract<Obligation, { kind: "until" }>, elapsedMs: number): Obligation {
-  const states = node.states.map((state) => ({
+  const stepped = node.states.map((state) => ({
     left: isConst(state.left) ? state.left : stepObligation(state.left, elapsedMs),
     right: isConst(state.right) ? state.right : stepObligation(state.right, elapsedMs),
   }));
   const right = stepObligation(compileFormula(node.rightSource), elapsedMs);
   const left = stepObligation(compileFormula(node.leftSource), elapsedMs);
-  states.push({ left, right });
+  stepped.push({ left, right });
+  const states = stepped.filter((state) => !isSettledNeutralUntilState(state));
 
   const cutoff = states.findIndex(
     (state) =>
@@ -566,20 +571,23 @@ function finalizeObligation(ob: Obligation): { value: boolean; reason?: string }
       };
     }
     case "until": {
-      let value = false;
-      for (let i = ob.states.length - 1; i >= 0; i--) {
-        const state = ob.states[i];
-        if (!state) continue;
+      let leftFailure: { value: false; reason?: string } | null = null;
+      for (const state of ob.states) {
         const right = finalizeObligation(state.right);
+        if (right.value) {
+          return leftFailure ?? { value: true };
+        }
         const left = finalizeObligation(state.left);
-        value = right.value || (left.value && value);
+        if (!left.value && !leftFailure) {
+          leftFailure = { value: false, ...(left.reason ? { reason: left.reason } : {}) };
+        }
       }
-      return value
-        ? { value: true }
-        : {
-            value: false,
-            reason: `${ob.rightSource.toString()} never held before the trace ended`,
-          };
+      return (
+        leftFailure ?? {
+          value: false,
+          reason: `${ob.rightSource.toString()} never held before the trace ended`,
+        }
+      );
     }
     default:
       return { value: false, reason: "unknown obligation" };
