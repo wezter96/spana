@@ -192,7 +192,7 @@ describe("network cassette contracts", () => {
       expect(entry["status"]).toBe(201);
       expect(entry["body"]).toBe('{"ok":true}');
       expect(entry["headers"]).toEqual({ "content-type": "application/json", "x-safe": "yes" });
-      expect(String(entry["key"])).toMatch(/^POST https:\/\/api\.test\/items\?x=1 [a-f0-9]{12}$/);
+      expect(String(entry["key"])).toMatch(/^[0-9a-f]{64}$/);
       expect(JSON.stringify(file)).not.toContain("secret");
     } finally {
       rmSync(root, { recursive: true, force: true });
