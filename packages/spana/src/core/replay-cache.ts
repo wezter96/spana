@@ -2,7 +2,7 @@ import { ifDefined } from "./compact.js";
 import { readReplayState, changedControls, checkReplayEnd } from "./replay-state.js";
 import { Option, Predicate, Result, Schema } from "effect";
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { dirname, isAbsolute, join, relative, resolve as resolvePath, sep } from "node:path";
 import { createHash } from "node:crypto";
 import type { ExtendedSelector } from "../schemas/selector.js";
 import type { PromiseApp } from "../api/app.js";
@@ -268,7 +268,11 @@ export function buildReplayCacheKey(flowName: string, platform: string, goal: st
     .replaceAll(/[^a-z0-9]+/g, "-")
     .replaceAll(/^-|-$/g, "")
     .slice(0, 40);
-  return `${slug || "flow"}-${platform}-${hash}`;
+  const platformSlug = platform
+    .replaceAll(/[^a-zA-Z0-9]+/g, "-")
+    .replaceAll(/^-|-$/g, "")
+    .slice(0, 40);
+  return `${slug || "flow"}-${platformSlug || "platform"}-${hash}`;
 }
 
 let cacheWriteCounter = 0;
@@ -293,6 +297,12 @@ export class ReplayCacheStore {
   }
 
   private filePath(key: string): string {
+    const base = resolvePath(this.cacheDir);
+    const candidate = resolvePath(base, `${key}.json`);
+    const inside = relative(base, candidate);
+    if (inside === ".." || inside.startsWith(`..${sep}`) || isAbsolute(inside)) {
+      throw new Error(`Replay cache key escapes outside the replay cache directory: ${key}`);
+    }
     return join(this.cacheDir, `${key}.json`);
   }
 
