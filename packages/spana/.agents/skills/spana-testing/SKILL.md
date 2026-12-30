@@ -71,14 +71,20 @@ spana hierarchy --platform web --pretty
 spana validate-config
 spana validate flows/
 
-# 4. Run tests (fast parallel + structured output)
+# 4. Migrate existing Playwright suites (zero runtime deps, non-destructive)
+spana migrate --dry-run --out spana
+spana migrate --out spana
+
+# 5. Run & optimize tests (fast parallel + virtual clock + time-sink telemetry)
 spana test flows/login.flow.ts --reporter json
-spana test --platform web --parallel --workers 4
-spana test --changed-since origin/main --reporter console,github
+spana test --platform web --workers 8 --processes 2 --max-contexts-per-browser 8 --bail 1
+spana test --virtual-clock --reporter console,time-sinks:spana-output/sinks.json
+spana test --changed-since origin/main --reporter console,junit,github
 spana test --last-failed
+spana test --result-cache   # SHA-256 skip for unchanged flows
 spana test --strict-cache   # 0-LLM verified replay cache in CI
 
-# 5. Manage persistent warm daemons (Chromium / WDA / UiAutomator2)
+# 6. Manage persistent warm daemons (Chromium / WDA / UiAutomator2)
 spana daemon status
 spana daemon stop
 ```
