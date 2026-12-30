@@ -85,11 +85,17 @@ export class RecordingSessionStore {
   reorderActions(sessionId: string, orderedIds: string[]): RecordingSession | undefined {
     const session = this.sessions.get(sessionId);
     if (!session) return undefined;
+    if (orderedIds.length !== session.actions.length) return undefined;
     const byId = new Map(session.actions.map((a) => [a.id, a]));
-    session.actions = orderedIds.flatMap((id) => {
+    const seen = new Set<string>();
+    const reordered: RecordedAction[] = [];
+    for (const id of orderedIds) {
       const action = byId.get(id);
-      return action ? [action] : [];
-    });
+      if (!action || seen.has(id)) return undefined;
+      seen.add(id);
+      reordered.push(action);
+    }
+    session.actions = reordered;
     return session;
   }
 
