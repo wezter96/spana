@@ -19,8 +19,10 @@ export function planProcessPool(
   maxWorkersPerProcess: number = DEFAULT_MAX_WORKERS_PER_PROCESS,
   explicitProcesses?: number,
 ): ProcessPartitionPlan {
-  const safeTotal = Math.max(1, Math.floor(totalWorkers));
-  const safeMax = Math.max(1, Math.floor(maxWorkersPerProcess));
+  const normalizedTotal = Math.max(1, Math.floor(totalWorkers));
+  const normalizedMax = Math.max(1, Math.floor(maxWorkersPerProcess));
+  const safeTotal = Number.isFinite(normalizedTotal) ? normalizedTotal : 1;
+  const safeMax = Number.isNaN(normalizedMax) ? DEFAULT_MAX_WORKERS_PER_PROCESS : normalizedMax;
   const processCount =
     explicitProcesses !== undefined && explicitProcesses >= 1
       ? Math.min(Math.floor(explicitProcesses), safeTotal)
