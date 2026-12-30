@@ -5,6 +5,7 @@ import type { FlowDefinition } from "../api/flow.js";
 import type { TestResult } from "../core/engine.js";
 import { collectTransitiveImports } from "../core/filters.js";
 import { createFinalizerScope } from "../core/finalizer-scope.js";
+import { waitForLiveProcessesToExit } from "../core/live-processes.js";
 import { checkResultCacheWithFtlc, findFtlcBinary } from "../core/ftlc-accel.js";
 import { orchestrate, type PlatformConfig } from "../core/orchestrator.js";
 import {
@@ -195,15 +196,19 @@ function registerSignalCleanup(
   runtimes: RuntimeHandle[],
 ): () => void {
   const handleSignal = () => {
-    void cleanupScope.close();
-    for (const rt of runtimes) {
+    // Do not exit synchronously: later signal listeners still have to signal their children.
+    const runtimeCleanups = runtimes.map((rt) => {
       try {
-        void rt.cleanup();
+        return rt.cleanup();
       } catch {
-        /* ignore */
+        return Promise.resolve();
       }
-    }
-    process.exit(1);
+    });
+    void Promise.allSettled([
+      cleanupScope.close(),
+      ...runtimeCleanups,
+      waitForLiveProcessesToExit(),
+    ]).then(() => process.exit(1));
   };
   process.on("SIGINT", handleSignal);
   process.on("SIGTERM", handleSignal);

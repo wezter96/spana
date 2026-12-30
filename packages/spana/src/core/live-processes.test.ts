@@ -1,6 +1,15 @@
 import { describe, expect, test } from "bun:test";
 import type { ChildProcess } from "node:child_process";
-import { killProcessTree, trackLiveProcess, untrackLiveProcess } from "./live-processes.js";
+import { EventEmitter } from "node:events";
+import { existsSync, mkdirSync, rmSync } from "node:fs";
+import { join } from "node:path";
+import { tmpdir } from "node:os";
+import {
+  killProcessTree,
+  trackLiveProcess,
+  untrackLiveProcess,
+  waitForLiveProcessesToExit,
+} from "./live-processes.js";
 import { uncheckedCast } from "./unchecked-generic.js";
 
 function fakeChild(pid: number | undefined): {
@@ -101,6 +110,59 @@ describe("trackLiveProcess", () => {
     } finally {
       untrackLiveProcess(first);
       untrackLiveProcess(second);
+    }
+  });
+});
+
+describe("waitForLiveProcessesToExit", () => {
+  test("waits for close before removing the child temporary directory", async () => {
+    const dir = join(tmpdir(), `spana-live-test-${process.pid}-${Date.now()}`);
+    mkdirSync(dir, { recursive: true });
+    const emitter = new EventEmitter();
+    const child = uncheckedCast<ChildProcess>(
+      Object.assign(emitter, {
+        pid: 12345,
+        exitCode: null,
+        signalCode: null,
+      }),
+    );
+    trackLiveProcess(child, dir);
+    try {
+      let settled = false;
+      const waiting = waitForLiveProcessesToExit().then(() => {
+        settled = true;
+      });
+      await Promise.resolve();
+      expect(settled).toBe(false);
+      expect(existsSync(dir)).toBe(true);
+
+      emitter.emit("close", 0, null);
+      await waiting;
+      expect(settled).toBe(true);
+      expect(existsSync(dir)).toBe(false);
+    } finally {
+      untrackLiveProcess(child);
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("removes the child temporary directory after the bounded wait for an unresponsive child", async () => {
+    const dir = join(tmpdir(), `spana-live-timeout-${process.pid}-${Date.now()}`);
+    mkdirSync(dir, { recursive: true });
+    const child = uncheckedCast<ChildProcess>(
+      Object.assign(new EventEmitter(), {
+        pid: 12345,
+        exitCode: null,
+        signalCode: null,
+      }),
+    );
+    trackLiveProcess(child, dir);
+    try {
+      await waitForLiveProcessesToExit(1);
+      expect(existsSync(dir)).toBe(false);
+    } finally {
+      untrackLiveProcess(child);
+      rmSync(dir, { recursive: true, force: true });
     }
   });
 });
