@@ -95,7 +95,9 @@ export function buildRichFlowTrace(input: BuildRichTraceInput): RichFlowTrace {
 
   const steps: RichTraceStep[] = input.steps.map((step, index) => {
     const startedAtMs = cursorMs;
-    cursorMs += Math.max(0, step.durationMs);
+    const durationMs =
+      Number.isFinite(step.durationMs) && step.durationMs >= 0 ? step.durationMs : 0;
+    cursorMs += durationMs;
     let screenshotDataUrl: string | undefined;
     const imgAttachment = step.attachments?.find((a) => a.contentType.startsWith("image/"));
     if (imgAttachment) {
@@ -108,7 +110,7 @@ export function buildRichFlowTrace(input: BuildRichTraceInput): RichFlowTrace {
       command: step.command,
       status: step.status,
       startedAtMs,
-      durationMs: step.durationMs,
+      durationMs,
       ...ifDefined(step.selector, (v) => ({ selector: v })),
       ...ifTruthy(step.error, (v) => ({ error: v })),
       ...ifTruthy(screenshotDataUrl, (v) => ({ screenshotDataUrl: v })),
