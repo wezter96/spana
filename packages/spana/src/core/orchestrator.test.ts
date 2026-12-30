@@ -2,6 +2,7 @@ import { ifDefined } from "./compact.js";
 import { describe, expect, test } from "bun:test";
 import { Effect } from "effect";
 import type { FlowDefinition } from "../api/flow.js";
+import { suite } from "../api/suite.js";
 import type { RawDriverService } from "../drivers/raw-driver.js";
 import { DriverError } from "../errors.js";
 import type { DeviceInfo } from "../schemas/device.js";
@@ -746,5 +747,69 @@ describe("orchestrate", () => {
     expect(result.results).toHaveLength(1);
     expect(result.passed).toBe(1);
     expect(result.workerStats).toBeUndefined();
+  });
+
+  test("defers suite afterAll until after flow retries settle and keeps beforeAll fixture open", async () => {
+    const events: string[] = [];
+    let fixtureOpen = false;
+    let beforeEachAttempt = 0;
+
+    const flows = suite("Retry keeps fixture", (s) => {
+      s.beforeAll(async () => {
+        fixtureOpen = true;
+        events.push("beforeAll");
+      });
+      s.beforeEach(async () => {
+        beforeEachAttempt += 1;
+        events.push(`beforeEach:${beforeEachAttempt}:open=${fixtureOpen}`);
+        if (beforeEachAttempt === 1) {
+          throw new Error("transient beforeEach failure");
+        }
+      });
+      s.afterEach(async () => {
+        events.push(`afterEach:${beforeEachAttempt}:open=${fixtureOpen}`);
+      });
+      s.afterAll(async () => {
+        fixtureOpen = false;
+        events.push("afterAll");
+      });
+      s.flow("uses shared fixture", async () => {
+        events.push(`flow:open=${fixtureOpen}`);
+        if (!fixtureOpen) throw new Error("fixture was already closed");
+      });
+    });
+
+    const result = await orchestrate(
+      flows,
+      [
+        {
+          platform: "android",
+          driver: createDriver("android"),
+          engineConfig: {
+            appId: "com.example",
+            platform: "android",
+            autoLaunch: false,
+            artifactConfig: { captureOnFailure: false },
+            coordinatorConfig: {
+              parse: () => ({ bounds: { x: 0, y: 0, width: 1, height: 1 }, children: [] }),
+            },
+          },
+        },
+      ],
+      { retries: 1 },
+    );
+
+    expect(result.passed).toBe(1);
+    expect(result.flaky).toBe(1);
+    expect(result.results[0]?.attempts).toBe(2);
+    expect(events).toEqual([
+      "beforeAll",
+      "beforeEach:1:open=true",
+      "afterEach:1:open=true",
+      "beforeEach:2:open=true",
+      "flow:open=true",
+      "afterEach:2:open=true",
+      "afterAll",
+    ]);
   });
 });
