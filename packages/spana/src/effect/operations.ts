@@ -1,6 +1,7 @@
 import { ifDefined } from "../core/compact.js";
 import { Effect, Schema } from "effect";
 import { resolveBatchOps, type BatchInput } from "../api/batch.js";
+import { uncheckedCast } from "../core/unchecked-generic.js";
 import { formatEvaluateCommand, resolveFlowUrl } from "../api/app.js";
 import { withDriverSpan } from "../drivers/driver-tracing.js";
 import {
@@ -317,9 +318,21 @@ export const batch = (
                 { timeout: stepTimeout },
               );
               break;
+            case "expectEnabled":
+              yield* s.coordinator.assertEnabled(item.selector, { timeout: stepTimeout });
+              break;
+            case "expectDisabled":
+              yield* s.coordinator.assertDisabled(item.selector, { timeout: stepTimeout });
+              break;
+            case "expectValue":
+              yield* s.coordinator.assertValue(item.selector, item.value, { timeout: stepTimeout });
+              break;
+            case "expectCount":
+              yield* s.coordinator.assertCount(item.selector, item.count, { timeout: stepTimeout });
+              break;
             default:
               return yield* new DriverError({
-                message: `Unsupported fallback batch op in effect API: ${item.op}`,
+                message: `Unsupported fallback batch op in effect API: ${uncheckedCast<{ op: string }>(item).op}`,
               });
           }
         }
