@@ -95,18 +95,22 @@ describe("inspectReplayCache", () => {
     const filePath = join(root, "cache");
     writeFileSync(filePath, "not a directory");
 
-    expect(inspectReplayCache(filePath)).toEqual({
+    const inspected = inspectReplayCache(filePath);
+    expect(inspected).toMatchObject({
       cacheDir: resolve(filePath),
       exists: true,
       entryCount: 0,
       entries: [],
-      unreadable: [resolve(filePath)],
+      unreadable: [],
     });
-    expect(clearReplayCache(filePath)).toEqual({
+    expect(inspected.listError).toContain("not a directory");
+    const cleared = clearReplayCache(filePath);
+    expect(cleared).toMatchObject({
       cacheDir: resolve(filePath),
       removedCount: 0,
       removedKeys: [],
     });
+    expect(cleared.listError).toBe(inspected.listError);
   });
 
   test("falls back for missing metadata and treats unverified nonempty recordings as unverified", () => {
@@ -250,12 +254,19 @@ describe("formatCacheInspectTable", () => {
     const dir = mkdtempSync(join(tmpdir(), "spana-cache-format-edge-"));
     const filePath = join(dir, "cache");
     writeFileSync(filePath, "not a directory");
-    expect(formatCacheInspectTable(inspectReplayCache(filePath))).toBe(
+    const table = formatCacheInspectTable(inspectReplayCache(filePath));
+    expect(table).toContain(`Unable to read replay cache directory ${resolve(filePath)}:`);
+    expect(table).toContain("not a directory");
+
+    const unreadableOnly = mkdtempSync(join(tmpdir(), "spana-cache-format-unreadable-"));
+    const malformedOnly = join(unreadableOnly, "bad.json");
+    writeFileSync(malformedOnly, "bad");
+    expect(formatCacheInspectTable(inspectReplayCache(unreadableOnly))).toBe(
       [
-        `No verified replay cache entries in ${resolve(filePath)}.`,
+        `No verified replay cache entries in ${resolve(unreadableOnly)}.`,
         "",
         "Ignored 1 file(s) that are not replay recordings:",
-        `  ✗ ${resolve(filePath)}`,
+        `  ✗ ${malformedOnly}`,
       ].join("\n"),
     );
 

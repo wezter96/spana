@@ -2,6 +2,7 @@ import { Option, Result, Schema } from "effect";
 import { existsSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { asOptString } from "../core/type-guards.js";
+import { formatError } from "../errors.js";
 
 const CacheFileJsonSchema = Schema.fromJsonString(Schema.JsonObject);
 
@@ -25,12 +26,16 @@ export interface CacheInspectResult {
   entries: CacheInspectEntry[];
   /** `.json` files that are not replay recordings (corrupt or from another schema); replay ignores them. */
   unreadable: string[];
+  /** Why the cache directory itself could not be listed. */
+  listError?: string;
 }
 
 export interface CacheClearResult {
   cacheDir: string;
   removedCount: number;
   removedKeys: string[];
+  /** Why the cache directory itself could not be listed. */
+  listError?: string;
 }
 
 function toCacheInspectEntry(
@@ -69,9 +74,18 @@ export function inspectReplayCache(cacheDir = ".spana/cache"): CacheInspectResul
     return { cacheDir: resolved, exists: false, entryCount: 0, entries: [], unreadable: [] };
   }
 
-  const listing = Result.getOrUndefined(Result.try(() => readdirSync(resolved)));
-  if (!listing) {
-    return { cacheDir: resolved, exists: true, entryCount: 0, entries: [], unreadable: [resolved] };
+  let listing: string[];
+  try {
+    listing = readdirSync(resolved);
+  } catch (error) {
+    return {
+      cacheDir: resolved,
+      exists: true,
+      entryCount: 0,
+      entries: [],
+      unreadable: [],
+      listError: formatError(error),
+    };
   }
   const files = listing.filter((f) => f.endsWith(".json")).toSorted();
 
@@ -118,6 +132,7 @@ export function clearReplayCache(
     cacheDir: inspected.cacheDir,
     removedCount: removedKeys.length,
     removedKeys,
+    ...(inspected.listError === undefined ? {} : { listError: inspected.listError }),
   };
 }
 
@@ -145,6 +160,9 @@ function formatUnreadable(unreadable: readonly string[]): string[] {
 }
 
 export function formatCacheInspectTable(result: CacheInspectResult): string {
+  if (result.listError !== undefined) {
+    return `Unable to read replay cache directory ${cliText(result.cacheDir)}: ${cliText(result.listError)}`;
+  }
   if (result.entryCount === 0) {
     return [
       `No verified replay cache entries in ${result.cacheDir}.`,
