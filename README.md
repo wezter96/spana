@@ -32,7 +32,7 @@
   <a href="./.agents/skills/spana-testing/SKILL.md">Agent Skill</a>
 </p>
 
-Write one end-to-end test in TypeScript for **Web, iOS, Android, macOS, Windows, Linux, Electron, Electrobun, and WASM** (plus Android TV, tvOS, and HarmonyOS). Use the same `testID` across platforms, or let a coding agent record a flow you can run in CI.
+Write one end-to-end test in TypeScript for **Web, iOS, Android, macOS, Windows, and Linux** (plus WASM, Android TV, tvOS, and HarmonyOS). Use the same `testID` across platforms, or let a coding agent record a flow you can run in CI.
 
 ## Quick Start
 
@@ -117,7 +117,7 @@ npx spana test
 ## Features
 
 - **Effect-native core:** every driver operation returns an `Effect`, resources are acquired and released in `Scope`s, event sources are `Stream`s, and the Studio backend runs on `ManagedRuntime` + `Layer`; strict type-aware Effect lint keeps it idiomatic
-- **One suite across web, mobile, and native desktop:** Web (Direct CDP, Blood Browser, Firefox BiDi, Safari WebDriver, Obscura, Lightpanda, or Playwright), Android (Lean Agent, `apksim`, or UiAutomator2), iOS (`spana-ios-hid`, `agent-sim`, or WDA), **native macOS** (persistent Swift AX/CGEvent daemon, JXA, `computer-use`, Appium Mac2, or `o-negative`), **native Windows** (persistent PowerShell UIA daemon, UIA, or WinAppDriver), **native Linux** (`o-negative` / Blood apps + shared headless `Xvfb`; generic AT-SPI not yet added), Electron, Electrobun, **WebAssembly** (`in-process` linear-memory snapshots / `wasi` / `wasmtime`), plus `android-tv`, `tvos`, and `harmonyos`
+- **One suite across web, mobile, and native desktop:** Web (Direct CDP, Blood Browser, Firefox BiDi, Safari WebDriver, Obscura, Lightpanda, or Playwright), Android (Lean Agent, `apksim`, or UiAutomator2), iOS (`spana-ios-hid`, `agent-sim`, or WDA), **native macOS** (persistent Swift AX/CGEvent daemon, JXA, `computer-use`, Appium Mac2, or `o-negative`), **native Windows** (persistent PowerShell UIA daemon, UIA, or WinAppDriver), **native Linux** (`o-negative` / Blood apps + shared headless `Xvfb`; generic AT-SPI not yet added), **WebAssembly** (`in-process` linear-memory snapshots / `wasi` / `wasmtime`), plus `android-tv`, `tvos`, and `harmonyos`
 - **FTLC `0.5.6` native batch API (`flow.batch()` / `flowMatrix.batch()`):** compile deterministic flows once and stream them over stdin JSON to `spana-ftlc` (`spana install ftlc`), with automatic transparent JS/TS Direct CDP fallback (`--no-ftlc`)
 - **Zero-LLM property fuzzing (`spana fuzz` / `spana-test/fuzz`):** extract DOM/runtime state, check 3-valued LTL temporal properties (`always`, `eventually().within()`, `next`, `until`), pick novelty-weighted actions, and shrink violations via `ddmin` into standalone `.flow.ts` regression tests
 - **Playwright migration CLI (`spana migrate`):** zero-dep converter that turns Playwright suites into `.flow.ts` files and `spana.config.ts` with structured warnings and inline TODOs
@@ -711,7 +711,7 @@ Machine-readable docs and agent skills:
 
 Run `spana mcp --compact` to expose one tool, `spana_step`. Pass a platform on the first call, then send actions and the last screen revision. Spana returns changed rows when that saves space. Use `observe: "full"` to refresh the screen or `stop: true` to export the verified flow.
 
-- **`spana mcp`** starts a model-free stdio MCP server (`spana_session_start`, `spana_observe`, `spana_tap`, `spana_input_text`, `spana_assert_visible`, `spana_diagnostics`, `spana_screenshot`, `spana_export_flow`, etc.) that works with Claude Code, Codex, Cursor, and Antigravity across all 5 targets
+- **`spana mcp`** starts a model-free stdio MCP server (`spana_session_start`, `spana_observe`, `spana_tap`, `spana_input_text`, `spana_assert_visible`, `spana_diagnostics`, `spana_screenshot`, `spana_export_flow`, etc.) that works with Claude Code, Codex, Cursor, and Antigravity across web, mobile, and desktop
 - **CI Filters (`--changed-since <ref>`):** plug in `decisionFilter` with `createLogprobDecisionJudge()` (1-token calibrated logprobs with shared git-diff KV-cache prefix for OpenJev / JevK5 / Decider / Typesafe AI Jev) or `createOllamaDecisionJudge()`, plus deterministic `pathRuleFilter`
 - **Verified Replay Cache (`.spana/cache/`):** `ReplaySession` records actions only after real assertions pass and replays them deterministically with `--strict-cache` (0 LLM calls in CI)
 - **Structured CLI JSON:** `spana selectors`, `spana hierarchy`, `spana doctor`, and `spana validate` emit versioned JSON envelopes
@@ -852,7 +852,7 @@ See [ARCHITECTURE.md](https://github.com/wezter96/spana/blob/main/ARCHITECTURE.m
 ## Platforms
 
 <p align="center">
-  <img src="./docs/assets/architecture-dual-channel.svg" alt="Spana routes a single flow through DOM and native channels to web, Android, iOS, Electron and Electrobun targets" width="100%" />
+  <img src="./docs/assets/architecture-dual-channel.svg" alt="Spana routes a single flow through DOM and native channels to Web, iOS, Android, macOS, Windows, and Linux targets" width="100%" />
 </p>
 
 | Platform             | Driver / DOM Channel                                                                                                           | Companion binary                                                   |

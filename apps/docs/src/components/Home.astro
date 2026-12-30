@@ -22,7 +22,7 @@ export default effectFlow("Checkout", ({ app, expect }) =>
     yield* Effect.tryPromise(() => order.toBeVisible());
   }),
 );`;
-const targets = ["Web", "iOS", "Android", "Electron", "Electrobun"];
+const targets = ["Web", "iOS", "Android", "macOS", "Windows", "Linux"];
 ---
 
 <div class="home not-content">
@@ -85,7 +85,7 @@ const targets = ["Web", "iOS", "Android", "Electron", "Electrobun"];
   </section>
   <section class="split example" id="example">
     <div>
-      <h2>One flow, five targets.</h2>
+      <h2>One flow, six platforms.</h2>
       <p>
         Use <code>effectFlow</code> for typed driver errors and composable actions, or write the
         same test with <code>async/await</code>. Both use the same test IDs across platforms.

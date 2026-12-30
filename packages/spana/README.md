@@ -20,7 +20,7 @@
   <a href="https://github.com/wezter96/spana/blob/main/.agents/skills/spana-testing/SKILL.md">Agent Skill</a>
 </p>
 
-**Enterprise capabilities. Startup speed.** Write one TypeScript E2E test for **Web, iOS, Android, macOS, Windows, Linux, Electron, Electrobun, and WebAssembly** (plus Android TV, tvOS, and HarmonyOS) with **0 required runtime dependencies**, Effect-native architecture, optional **FTLC `0.5.6`** native batch execution, zero-LLM property fuzzing, and a model-free stdio MCP server.
+**Enterprise capabilities. Startup speed.** Write one TypeScript E2E test for **Web, iOS, Android, macOS, Windows, and Linux** (plus WebAssembly, Android TV, tvOS, and HarmonyOS) with **0 required runtime dependencies**, Effect-native architecture, optional **FTLC `0.5.6`** native batch execution, zero-LLM property fuzzing, and a model-free stdio MCP server.
 
 ---
 

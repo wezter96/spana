@@ -2,7 +2,7 @@
 const setupPrompt = `Set up spana (spana-test) for fast, TypeScript-native E2E testing in this repository.
 
 Follow these steps:
-1. Inspect the workspace to detect our targets (Web, Capacitor iOS/Android, React Native, Electron, or Electrobun) and package manager (bun / npm / pnpm).
+1. Inspect the workspace to detect our targets (Web, iOS, Android, macOS, Windows, or Linux) and package manager (bun / npm / pnpm).
 2. Install spana-test as a devDependency (\`bun add -d spana-test\` or \`npm install -D spana-test\`, zero required runtime dependencies). If no local Chromium is installed, run \`npx spana install\`.
 3. If an existing Playwright Test suite is present, preview automatic conversion first with \`npx spana migrate --dry-run --out spana\`. Otherwise create \`spana.config.ts\` using \`defineConfig\` from \`spana-test\`:
    - Configure \`apps\` for our detected targets (e.g. \`apps.web.url\`, \`apps.android\`, \`apps.ios\`).
