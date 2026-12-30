@@ -3,6 +3,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { buildLastRunState, createLastRunStatePath, writeLastRunState } from "./iteration.js";
+import { planShards } from "../core/runner.js";
 import { selectShardFlows } from "./shard-plan.js";
 
 const flows = Array.from({ length: 424 }, (_, i) => ({
@@ -145,5 +146,54 @@ describe("heterogeneous shard machines", () => {
         ),
       ).toContain("positive");
     }
+  });
+
+  test("preserves exact weighted placement ties for ordinary timing hints", () => {
+    const partitions = planShards(
+      ["10", "5", "3a", "3b"],
+      { current: 1, total: 2, weights: [1, 3] },
+      {
+        durationHintsMs: { "10": 10_000, "5": 5_000, "3a": 3_000, "3b": 3_000 },
+        getName: (name) => name,
+      },
+    );
+    expect(partitions).toEqual([["5"], ["10", "3a", "3b"]]);
+  });
+
+  test("preserves exact fallback placement ties for unmeasured flows", () => {
+    const partitions = planShards(
+      ["huge", "unmeasured"],
+      { current: 1, total: 2, weights: [1, 3] },
+      {
+        durationHintsMs: { huge: 1e16, tiny: 1 },
+        getName: (name) => name,
+      },
+    );
+    expect(partitions).toEqual([["unmeasured"], ["huge"]]);
+  });
+
+  test("compares overflowed projected finish times by weight instead of tying", () => {
+    const duration = Number.MAX_VALUE / 4;
+    const partitions = planShards(
+      ["a", "b", "c", "d"],
+      { current: 1, total: 2, weights: [0.1, 0.2] },
+      {
+        durationHintsMs: { a: duration, b: duration, c: duration, d: duration },
+        getName: (name) => name,
+      },
+    );
+    expect(partitions.map((part) => part.length)).toEqual([1, 3]);
+  });
+
+  test("keeps unknown-flow fallback costs finite when timing hints are extreme", () => {
+    const partitions = planShards(
+      ["a", "b", "c", "d"],
+      { current: 1, total: 2 },
+      {
+        durationHintsMs: { x: Number.MAX_VALUE, y: Number.MAX_VALUE },
+        getName: (name) => name,
+      },
+    );
+    expect(partitions.map((part) => part.length)).toEqual([2, 2]);
   });
 });
