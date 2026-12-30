@@ -300,7 +300,7 @@ export function suite<T extends string = string, R extends string = string>(
 
   define(builder);
 
-  let ranBeforeAll = false;
+  let beforeAllPromise: Promise<void> | undefined;
   let completedCount = 0;
   let expectedRunCount = rawFlows.filter((f) => !f.config.skip && !f.config.fixme).length;
   const controller: SuiteAfterAllController = {
@@ -312,9 +312,9 @@ export function suite<T extends string = string, R extends string = string>(
   return rawFlows.map((entry) => {
     const innerFn = entry.fn;
     const wrappedFn: FlowFn<T, R> = async (ctx) => {
-      if (!ranBeforeAll && beforeAllHooks.length > 0) {
-        ranBeforeAll = true;
-        await runHooksSequentially(beforeAllHooks, ctx);
+      if (beforeAllHooks.length > 0) {
+        beforeAllPromise ??= runHooksSequentially(beforeAllHooks, ctx);
+        await beforeAllPromise;
       }
       await runHooksSequentially(beforeEachHooks, ctx);
       let flowError: unknown;

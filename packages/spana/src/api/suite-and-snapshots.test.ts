@@ -11,6 +11,7 @@ import type { FlowContext } from "./flow.js";
 import type { RawDriverService } from "../drivers/raw-driver.js";
 import { DriverError } from "../errors.js";
 import type { StepRecorder } from "../core/step-recorder.js";
+import { uncheckedCast } from "../core/unchecked-generic.js";
 
 describe("suite() grouping, nested step() & structured snapshots", () => {
   it("flattens nested suites, merges tags, and runs beforeAll/beforeEach/afterEach/afterAll hooks", async () => {
@@ -98,6 +99,41 @@ describe("suite() grouping, nested step() & structured snapshots", () => {
       "afterEach",
       "afterAll",
     ]);
+  });
+
+  it("makes concurrent flows await the same suite beforeAll hook", async () => {
+    const events: string[] = [];
+    let releaseBeforeAll = () => {};
+    const gate = new Promise<void>((resolve) => {
+      releaseBeforeAll = resolve;
+    });
+    const flows = suite("Concurrent setup", (s) => {
+      s.beforeAll(async () => {
+        events.push("beforeAll:start");
+        await gate;
+        events.push("beforeAll:end");
+      });
+      s.flow("first", async () => {
+        events.push("first");
+      });
+      s.flow("second", async () => {
+        events.push("second");
+      });
+    });
+    const [firstFlow, secondFlow] = flows;
+    if (!firstFlow || !secondFlow) throw new Error("expected two generated flows");
+    const ctx = uncheckedCast<FlowContext>({});
+    const first = firstFlow.fn(ctx);
+    const second = secondFlow.fn(ctx);
+    await Promise.resolve();
+    try {
+      expect(events).toEqual(["beforeAll:start"]);
+    } finally {
+      releaseBeforeAll();
+    }
+    await Promise.all([first, second]);
+    expect(events.indexOf("first")).toBeGreaterThan(events.indexOf("beforeAll:end"));
+    expect(events.indexOf("second")).toBeGreaterThan(events.indexOf("beforeAll:end"));
   });
 
   it("records named step() calls onto the active StepRecorder", async () => {
