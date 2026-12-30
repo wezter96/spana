@@ -124,7 +124,7 @@ describe("tokenizeXML edge cases", () => {
     expect(one(`<a v="x>y" w='a/>b' k="1"><b/></a>`)).toEqual([
       {
         tagName: "a",
-        attrs: { v: "x>y", k: "1" },
+        attrs: { v: "x>y", w: "a/>b", k: "1" },
         children: [{ tagName: "b", attrs: {}, children: [] }],
       },
     ]);
@@ -182,6 +182,157 @@ describe("tokenizeXML edge cases", () => {
       ["prototype", "z"],
     ]);
     expect(Object.getPrototypeOf(parsed?.attrs)).toBeNull();
+  });
+
+  test("single-quoted attributes round-trip with entity decoding", () => {
+    expect(parseAttributes(`a='x' b="y" c='&amp;&lt;' d='has "double" quotes'`)).toMatchObject({
+      a: "x",
+      b: "y",
+      c: "&<",
+      d: 'has "double" quotes',
+    });
+    expect(one(`<a single='1' double="2"/>`)).toEqual([
+      { tagName: "a", attrs: { single: "1", double: "2" }, children: [] },
+    ]);
+  });
+
+  test("numeric entities in the surrogate range stay literal", () => {
+    expect(parseAttributes('v="&#xD800;&#55296;&#xDFFF;&#xE000;"')).toMatchObject({
+      v: `&#xD800;&#55296;&#xDFFF;${String.fromCodePoint(0xe000)}`,
+    });
+  });
+
+  test("leading text is skipped before the first root node", () => {
+    expect(tokenizeXML("leading text <a/> trailing", "hierarchy")).toEqual([
+      { tagName: "a", attrs: {}, children: [] },
+    ]);
+  });
+
+  test("comment, processing-instruction, and CDATA payloads may contain markup brackets", () => {
+    expect(one(`<a><!-- > <b/> --><c/></a>`)).toEqual([
+      {
+        tagName: "a",
+        attrs: {},
+        children: [{ tagName: "c", attrs: {}, children: [] }],
+      },
+    ]);
+    expect(one(`<a><?pi > <b/> ?><c/></a>`)).toEqual([
+      {
+        tagName: "a",
+        attrs: {},
+        children: [{ tagName: "c", attrs: {}, children: [] }],
+      },
+    ]);
+    expect(one(`<a><![CDATA[ > <b/> ]]><c/></a>`)).toEqual([
+      {
+        tagName: "a",
+        attrs: {},
+        children: [{ tagName: "c", attrs: {}, children: [] }],
+      },
+    ]);
+  });
+
+  test("doctype and unterminated special sections do not hide following roots", () => {
+    expect(tokenizeXML("<!DOCTYPE html><a/>", "hierarchy")).toEqual([
+      { tagName: "a", attrs: {}, children: [] },
+    ]);
+    expect(tokenizeXML('<?xml version="1.0"?><a/>', "hierarchy")).toEqual([
+      { tagName: "a", attrs: {}, children: [] },
+    ]);
+    expect(tokenizeXML("<hierarchy><a><![CDATA[open</a><b/></hierarchy>", "hierarchy")).toEqual([
+      { tagName: "a", attrs: {}, children: [] },
+    ]);
+  });
+
+  test("consecutive special sections each consume only their own terminator", () => {
+    expect(one(`<a><?one?><?two?><!--first--><!--second--><b/></a>`)).toEqual([
+      {
+        tagName: "a",
+        attrs: {},
+        children: [{ tagName: "b", attrs: {}, children: [] }],
+      },
+    ]);
+  });
+
+  test("markup-looking text immediately before special terminators stays payload text", () => {
+    expect(one(`<a><!--<b>--><c/></a>`)).toEqual([
+      {
+        tagName: "a",
+        attrs: {},
+        children: [{ tagName: "c", attrs: {}, children: [] }],
+      },
+    ]);
+    expect(one(`<a><![CDATA[<b>]]><c/></a>`)).toEqual([
+      {
+        tagName: "a",
+        attrs: {},
+        children: [{ tagName: "c", attrs: {}, children: [] }],
+      },
+    ]);
+    expect(one(`<a><?pi <b?><c/></a>`)).toEqual([
+      {
+        tagName: "a",
+        attrs: {},
+        children: [{ tagName: "c", attrs: {}, children: [] }],
+      },
+    ]);
+  });
+
+  test("leading whitespace before the document still reaches the first root", () => {
+    expect(tokenizeXML(" \n\t<a/>", "hierarchy")).toEqual([
+      { tagName: "a", attrs: {}, children: [] },
+    ]);
+  });
+
+  test("leading text that resembles wrapper markup is still only text", () => {
+    expect(tokenizeXML("x/hierarchy <a/>", "hierarchy")).toEqual([
+      { tagName: "a", attrs: {}, children: [] },
+    ]);
+    expect(tokenizeXML("xhierarchy <a/>", "hierarchy")).toEqual([
+      { tagName: "a", attrs: {}, children: [] },
+    ]);
+  });
+
+  test("slashes in text and repeated closers are not structural markup", () => {
+    expect(one(`<a>x/<b/></a>`)).toEqual([
+      {
+        tagName: "a",
+        attrs: {},
+        children: [{ tagName: "b", attrs: {}, children: [] }],
+      },
+    ]);
+    expect(one(`<a>><b/></a>`)).toEqual([
+      {
+        tagName: "a",
+        attrs: {},
+        children: [{ tagName: "b", attrs: {}, children: [] }],
+      },
+    ]);
+  });
+
+  test("consecutive CDATA and declaration sections advance independently", () => {
+    expect(one(`<a><![CDATA[1]]><![CDATA[2]]><b/></a>`)).toEqual([
+      {
+        tagName: "a",
+        attrs: {},
+        children: [{ tagName: "b", attrs: {}, children: [] }],
+      },
+    ]);
+    expect(tokenizeXML("<!A><!B><a/>", "hierarchy")).toEqual([
+      { tagName: "a", attrs: {}, children: [] },
+    ]);
+  });
+
+  test("an unterminated processing instruction consumes the rest of the input", () => {
+    expect(tokenizeXML("<hierarchy><a><?pi<b/></a></hierarchy>", "hierarchy")).toEqual([
+      { tagName: "a", attrs: {}, children: [] },
+    ]);
+  });
+
+  test("a malformed slash inside an opener is not self-closing without a greater-than sign", () => {
+    expect(tokenizeXML(`<hierarchy><a/<b k="v"></hierarchy>`, "hierarchy")).toEqual([
+      { tagName: "a", attrs: { k: "v" }, children: [] },
+    ]);
   });
 
   test("deep nesting parses without exhausting the call stack", () => {
