@@ -201,11 +201,16 @@ function timeProfile(rows: XmlValue[][]) {
 
 function hitchFrames(xml: string, hitches: XmlValue[][], frames: XmlValue[][]): FrameMetrics {
   const durationMs = (row: XmlValue[]) => nsToMs(valueOf(row, "duration")?.text);
+  const validFrame = (row: XmlValue[]) => {
+    const start = nsToMs(valueOf(row, "start-time")?.text);
+    const duration = durationMs(row);
+    return Number.isFinite(start) && Number.isFinite(duration) && duration > 0;
+  };
   const positiveDuration = (row: XmlValue[]) => {
     const duration = durationMs(row);
     return Number.isFinite(duration) && duration > 0;
   };
-  const validFrames = frames.filter(positiveDuration);
+  const validFrames = frames.filter(validFrame);
   const frameDurations = validFrames.map(durationMs);
   const frameSamples = validFrames.flatMap((row) => {
     const start = nsToMs(valueOf(row, "start-time")?.text);
