@@ -12,10 +12,16 @@ function runWithTestClock<A, E>(effect: Effect.Effect<A, E>): Promise<A> {
   );
 }
 
-async function probeTimes(delays: readonly number[], timeout = 250): Promise<number[]> {
+async function probeTimes(
+  delays: readonly number[],
+  timeout = 250,
+  options: Omit<FunctionWaitOptions, "timeout"> = {},
+  initialOffset = 0,
+): Promise<number[]> {
   const seen: number[] = [];
   await runWithTestClock(
     Effect.gen(function* () {
+      if (initialOffset > 0) yield* TestClock.adjust(initialOffset);
       const fiber = yield* Effect.forkChild(
         waitForTruthy(
           () =>
@@ -26,7 +32,7 @@ async function probeTimes(delays: readonly number[], timeout = 250): Promise<num
               if (delay > 0) yield* Effect.sleep(Duration.millis(delay));
               return index === delays.length - 1 ? "ready" : "";
             }),
-          { timeout },
+          { timeout, ...options },
         ),
       );
       yield* TestClock.adjust(timeout + 100);
@@ -62,6 +68,19 @@ describe("waitForTruthy adaptive probe laws", () => {
         expect(Number(second) % 25).toBe(0);
       }),
     );
+  });
+
+  test("the startup cadence switches to 100ms probes exactly after the 100ms slot", async () => {
+    expect(await probeTimes([0, 0, 0, 0, 0, 0], 250)).toEqual([0, 25, 50, 75, 100, 200]);
+  });
+
+  test("probe scheduling stays relative when the monotonic clock does not start at zero", async () => {
+    const times = await probeTimes([0, 0, 0], 250, {}, 1_000);
+    expect(times.map((time) => time - 1_000)).toEqual([0, 25, 50]);
+  });
+
+  test("a positive fixed poll interval is accepted and exact", async () => {
+    expect(await probeTimes([0, 0], 100, { pollInterval: 40 })).toEqual([0, 40]);
   });
 });
 
@@ -113,6 +132,24 @@ describe("waitForTruthy validation and error contracts", () => {
     );
     expect(error.message).toBe("waitForFunction() timed out after 0ms");
     expect(error.command).toBe("waitForFunction");
+  });
+
+  test("non-navigation evaluation failures return immediately without a retry", async () => {
+    const failure = new DriverError({ message: "evaluation exploded" });
+    let calls = 0;
+    const error = await runEffectPromise(
+      Effect.flip(
+        waitForTruthy(
+          () => {
+            calls += 1;
+            return Effect.fail(failure);
+          },
+          { timeout: 100 },
+        ),
+      ),
+    );
+    expect(error).toBe(failure);
+    expect(calls).toBe(1);
   });
 
   test("timeout errors include exact elapsed timeout, transient cause text, and command", async () => {
