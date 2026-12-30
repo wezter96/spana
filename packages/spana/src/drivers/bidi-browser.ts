@@ -727,6 +727,13 @@ function matchersEqual(a: BrowserRouteMatcher, b: BrowserRouteMatcher): boolean 
 const makeBidiBrowserDriver = Effect.fn("Spana.makeBidiBrowserDriver")(function* (
   options: BidiBrowserDriverOptions = {},
 ): Effect.fn.Return<RawDriverService, DriverError> {
+  const commandTimeoutMs = options.evaluateTimeout ?? 15_000;
+  if (!Number.isFinite(commandTimeoutMs) || commandTimeoutMs < 0) {
+    return yield* makeBidiError(
+      "client configuration",
+      new RangeError("WebDriver BiDi evaluateTimeout must be a finite non-negative number"),
+    );
+  }
   const launchedHandle = options.wsEndpoint
     ? undefined
     : yield* Effect.tryPromise({
@@ -740,7 +747,7 @@ const makeBidiBrowserDriver = Effect.fn("Spana.makeBidiBrowserDriver")(function*
   const client = new WebDriverBidiClient({
     webSocketUrl: wsEndpoint,
     skipAutoContext: true,
-    commandTimeoutMs: options.evaluateTimeout ?? 15_000,
+    commandTimeoutMs,
     ...ifDefined(options.createWebSocket, (f) => ({ createWebSocket: f })),
   });
   const domChannel = new BidiDomChannel({
