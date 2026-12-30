@@ -1,7 +1,11 @@
 import { expect, test } from "bun:test";
 import { existsSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { createSecureTempJsonFile, devicectlAppListIncludes } from "./ios.js";
+import {
+  createSecureTempJsonFile,
+  devicectlAppListIncludes,
+  parseDevicectlAppBundleIds,
+} from "./ios.js";
 
 test("devicectl JSON output files use unique private directories", () => {
   const first = createSecureTempJsonFile("spana-test-devicectl-");
@@ -35,6 +39,12 @@ test("devicectl app lookup requires an exact bundle identifier", () => {
   expect(devicectlAppListIncludes(output, "com.example.app")).toBe(true);
   expect(devicectlAppListIncludes(output, "com.example")).toBe(false);
   expect(devicectlAppListIncludes(output, "com.example.other.suffix")).toBe(false);
+});
+
+test("devicectl app parsing distinguishes an empty inventory from a missing one", () => {
+  expect(parseDevicectlAppBundleIds(JSON.stringify({ result: { apps: [] } }))).toEqual([]);
+  expect(parseDevicectlAppBundleIds(JSON.stringify({ result: {} }))).toBeUndefined();
+  expect(parseDevicectlAppBundleIds(JSON.stringify({}))).toBeUndefined();
 });
 
 test("devicectl app lookup rejects malformed or incomplete JSON", () => {

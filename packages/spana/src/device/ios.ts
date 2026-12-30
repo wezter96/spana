@@ -479,17 +479,20 @@ const DevicectlAppsJsonSchema = Schema.fromJsonString(
   }),
 );
 
-function decodeDevicectlAppBundleIds(output: string): readonly string[] | undefined {
+/** Parsed app inventory, or undefined when devicectl did not report one. */
+export function parseDevicectlAppBundleIds(output: string): readonly string[] | undefined {
   const decoded = Schema.decodeOption(DevicectlAppsJsonSchema)(output);
   if (Option.isNone(decoded)) return undefined;
-  return (decoded.value.result?.apps ?? []).flatMap((app) =>
+  const apps = decoded.value.result?.apps;
+  if (!apps) return undefined;
+  return apps.flatMap((app) =>
     typeof app.bundleIdentifier === "string" ? [app.bundleIdentifier] : [],
   );
 }
 
 /** Exact bundle-id membership in `devicectl device info apps --json-output` output. */
 export function devicectlAppListIncludes(output: string, bundleId: string): boolean {
-  return (decodeDevicectlAppBundleIds(output) ?? []).includes(bundleId);
+  return (parseDevicectlAppBundleIds(output) ?? []).includes(bundleId);
 }
 
 function listPhysicalDevicesViaDevicectl(): IOSPhysicalDevice[] | null {
@@ -663,7 +666,7 @@ function hasAppOnPhysicalDevice(udid: string, bundleId: string): boolean {
       throw new Error(`Unable to inspect installed apps on physical iOS device ${udid}`);
     }
     const output = readJsonFile(tmpFile);
-    const bundleIds = output === null ? undefined : decodeDevicectlAppBundleIds(output);
+    const bundleIds = output === null ? undefined : parseDevicectlAppBundleIds(output);
     if (!bundleIds) {
       throw new Error(`Unable to read installed apps on physical iOS device ${udid}`);
     }
