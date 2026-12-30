@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { uncheckedCast } from "../core/unchecked-generic.js";
+import { rejectionOf } from "../testing/rejection-of.js";
 import { createAiChatEmulator } from "./ai-chat-mock.js";
 import { createApiEmulator, type ApiEmulator } from "./api-emulator.js";
 
@@ -137,6 +138,56 @@ describe("createApiEmulator resources", () => {
       );
       expect(await deleted.json()).toEqual({ deleted: true, id: "created-id" });
     } finally {
+      await api.close();
+    }
+  });
+  test("supports a resource mounted at the root path", async () => {
+    const api = createApiEmulator({
+      resources: {
+        health: { path: "/", seed: [{ id: "root-row", ok: true }] },
+      },
+    });
+    try {
+      const response = await api.handleRequest(req("/"));
+      expect(response.status).toBe(200);
+      expect(await response.json()).toEqual([{ id: "root-row", ok: true }]);
+      const row = await api.handleRequest(req("/root-row"));
+      expect(row.status).toBe(200);
+      expect(await row.json()).toEqual({ id: "root-row", ok: true });
+    } finally {
+      await api.close();
+    }
+  });
+});
+
+describe("createApiEmulator server lifecycle", () => {
+  test("returns a deterministic 500 when a route handler throws", async () => {
+    const api = createApiEmulator();
+    api.route("GET", "/boom", () => {
+      throw new Error("route exploded");
+    });
+    const started = await api.start();
+    try {
+      const response = await fetch(`${started.url}/boom`);
+      expect(response.status).toBe(500);
+      expect(await response.json()).toEqual({ error: "route exploded" });
+    } finally {
+      await started.close();
+      await api.close();
+    }
+  });
+
+  test("rejects a second start while the first server is active", async () => {
+    const api = createApiEmulator();
+    const first = await api.start();
+    try {
+      const secondAttempt = api.start().then(async (started) => {
+        await started.close();
+        throw new Error("unexpected second server start");
+      });
+      expect(await rejectionOf(secondAttempt)).toContain("ApiEmulator is already started");
+    } finally {
+      await first.close();
       await api.close();
     }
   });

@@ -413,7 +413,8 @@ export function createApiEmulator(options: ApiEmulatorOptions = {}): ApiEmulator
     spec: EmulatorResourceSpec,
     req: EmulatorRequest,
   ): Response | null => {
-    const basePath = (spec.path ?? `/api/${name}`).replace(/\/+$/, "");
+    const trimmedPath = (spec.path ?? `/api/${name}`).replace(/\/+$/, "");
+    const basePath = trimmedPath === "" ? "/" : trimmedPath;
     const table = tableNameFor(name);
     const pk = spec.primaryKey ?? "id";
 
@@ -436,7 +437,7 @@ export function createApiEmulator(options: ApiEmulatorOptions = {}): ApiEmulator
       return null;
     }
 
-    const params = matchPathPattern(`${basePath}/:id`, req.path);
+    const params = matchPathPattern(basePath === "/" ? "/:id" : `${basePath}/:id`, req.path);
     const id = params?.["id"];
     if (!id) return null;
 
@@ -622,18 +623,32 @@ export function createApiEmulator(options: ApiEmulatorOptions = {}): ApiEmulator
     },
     handleRequest,
     async start(opts = {}) {
+      if (server) throw new Error("ApiEmulator is already started");
       const host = opts.host ?? "127.0.0.1";
       const port = opts.port ?? 0;
       const srv = createServer((req, res) => {
         void (async () => {
-          const bodyText = await readNodeRequestBody(req);
-          const webRes = await handleRequest({
-            method: req.method ?? "GET",
-            url: req.url ?? "/",
-            headers: normalizeNodeHeaders(req.headers),
-            bodyText,
-          });
-          await writeWebResponseToNode(webRes, res);
+          try {
+            const bodyText = await readNodeRequestBody(req);
+            const webRes = await handleRequest({
+              method: req.method ?? "GET",
+              url: req.url ?? "/",
+              headers: normalizeNodeHeaders(req.headers),
+              bodyText,
+            });
+            await writeWebResponseToNode(webRes, res);
+          } catch (error) {
+            if (!res.headersSent) {
+              const message = error instanceof Error ? error.message : String(error);
+              res.writeHead(500, {
+                "content-type": "application/json",
+                ...corsHeaders(),
+              });
+              res.end(JSON.stringify({ error: message }));
+            } else {
+              res.end();
+            }
+          }
         })();
       });
       server = srv;
