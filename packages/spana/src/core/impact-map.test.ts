@@ -22,6 +22,11 @@ describe("impact map (0.22 item 8)", () => {
     ]);
   });
 
+  test("rejects unterminated and overflowing VLQ mapping fields", () => {
+    expect(() => decodeMappings("g")).toThrow("Unterminated");
+    expect(() => decodeMappings("////////////A")).toThrow("too large");
+  });
+
   test("a function that never ran does not count its source as executed", () => {
     const script = "function a(){return 1}\nfunction b(){return 2}\n";
     const coverage = {
