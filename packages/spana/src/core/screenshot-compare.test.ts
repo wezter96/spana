@@ -27,6 +27,29 @@ function makePng(
   return PNG.sync.write(png);
 }
 
+function solid4(r: number, g: number, b: number): Buffer {
+  return makePng(4, 4, { r, g, b });
+}
+
+function pngPixels(
+  width: number,
+  height: number,
+  valueAt: (x: number, y: number) => number,
+): Buffer {
+  const png = new PNG({ width, height });
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      const idx = (y * width + x) * 4;
+      const value = valueAt(x, y);
+      png.data[idx] = value;
+      png.data[idx + 1] = value;
+      png.data[idx + 2] = value;
+      png.data[idx + 3] = 255;
+    }
+  }
+  return PNG.sync.write(png);
+}
+
 function isValidPng(buf: Buffer): boolean {
   // PNG magic bytes: 89 50 4E 47 0D 0A 1A 0A
   return buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47;
@@ -207,49 +230,15 @@ describe("applyMask", () => {
 
 describe("screenshot comparison hardening", () => {
   it("layout-tolerant comparison still inspects partial edge blocks", () => {
-    const width = 10;
-    const height = 4;
-    const expectedPng = new PNG({ width, height });
-    const actualPng = new PNG({ width, height });
-    for (let y = 0; y < height; y++) {
-      for (let x = 8; x < width; x++) {
-        const idx = (y * width + x) * 4;
-        actualPng.data[idx] = 255;
-        actualPng.data[idx + 1] = 255;
-        actualPng.data[idx + 2] = 255;
-        actualPng.data[idx + 3] = 255;
-      }
-    }
-    const result = compareScreenshots(PNG.sync.write(expectedPng), PNG.sync.write(actualPng), {
+    const expected = pngPixels(10, 4, () => 0);
+    const actual = pngPixels(10, 4, (x) => (x >= 8 ? 255 : 0));
+    const result = compareScreenshots(expected, actual, {
       mode: "layout-tolerant",
       maxDiffPixelRatio: 0.01,
     });
     expect(result.match).toBe(false);
     expect(result.mode).toBe("layout-tolerant");
     expect(result.diffPixelRatio).toBeGreaterThan(0);
-  });
-
-  it("rejects malformed rgba alpha syntax instead of producing a corrupt mask channel", () => {
-    expect(parseMaskColor("rgba(1, 2, 3, 1.2.3)")).toEqual([128, 128, 128, 255]);
-    expect(parseMaskColor("rgba(1, 2, 3, 2)")).toEqual([128, 128, 128, 255]);
-    expect(parseMaskColor("rgba(1, 2, 3, 0.5)")).toEqual([1, 2, 3, 128]);
-  });
-
-  it("rejects non-finite crop bounds", async () => {
-    const base = makePng(4, 4, { r: 1, g: 2, b: 3 });
-    expect(
-      await rejectionOf(cropToElement(base, { x: Number.NaN, y: 0, width: 1, height: 1 })),
-    ).toContain("finite");
-    expect(
-      await rejectionOf(cropToElement(base, { x: 0, y: 0, width: Infinity, height: 1 })),
-    ).toContain("finite");
-  });
-
-  it("rejects non-finite mask regions instead of silently leaving content unmasked", async () => {
-    const base = makePng(4, 4, { r: 1, g: 2, b: 3 });
-    expect(
-      await rejectionOf(applyMask(base, [{ x: 0, y: 0, width: Number.NaN, height: 1 }])),
-    ).toContain("finite");
   });
 
   it("compareVisualBytes returns masked artifacts only for mismatches", async () => {
@@ -274,15 +263,6 @@ describe("screenshot comparison hardening", () => {
 });
 
 describe("visual comparison exact contracts", () => {
-  it("parses hex and rgb mask colors exactly, with fallback for invalid input", () => {
-    expect(parseMaskColor("#abc")).toEqual([170, 187, 204, 255]);
-    expect(parseMaskColor("#11223380")).toEqual([17, 34, 51, 128]);
-    expect(parseMaskColor("rgb(1, 20, 300)")).toEqual([1, 20, 255, 255]);
-    expect(parseMaskColor(" rgba(4,5,6,.25) ")).toEqual([4, 5, 6, 64]);
-    expect(parseMaskColor("not-a-color")).toEqual([128, 128, 128, 255]);
-    expect(parseMaskColor("")).toEqual([128, 128, 128, 255]);
-  });
-
   it("cropToElement copies the exact rounded source rectangle", async () => {
     const width = 4;
     const height = 3;
@@ -359,20 +339,10 @@ describe("visual comparison exact contracts", () => {
   });
 
   it("layout tolerance follows the documented luminance coefficients and threshold", () => {
-    const solid = (red: number, green: number, blue: number) => {
-      const png = new PNG({ width: 4, height: 4 });
-      for (let i = 0; i < 16; i++) {
-        png.data[i * 4] = red;
-        png.data[i * 4 + 1] = green;
-        png.data[i * 4 + 2] = blue;
-        png.data[i * 4 + 3] = 255;
-      }
-      return PNG.sync.write(png);
-    };
-    const black = solid(0, 0, 0);
-    const red60 = solid(60, 0, 0);
-    const green100 = solid(0, 100, 0);
-    const blue150 = solid(0, 0, 150);
+    const black = solid4(0, 0, 0);
+    const red60 = solid4(60, 0, 0);
+    const green100 = solid4(0, 100, 0);
+    const blue150 = solid4(0, 0, 150);
     const opts = { mode: "layout-tolerant" as const, maxDiffPixelRatio: 0, threshold: 0 };
     expect(compareScreenshots(black, red60, opts).match).toBe(true);
     expect(compareScreenshots(black, green100, opts).match).toBe(false);
@@ -382,41 +352,21 @@ describe("visual comparison exact contracts", () => {
 
 describe("visual comparison boundary contracts", () => {
   it("uses strict luminance threshold boundaries for each color channel", () => {
-    const solid = (red: number, green: number, blue: number) => {
-      const png = new PNG({ width: 4, height: 4 });
-      for (let i = 0; i < 16; i++) {
-        png.data[i * 4] = red;
-        png.data[i * 4 + 1] = green;
-        png.data[i * 4 + 2] = blue;
-        png.data[i * 4 + 3] = 255;
-      }
-      return PNG.sync.write(png);
-    };
-    const black = solid(0, 0, 0);
+    const black = solid4(0, 0, 0);
     const opts = { mode: "layout-tolerant" as const, maxDiffPixelRatio: 0, threshold: 0 };
-    expect(compareScreenshots(black, solid(60, 0, 0), opts).match).toBe(true);
-    expect(compareScreenshots(black, solid(61, 0, 0), opts).match).toBe(false);
-    expect(compareScreenshots(black, solid(0, 30, 0), opts).match).toBe(true);
-    expect(compareScreenshots(black, solid(0, 31, 0), opts).match).toBe(false);
-    expect(compareScreenshots(black, solid(0, 0, 157), opts).match).toBe(true);
-    expect(compareScreenshots(black, solid(0, 0, 158), opts).match).toBe(false);
-    expect(compareScreenshots(black, solid(48, 0, 32), opts).match).toBe(true);
+    expect(compareScreenshots(black, solid4(60, 0, 0), opts).match).toBe(true);
+    expect(compareScreenshots(black, solid4(61, 0, 0), opts).match).toBe(false);
+    expect(compareScreenshots(black, solid4(0, 30, 0), opts).match).toBe(true);
+    expect(compareScreenshots(black, solid4(0, 31, 0), opts).match).toBe(false);
+    expect(compareScreenshots(black, solid4(0, 0, 157), opts).match).toBe(true);
+    expect(compareScreenshots(black, solid4(0, 0, 158), opts).match).toBe(false);
+    expect(compareScreenshots(black, solid4(48, 0, 32), opts).match).toBe(true);
   });
 
   it("reports fractional block coverage independently of pixel coverage", () => {
-    const expectedPng = new PNG({ width: 8, height: 4 });
-    const actualPng = new PNG({ width: 8, height: 4 });
-    for (let y = 0; y < 4; y++) {
-      for (let x = 0; x < 8; x++) {
-        const idx = (y * 8 + x) * 4;
-        actualPng.data[idx] = x < 4 ? 100 : 1;
-        actualPng.data[idx + 1] = 0;
-        actualPng.data[idx + 2] = 0;
-        actualPng.data[idx + 3] = 255;
-        expectedPng.data[idx + 3] = 255;
-      }
-    }
-    const result = compareScreenshots(PNG.sync.write(expectedPng), PNG.sync.write(actualPng), {
+    const expected = pngPixels(8, 4, () => 0);
+    const actual = pngPixels(8, 4, (x) => (x < 4 ? 100 : 1));
+    const result = compareScreenshots(expected, actual, {
       mode: "layout-tolerant",
       threshold: 0,
       maxDiffPixelRatio: 0,
@@ -426,22 +376,39 @@ describe("visual comparison boundary contracts", () => {
     expect(result.match).toBe(false);
   });
 
+  it("weights partial edge blocks by area instead of diluting interior regressions", () => {
+    const make = (changed: (x: number) => boolean) =>
+      pngPixels(5, 4, (x) => (changed(x) ? 255 : 0));
+    const black = make(() => false);
+    const interior = compareScreenshots(
+      black,
+      make((x) => x < 4),
+      {
+        mode: "layout-tolerant",
+        threshold: 0,
+        maxDiffPixelRatio: 0.5,
+      },
+    );
+    expect(interior.match).toBe(false);
+    expect(interior.diffPixelRatio).toBe(0.8);
+    const edge = compareScreenshots(
+      black,
+      make((x) => x === 4),
+      {
+        mode: "layout-tolerant",
+        threshold: 0,
+        maxDiffPixelRatio: 0.01,
+      },
+    );
+    expect(edge.match).toBe(false);
+    expect(edge.diffPixelRatio).toBe(0.2);
+  });
+
   it("layout-tolerant comparison inspects partial bottom edge blocks", () => {
-    const width = 4;
-    const height = 10;
-    const expectedPng = new PNG({ width, height });
-    const actualPng = new PNG({ width, height });
-    for (let y = 8; y < height; y++) {
-      for (let x = 0; x < width; x++) {
-        const idx = (y * width + x) * 4;
-        actualPng.data[idx] = 255;
-        actualPng.data[idx + 1] = 255;
-        actualPng.data[idx + 2] = 255;
-        actualPng.data[idx + 3] = 255;
-      }
-    }
+    const expected = pngPixels(4, 10, () => 0);
+    const actual = pngPixels(4, 10, (_x, y) => (y >= 8 ? 255 : 0));
     expect(
-      compareScreenshots(PNG.sync.write(expectedPng), PNG.sync.write(actualPng), {
+      compareScreenshots(expected, actual, {
         mode: "layout-tolerant",
         threshold: 0,
         maxDiffPixelRatio: 0.01,
@@ -467,15 +434,12 @@ describe("visual comparison boundary contracts", () => {
     expect([far.width, far.height]).toEqual([1, 1]);
   });
 
-  it("rejects malformed hex colors and accepts uppercase hex", () => {
+  it("parses mask color formats and rejects malformed input exactly", () => {
     expect(parseMaskColor("#ABCDEF")).toEqual([171, 205, 239, 255]);
     expect(parseMaskColor("#abcd")).toEqual([128, 128, 128, 255]);
     expect(parseMaskColor("#1122334455")).toEqual([128, 128, 128, 255]);
     expect(parseMaskColor("#112233xx")).toEqual([128, 128, 128, 255]);
     expect(parseMaskColor("x#112233")).toEqual([128, 128, 128, 255]);
-  });
-
-  it("parses multi-digit rgb channels and alpha endpoints exactly", () => {
     expect(parseMaskColor("rgba(12, 34, 256, 0.75)")).toEqual([12, 34, 255, 191]);
     expect(parseMaskColor("rgba(12, 34, 56, 0)")).toEqual([12, 34, 56, 0]);
     expect(parseMaskColor("rgba(12, 34, 56, 1)")).toEqual([12, 34, 56, 255]);
@@ -483,6 +447,15 @@ describe("visual comparison boundary contracts", () => {
     expect(parseMaskColor("xrgb(1,2,3)")).toEqual([128, 128, 128, 255]);
     expect(parseMaskColor("rgb(1,2,3)x")).toEqual([128, 128, 128, 255]);
     expect(parseMaskColor("rgb(1 , 2 , 3 )")).toEqual([1, 2, 3, 255]);
+    expect(parseMaskColor("rgba(1, 2, 3, 1.2.3)")).toEqual([128, 128, 128, 255]);
+    expect(parseMaskColor("rgba(1, 2, 3, 2)")).toEqual([128, 128, 128, 255]);
+    expect(parseMaskColor("rgba(1, 2, 3, 0.5)")).toEqual([1, 2, 3, 128]);
+    expect(parseMaskColor("#abc")).toEqual([170, 187, 204, 255]);
+    expect(parseMaskColor("#11223380")).toEqual([17, 34, 51, 128]);
+    expect(parseMaskColor("rgb(1, 20, 300)")).toEqual([1, 20, 255, 255]);
+    expect(parseMaskColor(" rgba(4,5,6,.25) ")).toEqual([4, 5, 6, 64]);
+    expect(parseMaskColor("not-a-color")).toEqual([128, 128, 128, 255]);
+    expect(parseMaskColor("")).toEqual([128, 128, 128, 255]);
   });
 
   it("empty masks return the original buffer identity", async () => {
@@ -506,6 +479,9 @@ describe("visual comparison boundary contracts", () => {
     expect(
       await rejectionOf(cropToElement(base, { x: Number.NaN, y: 0, width: 1, height: 1 })),
     ).toBe("crop bounds must contain finite numbers");
+    expect(await rejectionOf(cropToElement(base, { x: 0, y: 0, width: Infinity, height: 1 }))).toBe(
+      "crop bounds must contain finite numbers",
+    );
     expect(await rejectionOf(applyMask(base, [{ x: 0, y: 0, width: Number.NaN, height: 1 }]))).toBe(
       "mask region must contain finite numbers",
     );

@@ -79,8 +79,9 @@ function computeBlockLuminanceDiffRatio(
 ): number {
   const blocksX = Math.max(1, Math.ceil(width / blockSize));
   const blocksY = Math.max(1, Math.ceil(height / blockSize));
-  let diffBlocks = 0;
-  const totalBlocks = blocksX * blocksY;
+  let diffWeight = 0;
+  let totalWeight = 0;
+  const fullBlockArea = blockSize * blockSize;
 
   for (let by = 0; by < blocksY; by++) {
     const startY = by * blockSize;
@@ -88,6 +89,8 @@ function computeBlockLuminanceDiffRatio(
     for (let bx = 0; bx < blocksX; bx++) {
       const startX = bx * blockSize;
       const endX = Math.min(width, startX + blockSize);
+      const weight = ((endY - startY) * (endX - startX)) / fullBlockArea;
+      totalWeight += weight;
       if (
         isBlockLuminanceDifferent(
           expectedData,
@@ -97,11 +100,11 @@ function computeBlockLuminanceDiffRatio(
           luminanceDeltaThreshold,
         )
       ) {
-        diffBlocks++;
+        diffWeight += weight;
       }
     }
   }
-  return totalBlocks === 0 ? 0 : diffBlocks / totalBlocks;
+  return totalWeight === 0 ? 0 : diffWeight / totalWeight;
 }
 
 function compareWithPngJs(

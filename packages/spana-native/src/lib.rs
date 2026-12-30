@@ -138,10 +138,11 @@ fn block_luminance_diff_ratio(
     block_size: usize,
     luma_threshold: u32,
 ) -> f64 {
-    let blocks_x = (width / block_size).max(1);
-    let blocks_y = (height / block_size).max(1);
-    let total_blocks = blocks_x * blocks_y;
-    let mut diff_blocks = 0usize;
+    let blocks_x = width.div_ceil(block_size).max(1);
+    let blocks_y = height.div_ceil(block_size).max(1);
+    let full_block_area = (block_size * block_size) as f64;
+    let mut diff_weight = 0.0;
+    let mut total_weight = 0.0;
 
     for by in 0..blocks_y {
         let start_y = by * block_size;
@@ -162,16 +163,18 @@ fn block_luminance_diff_ratio(
                     count += 1;
                 }
             }
+            let weight = ((end_y - start_y) * (end_x - start_x)) as f64 / full_block_area;
+            total_weight += weight;
             if count > 0 && sum_exp.abs_diff(sum_act) > luma_threshold * count {
-                diff_blocks += 1;
+                diff_weight += weight;
             }
         }
     }
 
-    if total_blocks == 0 {
+    if total_weight == 0.0 {
         0.0
     } else {
-        (diff_blocks as f64) / (total_blocks as f64)
+        diff_weight / total_weight
     }
 }
 
