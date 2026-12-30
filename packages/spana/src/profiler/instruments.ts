@@ -60,7 +60,7 @@ export function buildXctraceRecordArgs(options: XctraceRecordOptions): string[] 
   ];
   if (options.timeLimitMs !== undefined) {
     if (!Number.isFinite(options.timeLimitMs) || options.timeLimitMs <= 0) {
-      throw new Error(`Invalid xctrace time limit: ${JSON.stringify(options.timeLimitMs)}`);
+      throw new Error(`Invalid xctrace timeLimitMs: ${JSON.stringify(options.timeLimitMs)}`);
     }
     args.push("--time-limit", `${Math.ceil(options.timeLimitMs)}ms`);
   }
