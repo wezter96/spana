@@ -3,6 +3,7 @@ import { createServer, type Server } from "node:net";
 import { createInterface } from "node:readline";
 import { Effect } from "effect";
 import { isRecord } from "../../core/type-guards.js";
+import { parseNativeBridgeTree } from "./driver.js";
 import { createNativeBridgeDriver, generateNativeBridgeToken } from "./index.js";
 
 const cleanups: Array<() => Promise<void>> = [];
@@ -105,5 +106,32 @@ describe("native-bridge driver", () => {
     expect(server.received).toContain("tree");
     expect(server.received).toContain("batch");
     expect(server.received).toContain("reset");
+  });
+});
+
+describe("parseNativeBridgeTree adversarial input", () => {
+  test("converts pathologically deep trees without recursive stack overflow", () => {
+    const depth = 20_000;
+    let node = '{"id":"leaf","bounds":{"x":0,"y":0,"width":1,"height":1}}';
+    for (let i = 0; i < depth; i++) node = `{"id":"group","children":[${node}]}`;
+
+    const root = parseNativeBridgeTree(node);
+    let element = root;
+    let seen = 0;
+    while (element.children?.[0]) {
+      element = element.children[0];
+      seen++;
+    }
+    expect(seen).toBe(depth);
+    expect(element.id).toBe("leaf");
+  });
+
+  test("sanitizes overflowing and negative bounds instead of emitting invalid geometry", () => {
+    const root = parseNativeBridgeTree(
+      '{"bounds":{"x":1e999,"y":-20,"width":1e999,"height":-10},"children":[{"bounds":{"x":0,"y":0,"width":10,"height":10}}]}',
+    );
+
+    expect(root.bounds).toEqual({ x: 0, y: -20, width: 0, height: 0 });
+    expect(root.children?.[0]?.bounds).toEqual({ x: 0, y: 0, width: 10, height: 10 });
   });
 });
