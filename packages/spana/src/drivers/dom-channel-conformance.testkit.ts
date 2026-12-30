@@ -178,4 +178,11 @@ export function registerDomChannelConformanceTests(
       expect(await adapter.channel.query(byCss("button"))).toEqual([]);
     });
   });
+
+  test("cleanup is idempotent", async () => {
+    await withAdapter(makeAdapter, async (adapter) => {
+      await adapter.close();
+      await adapter.close();
+    });
+  });
 }

@@ -158,6 +158,43 @@ describe("classifyError", () => {
     expect(result.category).toBe("device-disconnected");
   });
 
+  it("classifies timeout text uniformly across browser, desktop, and mobile driver transports", () => {
+    const cases = [
+      ["playwright", "Timeout 5000ms exceeded."],
+      ["cdp", 'CDP command "Runtime.evaluate" timed out after 10000ms'],
+      ["bidi", "WebDriver BiDi command timed out (script.evaluate) after 15000ms"],
+      ["electron", "CDP: WebSocket connection to ws://127.0.0.1:9222 timed out after 10000ms"],
+      ["android-agent", 'AndroidAgent "tap" timed out after 15000ms'],
+      ["native-bridge", 'NativeBridge "tap" timed out after 10000ms'],
+      ["spana-bridge", 'spana-bridge "evaluate" timed out after 1000ms'],
+    ] as const;
+
+    for (const [driver, message] of cases) {
+      expect(classifyError(new Error(message)).category, driver).toBe("timeout");
+    }
+  });
+
+  it("does not treat hyphens inside selector text as timeout evidence", () => {
+    const result = classifyError(
+      new Error('Element matching text "session-timeout" was not found'),
+    );
+    expect(result.category).toBe("element-not-found");
+  });
+
+  it("classifies transport loss uniformly across browser, desktop, and mobile driver transports", () => {
+    const cases = [
+      ["cdp", "CDP WebSocket closed"],
+      ["bidi", "WebDriver BiDi WebSocket closed"],
+      ["electron", "CDP WebSocket closed"],
+      ["spana-bridge", "spana-bridge client disconnected"],
+      ["mobile-appium", "ECONNRESET"],
+    ] as const;
+
+    for (const [driver, message] of cases) {
+      expect(classifyError(new Error(message)).category, driver).toBe("device-disconnected");
+    }
+  });
+
   it("returns unknown for unrecognized errors", () => {
     const result = classifyError(new Error("something unexpected"));
     expect(result.category).toBe("unknown");
