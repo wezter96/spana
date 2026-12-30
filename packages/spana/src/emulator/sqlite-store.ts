@@ -203,34 +203,45 @@ function openNodeSqliteDb(): SqliteDb | null {
     restore(bytes) {
       const parsed: unknown = JSON.parse(new TextDecoder().decode(bytes));
       if (!isRecord(parsed)) return;
-      const existingTables = db
-        .prepare("SELECT name FROM sqlite_master WHERE type='table' AND name LIKE '_spana_res_%'")
-        .all();
-      for (const rawTable of existingTables) {
-        if (!isRecord(rawTable) || typeof rawTable["name"] !== "string") continue;
-        const name = rawTable["name"];
-        if (/^_spana_res_[a-zA-Z0-9_]+$/.test(name)) {
-          db.exec(`DELETE FROM "${name}"`);
+      db.exec("BEGIN IMMEDIATE");
+      try {
+        const existingTables = db
+          .prepare("SELECT name FROM sqlite_master WHERE type='table' AND name LIKE '_spana_res_%'")
+          .all();
+        for (const rawTable of existingTables) {
+          if (!isRecord(rawTable) || typeof rawTable["name"] !== "string") continue;
+          const name = rawTable["name"];
+          if (/^_spana_res_[a-zA-Z0-9_]+$/.test(name)) {
+            db.exec(`DELETE FROM "${name}"`);
+          }
         }
-      }
-      for (const [tableName, rawRows] of Object.entries(parsed)) {
-        if (!/^_spana_res_[a-zA-Z0-9_]+$/.test(tableName) || !Array.isArray(rawRows)) continue;
-        db.exec(
-          `CREATE TABLE IF NOT EXISTS "${tableName}" (id TEXT PRIMARY KEY, data TEXT NOT NULL, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL)`,
-        );
-        db.exec(`DELETE FROM "${tableName}"`);
-        const stmt = db.prepare(
-          `INSERT INTO "${tableName}" (id, data, created_at, updated_at) VALUES (?, ?, ?, ?)`,
-        );
-        for (const r of rawRows) {
-          if (!isRecord(r)) continue;
-          stmt.run(
-            typeof r["id"] === "string" ? r["id"] : "",
-            typeof r["data"] === "string" ? r["data"] : "{}",
-            typeof r["created_at"] === "number" ? r["created_at"] : 0,
-            typeof r["updated_at"] === "number" ? r["updated_at"] : 0,
+        for (const [tableName, rawRows] of Object.entries(parsed)) {
+          if (!/^_spana_res_[a-zA-Z0-9_]+$/.test(tableName) || !Array.isArray(rawRows)) continue;
+          db.exec(
+            `CREATE TABLE IF NOT EXISTS "${tableName}" (id TEXT PRIMARY KEY, data TEXT NOT NULL, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL)`,
           );
+          db.exec(`DELETE FROM "${tableName}"`);
+          const stmt = db.prepare(
+            `INSERT INTO "${tableName}" (id, data, created_at, updated_at) VALUES (?, ?, ?, ?)`,
+          );
+          for (const r of rawRows) {
+            if (!isRecord(r)) continue;
+            stmt.run(
+              typeof r["id"] === "string" ? r["id"] : "",
+              typeof r["data"] === "string" ? r["data"] : "{}",
+              typeof r["created_at"] === "number" ? r["created_at"] : 0,
+              typeof r["updated_at"] === "number" ? r["updated_at"] : 0,
+            );
+          }
         }
+        db.exec("COMMIT");
+      } catch (error) {
+        try {
+          db.exec("ROLLBACK");
+        } catch {
+          // Preserve the original restore failure when rollback itself is impossible.
+        }
+        throw error;
       }
     },
     close() {
