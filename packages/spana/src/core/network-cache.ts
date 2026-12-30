@@ -45,7 +45,12 @@ function extractStringHeaders(raw: Schema.Json | undefined): Record<string, stri
   const headers: Record<string, string> = {};
   for (const [k, v] of Object.entries(raw)) {
     if (typeof v === "string") {
-      headers[k] = v;
+      Object.defineProperty(headers, k, {
+        value: v,
+        enumerable: true,
+        configurable: true,
+        writable: true,
+      });
     }
   }
   return headers;
@@ -65,6 +70,12 @@ function readRawCacheFile(filePath: string): Option.Option<string> {
 }
 
 export function buildNetworkCacheKey(method: string, url: string): string {
+  const normalizedMethod = method.toUpperCase();
+  const hash = createHash("sha256").update(`${normalizedMethod} ${url}`).digest("hex").slice(0, 16);
+  return `${normalizedMethod.toLowerCase()}-${hash}`;
+}
+
+function legacyNetworkCacheKey(method: string, url: string): string {
   const normalizedMethod = method.toUpperCase();
   const hash = createHash("sha256").update(`${normalizedMethod} ${url}`).digest("hex").slice(0, 16);
   const slug = url
@@ -92,7 +103,10 @@ export class NetworkReplayCache {
   }
 
   get(method: string, url: string): CachedNetworkEntry | null {
-    const raw = readRawCacheFile(this.entryPath(buildNetworkCacheKey(method, url)));
+    let raw = readRawCacheFile(this.entryPath(buildNetworkCacheKey(method, url)));
+    if (Option.isNone(raw)) {
+      raw = readRawCacheFile(this.entryPath(legacyNetworkCacheKey(method, url)));
+    }
     const decoded = Option.flatMap(raw, Schema.decodeOption(CachedNetworkEntryFromJson));
     if (Option.isNone(decoded)) return null;
     const entry = decoded.value;
