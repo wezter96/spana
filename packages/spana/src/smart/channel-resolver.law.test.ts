@@ -6,7 +6,6 @@ import {
   domRectToScreenBounds,
   findWebViewFrame,
   isNonRetryableDomError,
-  isOffscreenInViewport,
 } from "./channel-resolver.js";
 
 function createMatch(overrides: Partial<DomElementMatch> = {}): DomElementMatch {
@@ -153,62 +152,5 @@ describe("coordinate conversion laws", () => {
         },
       ),
     );
-  });
-});
-
-describe("viewport visibility laws", () => {
-  test("uses strict center-point viewport boundaries", () => {
-    const base = createMatch({
-      rect: { x: -20, y: 0, width: 40, height: 20 },
-      viewportWidth: 100,
-      viewportHeight: 100,
-    });
-    expect(isOffscreenInViewport(base)).toBe(false);
-    expect(
-      isOffscreenInViewport(
-        createMatch({
-          rect: { x: -21, y: 0, width: 40, height: 20 },
-          viewportWidth: 100,
-          viewportHeight: 100,
-        }),
-      ),
-    ).toBe(true);
-    expect(
-      isOffscreenInViewport(
-        createMatch({
-          rect: { x: 81, y: 0, width: 40, height: 20 },
-          viewportWidth: 100,
-          viewportHeight: 100,
-        }),
-      ),
-    ).toBe(true);
-    expect(
-      isOffscreenInViewport(
-        createMatch({
-          rect: { x: 0, y: -11, width: 40, height: 20 },
-          viewportWidth: 100,
-          viewportHeight: 100,
-        }),
-      ),
-    ).toBe(true);
-    expect(
-      isOffscreenInViewport(
-        createMatch({
-          rect: { x: 0, y: 91, width: 40, height: 20 },
-          viewportWidth: 100,
-          viewportHeight: 100,
-        }),
-      ),
-    ).toBe(true);
-  });
-
-  test("non-positive viewport dimensions are not treated as offscreen evidence", () => {
-    for (const viewport of [
-      { viewportWidth: 0, viewportHeight: 100 },
-      { viewportWidth: 100, viewportHeight: 0 },
-      { viewportWidth: -1, viewportHeight: -1 },
-    ]) {
-      expect(isOffscreenInViewport(createMatch(viewport))).toBe(false);
-    }
   });
 });

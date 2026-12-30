@@ -97,19 +97,29 @@ export function invalidateWebViewFrameCache<T extends string = string, R extends
  * `android.webkit.WebView`). Picks the largest visible WebView container so
  * tiny auxiliary/ad webviews don't win over the primary Capacitor WebView.
  */
+function isWebViewElement(el: Element): boolean {
+  const type = el.elementType;
+  return (
+    (type !== undefined && WEBVIEW_TYPES.has(type)) ||
+    type?.toLowerCase().includes("webview") === true
+  );
+}
+
+function hasUsableWebViewBounds(el: Element): boolean {
+  return (
+    Number.isFinite(el.bounds.x) &&
+    Number.isFinite(el.bounds.y) &&
+    Number.isFinite(el.bounds.width) &&
+    Number.isFinite(el.bounds.height) &&
+    el.bounds.width > 0 &&
+    el.bounds.height > 0
+  );
+}
+
 export function findWebViewFrame(nativeRoot: Element): Bounds | undefined {
   const all = flattenElements(nativeRoot);
   const webviews = all.filter(
-    (el) =>
-      el.visible !== false &&
-      Number.isFinite(el.bounds.x) &&
-      Number.isFinite(el.bounds.y) &&
-      Number.isFinite(el.bounds.width) &&
-      Number.isFinite(el.bounds.height) &&
-      el.bounds.width > 0 &&
-      el.bounds.height > 0 &&
-      ((el.elementType && WEBVIEW_TYPES.has(el.elementType)) ||
-        (el.elementType?.toLowerCase().includes("webview") ?? false)),
+    (el) => el.visible !== false && hasUsableWebViewBounds(el) && isWebViewElement(el),
   );
 
   if (webviews.length === 0) {
@@ -345,6 +355,14 @@ function getCachedWebViewFrame<T extends string, R extends string>(
   return Effect.gen(function* () {
     const nativeRoot = yield* getNativeHierarchy(driver, parse, cache);
     const webViewFrame = findWebViewFrame(nativeRoot);
+    const corruptWebView = flattenElements(nativeRoot).some(
+      (el) => el.visible !== false && isWebViewElement(el) && !hasUsableWebViewBounds(el),
+    );
+    if (webViewFrame === undefined && corruptWebView) {
+      return yield* new DriverError({
+        message: "corrupt WebView frame in native hierarchy",
+      });
+    }
     webViewFrameCache.set(driver, {
       frame: webViewFrame,
       viewportWidth: targetMatch.viewportWidth,

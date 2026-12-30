@@ -536,6 +536,55 @@ describe("Channel-hiding resolver & coordinate conversion", () => {
     expect(base.queryCount).toBe(0);
   });
 
+  test("a corrupt only WebView frame fails instead of tapping at a zero origin", async () => {
+    const screen = { xml: "unused" };
+    const domChannel = createStubDomChannel({
+      "sign-in": [
+        {
+          id: "sign-in",
+          rect: { x: 24, y: 300, width: 342, height: 48 },
+          scrollX: 0,
+          scrollY: 0,
+          devicePixelRatio: 3,
+          viewportWidth: 390,
+          viewportHeight: 751,
+          visible: true,
+          enabled: true,
+          clickable: true,
+        },
+      ],
+    });
+    const fake = createFakeDriver(screen, domChannel);
+    const corruptRoot = {
+      bounds: { x: 0, y: 0, width: 390, height: 844 },
+      children: [
+        {
+          bounds: { x: Number.NaN, y: 59, width: 390, height: 751 },
+          children: [],
+          visible: true,
+          elementType: "XCUIElementTypeWebView",
+        },
+      ],
+    };
+
+    const message = await rejectionOf(
+      runEffectPromise(
+        resolveElementAcrossChannels(
+          fake.driver,
+          { testID: "sign-in" },
+          () => corruptRoot,
+          undefined,
+          {
+            forAction: true,
+            platform: "ios",
+          },
+        ),
+      ),
+    );
+
+    expect(message).toContain("corrupt WebView frame");
+  });
+
   test("an answered empty web DOM query is a definitive miss with zero native dumps", async () => {
     const screen = { xml: "<xml />" };
     const domChannel = createStubDomChannel({});
