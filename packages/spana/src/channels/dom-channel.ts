@@ -377,7 +377,8 @@ function serializeObjectArg(val: object, seen: WeakSet<object>): string {
       return `[${val.map((item) => serializeEvaluateArg(item, seen)).join(",")}]`;
     }
     const entries = Object.entries(val).map(
-      ([k, v]) => `${JSON.stringify(k)}:${serializeEvaluateArg(v, seen)}`,
+      // Computed keys keep an own enumerable "__proto__" key instead of changing the prototype.
+      ([k, v]) => `[${JSON.stringify(k)}]:${serializeEvaluateArg(v, seen)}`,
     );
     return `{${entries.join(",")}}`;
   } finally {
@@ -435,6 +436,40 @@ function skipStringLiteral(code: string, start: number, quote: string): number {
   return idx;
 }
 
+function skipRegexLiteral(code: string, start: number): number {
+  let inClass = false;
+  for (let idx = start + 1; idx < code.length; idx++) {
+    const cur = code.charAt(idx);
+    if (cur === "\\") {
+      idx++;
+    } else if (cur === "[" && !inClass) {
+      inClass = true;
+    } else if (cur === "]" && inClass) {
+      inClass = false;
+    } else if (cur === "/" && !inClass) {
+      idx++;
+      while (/[a-z]/i.test(code.charAt(idx))) idx++;
+      return idx - 1;
+    } else if (cur === "\n" || cur === "\r" || cur === "\u2028" || cur === "\u2029") {
+      return idx - 1;
+    }
+  }
+  return code.length;
+}
+
+function regexAllowedBefore(code: string, index: number): boolean {
+  let idx = index - 1;
+  while (idx >= 0 && /\s/.test(code.charAt(idx))) idx--;
+  if (idx < 0) return true;
+  const ch = code.charAt(idx);
+  if ("=(:,!&|?{}[+*%~<>^-;".includes(ch)) return true;
+  if (!isIdentChar(ch)) return false;
+  let start = idx;
+  while (start >= 0 && isIdentChar(code.charAt(start))) start--;
+  const word = code.slice(start + 1, idx + 1);
+  return /^(?:return|throw|case|yield|await|typeof|void|delete|in|of)$/.test(word);
+}
+
 function isIdentChar(ch: string): boolean {
   return ch.length > 0 && /[A-Za-z0-9_$]/.test(ch);
 }
@@ -479,6 +514,15 @@ function hasTopLevelReturn(code: string): boolean {
     const skipped = skipCommentOrLiteral(code, i, ch);
     if (skipped !== null) {
       i = skipped;
+      continue;
+    }
+    if (
+      ch === "/" &&
+      code.charAt(i + 1) !== "/" &&
+      code.charAt(i + 1) !== "*" &&
+      regexAllowedBefore(code, i)
+    ) {
+      i = skipRegexLiteral(code, i);
       continue;
     }
     const delta = bracketDepthDelta(ch);
