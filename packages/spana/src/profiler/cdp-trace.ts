@@ -120,19 +120,21 @@ export function createCdpProfiler(options: CdpProfilerOptions): Profiler {
         );
       }
       const longTasks = numbers(sample["longTasks"]);
-      let maxLongTask = 0;
-      for (const duration of longTasks) maxLongTask = Math.max(maxLongTask, duration);
-      report.cpu = {
-        longTasks: longTasks.length,
-        maxLongTaskMs: round2(maxLongTask),
-      };
+      const cpu: NonNullable<ProfileReport["cpu"]> = {};
+      if (Array.isArray(sample["longTasks"])) {
+        let maxLongTask = 0;
+        for (const duration of longTasks) maxLongTask = Math.max(maxLongTask, duration);
+        cpu.longTasks = longTasks.length;
+        cpu.maxLongTaskMs = round2(maxLongTask);
+      }
       if (after.size > 0) {
         const cpuSeconds = CPU_METRICS.reduce(
           (sum, k) => sum + (after.get(k) ?? 0) - (before.get(k) ?? 0),
           0,
         );
-        report.cpu.totalCpuMs = round2(Math.max(0, cpuSeconds * 1000));
+        cpu.totalCpuMs = round2(Math.max(0, cpuSeconds * 1000));
       }
+      if (Object.keys(cpu).length > 0) report.cpu = cpu;
       const heapBytes = finiteNonNegative(after.get("JSHeapUsedSize") ?? sample["heap"]);
       if (heapBytes === undefined)
         warnings.push("JS heap size is unavailable without a CDP session");

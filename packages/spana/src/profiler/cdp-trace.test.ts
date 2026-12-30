@@ -1,6 +1,8 @@
 import { describe, expect, test } from "bun:test";
 import { uncheckedCast } from "../core/unchecked-generic.js";
+import { rejectionOf } from "../testing/rejection-of.js";
 import { createCdpProfiler } from "./cdp-trace.js";
+import { assertProfileBudget } from "./index.js";
 
 function cdpHarness(
   stopPayload: unknown,
@@ -80,11 +82,14 @@ describe("createCdpProfiler", () => {
     const report = await profiler.stop();
 
     expect(report.frames).toBeUndefined();
-    expect(report.cpu).toEqual({ longTasks: 0, maxLongTaskMs: 0 });
+    expect(report.cpu).toBeUndefined();
     expect(report.warnings).toEqual([
       "the page returned malformed profiler data",
       "JS heap size is unavailable without a CDP session",
     ]);
+    expect(
+      await rejectionOf((async () => assertProfileBudget(report, { maxLongTasks: 0 }))()),
+    ).toContain("longTasks was not measured");
   });
 
   test("warns when navigation loses the in-page samples", async () => {
@@ -93,6 +98,7 @@ describe("createCdpProfiler", () => {
     const report = await profiler.stop();
 
     expect(report.frames).toBeUndefined();
+    expect(report.cpu).toBeUndefined();
     expect(report.warnings).toEqual([
       "the page navigated while profiling, so frame and long-task samples were lost",
       "JS heap size is unavailable without a CDP session",
