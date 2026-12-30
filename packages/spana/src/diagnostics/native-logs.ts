@@ -46,12 +46,16 @@ function defaultExecFile(
  * Capture recent Android device/emulator logcat lines (`adb -s <id> logcat -d -t <N>`).
  * Returns `null` if `adb` is unavailable or fails cleanly without throwing.
  */
+function finiteOrDefault(value: number | undefined, fallback: number): number {
+  return typeof value === "number" && Number.isFinite(value) ? value : fallback;
+}
+
 export async function captureAndroidLogcat(
   deviceId?: string,
   opts: NativeLogCaptureOptions = {},
 ): Promise<string | null> {
-  const maxLines = Math.max(10, opts.maxLines ?? 400);
-  const timeout = opts.timeoutMs ?? 5_000;
+  const maxLines = Math.max(10, Math.floor(finiteOrDefault(opts.maxLines, 400)));
+  const timeout = finiteOrDefault(opts.timeoutMs, 5_000);
   const run = opts.execFileFn ?? defaultExecFile;
   const args = [
     ...ifTruthyItems(deviceId, (id) => ["-s", id]),
@@ -92,18 +96,22 @@ export function captureIosSimulatorCrashLogs(opts?: {
   const dir = opts?.reportsDir ?? join(homedir(), "Library", "Logs", "DiagnosticReports");
   if (!existsSync(dir)) return [];
 
-  const maxFiles = Math.max(1, opts?.maxFiles ?? 5);
-  const sinceMs = opts?.sinceMs ?? Date.now() - 10 * 60 * 1000;
+  const maxFiles = Math.max(1, Math.floor(finiteOrDefault(opts?.maxFiles, 5)));
+  const sinceMs = finiteOrDefault(opts?.sinceMs, Date.now() - 10 * 60 * 1000);
   const needle = opts?.bundleOrAppName?.toLowerCase();
 
   try {
     const candidates = readdirSync(dir)
       .filter((name) => name.endsWith(".ips") || name.endsWith(".crash"))
       .filter((name) => (!needle ? true : name.toLowerCase().includes(needle)))
-      .map((name) => {
+      .flatMap((name) => {
         const filePath = join(dir, name);
-        const st = statSync(filePath);
-        return { name, filePath, mtimeMs: st.mtimeMs };
+        try {
+          const st = statSync(filePath);
+          return [{ name, filePath, mtimeMs: st.mtimeMs }];
+        } catch {
+          return [];
+        }
       })
       .filter((item) => item.mtimeMs >= sinceMs)
       .toSorted((a, b) => b.mtimeMs - a.mtimeMs)
