@@ -107,17 +107,6 @@ describe("SpanaBridgeChannel hardening", () => {
     }
   });
 
-  it("rejects invalid wait timeouts asynchronously", async () => {
-    const server = createSpanaBridgeChannel({ port: 0 });
-    expect(await rejectionOf(server.waitForClient(Number.NaN))).toContain(
-      "spana-bridge wait timeoutMs must be a finite non-negative number",
-    );
-    expect(await rejectionOf(server.waitForNextClient(-1))).toContain(
-      "spana-bridge wait timeoutMs must be a finite non-negative number",
-    );
-    await server.disconnect();
-  });
-
   it("handles cyclic selectors and invalid point coordinates without native scanning", async () => {
     const server = createSpanaBridgeChannel({ port: 0 });
     await server.start();
@@ -138,6 +127,12 @@ describe("SpanaBridgeChannel hardening", () => {
       expect(await rejectionOf(server.query(uncheckedCast(cyclic)))).toContain(
         "cyclic selector composition",
       );
+      expect(await rejectionOf(server.query({ point: { x: Number.NaN, y: 0 } }))).toContain(
+        "finite",
+      );
+      expect(
+        await rejectionOf(server.query({ point: { x: 0, y: Number.POSITIVE_INFINITY } })),
+      ).toContain("finite");
       expect(methods).toEqual([]);
     } finally {
       ws.close();

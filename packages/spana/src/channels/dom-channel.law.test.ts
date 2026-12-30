@@ -277,6 +277,7 @@ describe("DOM channel serialization laws", () => {
     const cyclic: Record<string, unknown> = { text: "ready" };
     cyclic["within"] = cyclic;
     expect(() => serializeSelectorForDom(cyclic)).toThrow("cyclic selector composition");
+    expect(() => serializeSelectorForDom({ point: { x: Number.NaN, y: 0 } })).toThrow("finite");
 
     const hostile: Record<string, unknown> = {};
     Object.defineProperty(hostile, "__proto__", {

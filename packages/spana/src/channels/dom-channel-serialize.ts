@@ -325,6 +325,9 @@ function serializeObjectGraph(rootValue: object): SerializedDomValue {
 
     const value = task.value;
     if (isSerializedDomPrimitive(value)) {
+      if (Predicate.isNumber(value) && !Number.isFinite(value)) {
+        throw new TypeError("selector numeric values must be finite");
+      }
       task.assign(value);
       continue;
     }
@@ -390,6 +393,9 @@ function isSerializedDomPrimitive(val: unknown): val is SerializedDomPrimitive {
 }
 
 export function serializeSelectorForDom(sel: unknown): SerializedDomValue {
+  if (Predicate.isNumber(sel) && !Number.isFinite(sel)) {
+    throw new TypeError("selector numeric values must be finite");
+  }
   if (isSerializedDomPrimitive(sel)) return sel;
   if (Predicate.isRegExp(sel)) return serializeRegexForDom(sel);
   if (typeof sel === "object" && sel !== null) return serializeObjectGraph(sel);
