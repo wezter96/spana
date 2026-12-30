@@ -248,11 +248,17 @@ export function createTvOSDriver(
     };
 
     const clearInstalledAppState = async (target: string): Promise<void> => {
+      if (!options.udid) {
+        throw new Error(
+          "tvOS clearState requires apps.tvos.udid to avoid resetting the wrong simulator",
+        );
+      }
       if (!options.appPath) {
         throw new Error("tvOS clearState requires apps.tvos.appPath so the app can be reinstalled");
       }
       await simctl("terminate", udid, target).catch(() => undefined);
-      await simctl("uninstall", udid, target).catch(() => undefined);
+      await simctl("install", udid, options.appPath);
+      await simctl("uninstall", udid, target);
       await simctl("install", udid, options.appPath);
     };
 

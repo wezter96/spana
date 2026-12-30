@@ -8,10 +8,14 @@ interface CommandCall {
   args: string[];
 }
 
-function createHarness(options: Partial<TvOSDriverOptions> = {}) {
+function createHarness(
+  options: Partial<TvOSDriverOptions> = {},
+  shouldFail: (args: string[]) => boolean = () => false,
+) {
   const calls: CommandCall[] = [];
   const runner = async (file: string, args: string[]) => {
     calls.push({ file, args: [...args] });
+    if (shouldFail(args)) throw new Error(`${args[1] ?? "command"} failed`);
     return "";
   };
   return {
@@ -52,6 +56,7 @@ describe("createTvOSDriver lifecycle", () => {
     expect(harness.calls).toEqual([
       { file: "xcrun", args: ["simctl", "boot", "tv-sim"] },
       { file: "xcrun", args: ["simctl", "terminate", "tv-sim", "com.example.tv"] },
+      { file: "xcrun", args: ["simctl", "install", "tv-sim", "/apps/Example.app"] },
       { file: "xcrun", args: ["simctl", "uninstall", "tv-sim", "com.example.tv"] },
       { file: "xcrun", args: ["simctl", "install", "tv-sim", "/apps/Example.app"] },
       { file: "xcrun", args: ["simctl", "launch", "tv-sim", "com.example.tv"] },
@@ -75,8 +80,49 @@ describe("createTvOSDriver lifecycle", () => {
 
     expect(harness.calls).toEqual([
       { file: "xcrun", args: ["simctl", "terminate", "tv-sim", "com.example.tv"] },
+      { file: "xcrun", args: ["simctl", "install", "tv-sim", "/apps/Example.app"] },
       { file: "xcrun", args: ["simctl", "uninstall", "tv-sim", "com.example.tv"] },
       { file: "xcrun", args: ["simctl", "install", "tv-sim", "/apps/Example.app"] },
+    ]);
+  });
+
+  test("clearState rejects without an explicit simulator UDID", async () => {
+    const harness = createHarness({ udid: undefined, appPath: "/apps/Example.app" });
+    const driver = await harness.createDriver();
+
+    expect(
+      await rejectionOf(runEffectPromise(driver.launchApp("", { clearState: true }))),
+    ).toContain("clearState requires apps.tvos.udid");
+    expect(harness.calls).toEqual([]);
+  });
+
+  test("a failed validation install does not uninstall the existing app", async () => {
+    const harness = createHarness(
+      { appPath: "/apps/Missing.app" },
+      (args) => args[1] === "install",
+    );
+    const driver = await harness.createDriver();
+
+    expect(await rejectionOf(runEffectPromise(driver.clearAppState("com.example.tv")))).toContain(
+      "install failed",
+    );
+    expect(harness.calls.map((call) => call.args[1])).toEqual(["terminate", "install"]);
+  });
+
+  test("a failed uninstall fails the reset instead of reporting success", async () => {
+    const harness = createHarness(
+      { appPath: "/apps/Example.app" },
+      (args) => args[1] === "uninstall",
+    );
+    const driver = await harness.createDriver();
+
+    expect(await rejectionOf(runEffectPromise(driver.clearAppState("com.example.tv")))).toContain(
+      "uninstall failed",
+    );
+    expect(harness.calls.map((call) => call.args[1])).toEqual([
+      "terminate",
+      "install",
+      "uninstall",
     ]);
   });
 });
