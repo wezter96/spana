@@ -10,6 +10,7 @@ import type { DeviceInfo } from "../schemas/device.js";
 import type { Element } from "../schemas/element.js";
 import { DriverError, ElementNotFoundError, TextMismatchError } from "../errors.js";
 import { createCoordinator } from "./coordinator.js";
+import { rejectionOf } from "../testing/rejection-of.js";
 
 const deviceInfo: DeviceInfo = {
   platform: "web",
@@ -472,6 +473,29 @@ describe("coordinator", () => {
     const coordinator = createCoordinator(driver, { parse });
     const text = await runEffectPromise(coordinator.getText({ text: "Hello" }));
     expect(text).toBe("Hello");
+  });
+
+  test("negated regex assertions do not carry lastIndex across polls", async () => {
+    const { driver } = createDriver([
+      createElement({ children: [createElement({ text: "ready" })] }),
+    ]);
+    const coordinator = createCoordinator(driver, { parse });
+
+    expect(
+      await rejectionOf(
+        runEffectPromise(
+          coordinator.assertText(
+            { text: "ready" },
+            /^ready$/g,
+            {
+              timeout: 20,
+              pollInterval: 1,
+            },
+            true,
+          ),
+        ),
+      ),
+    ).toContain("Expected text NOT to match");
   });
 
   test("returns TextMismatchError when assertText sees a different value", async () => {
