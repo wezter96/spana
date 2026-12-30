@@ -81,7 +81,7 @@ export class Session {
   private parse: (raw: string) => Element;
   private cleanups: CleanupFn[];
   private storybook: StorybookConfig | undefined;
-  private coordinatorPromise?: Promise<ReturnType<typeof createCoordinator>>;
+  private coordinatorPromise: Promise<ReturnType<typeof createCoordinator>> | undefined;
 
   constructor(
     driver: RawDriverService,
@@ -107,11 +107,17 @@ export class Session {
         screenHeight: info.screenHeight,
       }),
     );
+    const pending = this.coordinatorPromise;
 
-    return this.coordinatorPromise;
+    try {
+      return await pending;
+    } catch (error) {
+      if (this.coordinatorPromise === pending) this.coordinatorPromise = undefined;
+      throw error;
+    }
   }
 
-  private appPromise?: Promise<PromiseApp>;
+  private appPromise: Promise<PromiseApp> | undefined;
 
   /** The flow `app` for this session, so MCP steps run with the same waits as an exported `.flow.ts`. */
   async flowApp(): Promise<PromiseApp> {
@@ -132,7 +138,14 @@ export class Session {
         },
       ),
     );
-    return this.appPromise;
+    const pending = this.appPromise;
+
+    try {
+      return await pending;
+    } catch (error) {
+      if (this.appPromise === pending) this.appPromise = undefined;
+      throw error;
+    }
   }
 
   // Hierarchy & selectors
