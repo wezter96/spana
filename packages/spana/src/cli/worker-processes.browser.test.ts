@@ -50,7 +50,7 @@ function startCli(run: string, flags: string[]) {
 
 /** Connect to every browser of the run; each connection closes only when its browser ends. */
 async function connectToBrowsers(run: string): Promise<Socket[]> {
-  const profiles = readdirSync(tempDirOf(run)).filter((name) => name.startsWith("spana-cdp-"));
+  const profiles = readdirSync(tempDirOf(run)).filter((name) => /^spana-(cdp|mp)-/.test(name));
   return Promise.all(
     profiles.map(async (profile) => {
       const file = join(tempDirOf(run), profile, "DevToolsActivePort");
