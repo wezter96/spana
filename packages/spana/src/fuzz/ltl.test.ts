@@ -277,7 +277,7 @@ describe("3-valued finite-trace LTL evaluator", () => {
       [{ loading: true }],
     );
     expect(pendingUntil.final.status).toBe("false");
-    expect(pendingUntil.final.reason).toContain("had no subsequent state");
+    expect(pendingUntil.final.reason).toContain("never held before the trace ended");
     const missingNext = evalTrace((s) => next(() => s.val), [{ val: true }]);
     expect(missingNext.final.reason).toContain("had no subsequent state");
   });
@@ -415,5 +415,17 @@ describe("3-valued finite-trace LTL evaluator", () => {
       [row(0), row(101, true)],
     );
     expect(result.steps[1]?.status).toBe("true");
+  });
+  test("until() evaluates long pending traces without recursive nesting", () => {
+    const result = evalTrace(
+      () =>
+        until(
+          eventually(() => false),
+          eventually(() => false),
+        ),
+      Array.from({ length: 500 }, (_, ms) => row(ms)),
+    );
+    expect(result.steps.at(-1)?.status).toBe("pending");
+    expect(result.final.status).toBe("false");
   });
 });

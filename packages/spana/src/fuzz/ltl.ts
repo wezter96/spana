@@ -260,7 +260,13 @@ type Obligation =
       readonly kind: "until";
       readonly leftSource: Formula;
       readonly rightSource: Formula;
+      readonly states: readonly UntilState[];
     };
+
+type UntilState = {
+  readonly left: Obligation;
+  readonly right: Obligation;
+};
 
 function constTrue(): Obligation {
   return { kind: "const", value: true };
@@ -376,19 +382,52 @@ function stepEventually(
   return { ...node, startedAtMs, active: remaining };
 }
 
+function andTruth(left: TruthValue, right: TruthValue): TruthValue {
+  if (left === "false" || right === "false") return "false";
+  if (left === "true") return right;
+  if (right === "true") return left;
+  return "pending";
+}
+
+function orTruth(left: TruthValue, right: TruthValue): TruthValue {
+  if (left === "true" || right === "true") return "true";
+  if (left === "false") return right;
+  if (right === "false") return left;
+  return "pending";
+}
+
+function foldUntil(states: readonly UntilState[]): TruthValue {
+  let acc: TruthValue = "pending";
+  for (let i = states.length - 1; i >= 0; i--) {
+    const state = states[i];
+    if (!state) continue;
+    acc = orTruth(truthOf(state.right), andTruth(truthOf(state.left), acc));
+  }
+  return acc;
+}
+
 function stepUntil(node: Extract<Obligation, { kind: "until" }>, elapsedMs: number): Obligation {
-  const tail: Obligation = {
-    kind: "next",
-    target: new UntilFormula(node.leftSource, node.rightSource),
-    label: `until(${node.leftSource.toString()}, ${node.rightSource.toString()})`,
-    deferOnce: true,
-  };
-  const continuation: Obligation = {
-    kind: "and",
-    left: compileFormula(node.leftSource),
-    right: tail,
-  };
-  return stepOr(compileFormula(node.rightSource), continuation, elapsedMs);
+  const states = node.states.map((state) => ({
+    left: isConst(state.left) ? state.left : stepObligation(state.left, elapsedMs),
+    right: isConst(state.right) ? state.right : stepObligation(state.right, elapsedMs),
+  }));
+  const right = stepObligation(compileFormula(node.rightSource), elapsedMs);
+  const left = stepObligation(compileFormula(node.leftSource), elapsedMs);
+  states.push({ left, right });
+
+  const cutoff = states.findIndex(
+    (state) =>
+      (isConst(state.right) && state.right.value) || (isConst(state.left) && !state.left.value),
+  );
+  const active = cutoff < 0 ? states : states.slice(0, cutoff + 1);
+  const folded = foldUntil(active);
+  if (folded === "true") return constTrue();
+  if (folded === "false") {
+    const violation = active.find((state) => isConst(state.left) && !state.left.value);
+    if (violation) return violation.left;
+    return constFalse(`${node.rightSource.toString()} never held before the trace ended`);
+  }
+  return { ...node, states: active };
 }
 
 function compileFormula(formula: Formula): Obligation {
@@ -454,6 +493,7 @@ function compileFormula(formula: Formula): Obligation {
       kind: "until",
       leftSource: formula.left,
       rightSource: formula.right,
+      states: [],
     };
   }
   return constFalse("unknown formula node");
@@ -525,11 +565,22 @@ function finalizeObligation(ob: Obligation): { value: boolean; reason?: string }
         reason: `${ob.source.toString()} never held before the trace ended`,
       };
     }
-    case "until":
-      return {
-        value: false,
-        reason: `${ob.rightSource.toString()} never held before the trace ended`,
-      };
+    case "until": {
+      let value = false;
+      for (let i = ob.states.length - 1; i >= 0; i--) {
+        const state = ob.states[i];
+        if (!state) continue;
+        const right = finalizeObligation(state.right);
+        const left = finalizeObligation(state.left);
+        value = right.value || (left.value && value);
+      }
+      return value
+        ? { value: true }
+        : {
+            value: false,
+            reason: `${ob.rightSource.toString()} never held before the trace ended`,
+          };
+    }
     default:
       return { value: false, reason: "unknown obligation" };
   }
