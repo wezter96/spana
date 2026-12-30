@@ -85,6 +85,20 @@ type ProgressEventMethod = (typeof PROGRESS_EVENTS)[number];
 
 const DEFAULT_NAVIGATE_STALL_MS = 3_000;
 
+function nonnegativeFiniteOption(name: string, value: number): number {
+  if (!Number.isFinite(value) || value < 0) {
+    throw new RangeError(`${name} must be a non-negative finite number, got ${String(value)}`);
+  }
+  return value;
+}
+
+function nonnegativeIntegerOption(name: string, value: number): number {
+  if (!Number.isSafeInteger(value) || value < 0) {
+    throw new RangeError(`${name} must be a non-negative integer, got ${String(value)}`);
+  }
+  return value;
+}
+
 function navigateStallMsFromEnv(): number | undefined {
   const raw = process.env["SPANA_NAVIGATE_STALL_MS"];
   if (raw === undefined || raw.trim() === "") return undefined;
@@ -312,9 +326,13 @@ export async function navigateWithStallRecovery(
   url: string,
   options: NavigateOptions,
 ): Promise<NavigateResult | null> {
-  const stallMs = options.stallMs ?? navigateStallMsFromEnv() ?? DEFAULT_NAVIGATE_STALL_MS;
+  const timeoutMs = nonnegativeFiniteOption("timeoutMs", options.timeoutMs);
+  const configuredStallMs =
+    options.stallMs ?? navigateStallMsFromEnv() ?? DEFAULT_NAVIGATE_STALL_MS;
+  const stallMs = nonnegativeFiniteOption("stallMs", configuredStallMs);
   // SPANA_NAVIGATE_STALL_MS=0 turns the recovery off.
-  const maxRetries = stallMs > 0 ? (options.maxRetries ?? 2) : 0;
+  const configuredMaxRetries = stallMs > 0 ? (options.maxRetries ?? 2) : 0;
+  const maxRetries = nonnegativeIntegerOption("maxRetries", configuredMaxRetries);
   const sid = options.sessionId;
   const eventSid = options.eventSessionId ?? sid;
   const tracker = createNavigateTracker(channel, url, eventSid, options.mainFrameId);
@@ -326,7 +344,7 @@ export async function navigateWithStallRecovery(
     eventSid,
     stallMs,
     maxRetries,
-    deadline: Date.now() + options.timeoutMs,
+    deadline: Date.now() + timeoutMs,
     tracker,
   };
   try {
