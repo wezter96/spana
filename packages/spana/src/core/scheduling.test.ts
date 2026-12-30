@@ -487,3 +487,17 @@ test("one popular driver cannot indefinitely displace the longest waiting job", 
   expect(second?.unit).toEqual(["cold"]);
   second?.release();
 });
+
+test("non-finite weights fall back instead of deadlocking locked work", () => {
+  for (const weight of [Number.NaN, Infinity, -Infinity]) {
+    const scheduler = createWorkScheduler([["work"]], {
+      claimOf: () => ({ locks: ["resource"] }),
+      weightOf: () => weight,
+    });
+    const lease = scheduler.tryNext();
+    if (lease === "wait" || lease === null) throw new Error("expected a work lease");
+    expect(lease.unit).toEqual(["work"]);
+    lease.release();
+    scheduler.close();
+  }
+});
