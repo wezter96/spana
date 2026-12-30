@@ -229,8 +229,8 @@ export async function writeDurationHintsFile(
 }
 
 export function getGitChangedFiles(cwd: string): string[] {
-  const tracked = execFileSync("git", ["diff", "--name-only"], { cwd, encoding: "utf8" });
-  const untracked = execFileSync("git", ["ls-files", "--others", "--exclude-standard"], {
+  const tracked = execFileSync("git", ["diff", "--name-only", "-z"], { cwd, encoding: "utf8" });
+  const untracked = execFileSync("git", ["ls-files", "--others", "--exclude-standard", "-z"], {
     cwd,
     encoding: "utf8",
   });
@@ -239,8 +239,7 @@ export function getGitChangedFiles(cwd: string): string[] {
 
 function parseGitPathList(cwd: string, output: string): string[] {
   return output
-    .split("\n")
-    .map((line) => line.trim())
+    .split("\0")
     .filter((line) => line.length > 0)
     .map((line) => resolve(cwd, line));
 }

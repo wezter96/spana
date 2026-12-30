@@ -1,5 +1,9 @@
-import { describe, expect, test } from "bun:test";
-import { buildLastRunState, extractDurationHints } from "./iteration.js";
+import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { buildLastRunState, extractDurationHints, getGitChangedFiles } from "./iteration.js";
 
 describe("iteration duration hints", () => {
   test("persists per-flow durationMs and extracts max duration hints for longest-first scheduling", () => {
@@ -23,5 +27,27 @@ describe("iteration duration hints", () => {
       "slow-checkout": 5100,
     });
     expect(extractDurationHints(null)).toEqual({});
+  });
+});
+
+describe("getGitChangedFiles", () => {
+  let dir = "";
+
+  beforeAll(() => {
+    dir = mkdtempSync(join(tmpdir(), "spana-git-paths-"));
+    execFileSync("git", ["init"], { cwd: dir, stdio: "ignore" });
+    writeFileSync(join(dir, " leading.flow.ts"), "");
+    writeFileSync(join(dir, "trailing.flow.ts "), "");
+  });
+
+  afterAll(() => {
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  test("preserves leading and trailing whitespace in untracked filenames", () => {
+    expect(getGitChangedFiles(dir)).toEqual([
+      resolve(dir, " leading.flow.ts"),
+      resolve(dir, "trailing.flow.ts "),
+    ]);
   });
 });
