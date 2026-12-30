@@ -119,8 +119,10 @@ function presenceOfTree<A>(root: Tree<A>): TreePresence<A> {
     frame.nextIndex = childIndex + 1;
 
     if (child !== undefined && childIndex < tree.branches.length) {
-      // Re-entering an ancestor cannot produce a finite leaf down that path; siblings decide.
-      if (!visiting.has(child) && !presence.has(child)) {
+      if (visiting.has(child)) {
+        throw new RangeError("Cannot sample a cyclic action tree");
+      }
+      if (!presence.has(child)) {
         stack.push({ tree: child, nextIndex: 0 });
       }
       continue;

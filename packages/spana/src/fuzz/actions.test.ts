@@ -20,7 +20,7 @@ describe("fuzz action trees", () => {
   test("cyclic trees neither hang sampling nor crash mapping", () => {
     const cyclic: { branches: Array<readonly [number, Tree<string>]> } = { branches: [] };
     cyclic.branches.push([1, cyclic]);
-    expect(actions(() => cyclic).sample(createRng(1))).toBeUndefined();
+    expect(() => actions(() => cyclic).sample(createRng(1))).toThrow("cyclic action tree");
     expect(() =>
       actions(() => cyclic)
         .map((value) => value)
