@@ -1,5 +1,5 @@
 import { afterAll, describe, expect, test } from "bun:test";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Effect } from "effect";
@@ -9,6 +9,8 @@ import type { DeviceInfo } from "../schemas/device.js";
 import type { Element } from "../schemas/element.js";
 import type { FlowDefinition } from "../api/flow.js";
 import { executeFlow, type EngineConfig } from "./engine.js";
+import { safeArtifactName } from "./artifacts.js";
+import { uncheckedCast } from "./unchecked-generic.js";
 
 const tempDir = mkdtempSync(join(tmpdir(), "spana-engine-"));
 
@@ -478,5 +480,39 @@ describe("engine", () => {
     expect(result.status).toBe("failed");
     expect(result.error?.message).toBe("setup failed");
     expect(calls).toEqual(["beforeEach"]);
+  });
+
+  test("contains failure bundle artifacts when a custom platform has traversal segments", async () => {
+    const root = mkdtempSync(join(tmpdir(), "spana-bundle-path-"));
+    try {
+      const outputDir = join(root, "nested", "output");
+      const platform = uncheckedCast<EngineConfig["platform"]>("../../escape");
+      const { driver } = createDriver(createElement());
+      const result = await executeFlow(
+        {
+          name: "bundle",
+          config: { autoLaunch: false },
+          fn: async () => {
+            throw new Error("intentional failure");
+          },
+        },
+        driver,
+        {
+          ...createConfig(outputDir),
+          platform,
+          artifactConfig: {
+            ...createConfig(outputDir).artifactConfig,
+            captureOnFailure: true,
+          },
+        },
+      );
+
+      expect(result.status).toBe("failed");
+      const expectedDir = join(outputDir, `bundle-${safeArtifactName("../../escape")}`);
+      expect(existsSync(join(expectedDir, "failure-bundle.json"))).toBe(true);
+      expect(existsSync(join(root, "nested", "escape", "failure-bundle.json"))).toBe(false);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
   });
 });
