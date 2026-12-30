@@ -28,31 +28,62 @@ const UploadResponseJsonSchema = Schema.fromJsonString(Schema.JsonObject);
 
 function matchesReady(output: string, readyWhen: ReadyMatcher[]): boolean {
   return readyWhen.some((matcher) =>
-    typeof matcher === "string" ? output.includes(matcher) : matcher.test(output),
+    typeof matcher === "string"
+      ? output.includes(matcher)
+      : new RegExp(matcher.source, matcher.flags).test(output),
   );
 }
 
+function isPlainCloudOptionObject(value: unknown): value is Record<string, unknown> {
+  if (!isRecord(value)) return false;
+  const prototype = Object.getPrototypeOf(value);
+  return prototype === Object.prototype || prototype === null;
+}
+
 function isCloudOptionValue(value: unknown): value is CloudOptionValue {
-  if (
-    value === null ||
-    value === undefined ||
-    typeof value === "string" ||
-    typeof value === "number" ||
-    typeof value === "boolean"
-  ) {
-    return true;
+  const pending: Array<{ value: unknown; exiting: boolean }> = [{ value, exiting: false }];
+  const visiting = new Set<object>();
+  const validObjects = new Set<object>();
+
+  while (pending.length > 0) {
+    const frame = pending.pop();
+    if (!frame) continue;
+    const current = frame.value;
+    if (typeof current === "number") {
+      if (!Number.isFinite(current)) return false;
+      continue;
+    }
+    if (
+      current === null ||
+      current === undefined ||
+      typeof current === "string" ||
+      typeof current === "boolean"
+    ) {
+      continue;
+    }
+    if (typeof current !== "object") return false;
+
+    if (frame.exiting) {
+      visiting.delete(current);
+      validObjects.add(current);
+      continue;
+    }
+    if (validObjects.has(current)) continue;
+    if (visiting.has(current)) return false;
+    if (!Array.isArray(current) && !isPlainCloudOptionObject(current)) return false;
+
+    visiting.add(current);
+    pending.push({ value: current, exiting: true });
+    const children: readonly unknown[] = Array.isArray(current) ? current : Object.values(current);
+    for (const child of children) {
+      pending.push({ value: child, exiting: false });
+    }
   }
-  if (Array.isArray(value)) {
-    return value.every(isCloudOptionValue);
-  }
-  if (isRecord(value)) {
-    return Object.values(value).every(isCloudOptionValue);
-  }
-  return false;
+  return true;
 }
 
 function isCloudOptionRecord(value: unknown): value is CloudOptionRecord {
-  return isRecord(value) && Object.values(value).every(isCloudOptionValue);
+  return isPlainCloudOptionObject(value) && Object.values(value).every(isCloudOptionValue);
 }
 
 export function readOptionRecord(value: unknown, fieldName: string): CloudOptionRecord {
