@@ -27,9 +27,9 @@ export function generateFlowTemplate(
   const tags = opts.tags && opts.tags.length > 0 ? opts.tags : ["smoke"];
 
   const configParts: string[] = [];
-  configParts.push(`tags: [${tags.map((t) => `"${t}"`).join(", ")}]`);
+  configParts.push(`tags: [${tags.map((t) => JSON.stringify(t)).join(", ")}]`);
   if (platforms) {
-    configParts.push(`platforms: [${platforms.map((p) => `"${p}"`).join(", ")}]`);
+    configParts.push(`platforms: [${platforms.map((p) => JSON.stringify(p)).join(", ")}]`);
   }
   const configStr = `{ ${configParts.join(", ")} }`;
 
@@ -37,7 +37,7 @@ export function generateFlowTemplate(
     return `import { flow } from "spana-test";
 
 export default flow(
-  "${name}",
+  ${JSON.stringify(name)},
   ${configStr},
   async ({ app, expect }) => {
     // Write your test flow here.
@@ -51,7 +51,7 @@ export default flow(
     return `import { flow } from "spana-test";
 
 export default flow(
-  "${name}",
+  ${JSON.stringify(name)},
   ${configStr},
   async ({ app, expect, platform }) => {
     // Navigate to login screen
@@ -80,7 +80,7 @@ export default flow(
   return `import { flow } from "spana-test";
 
 export default flow(
-  "${name}",
+  ${JSON.stringify(name)},
   ${configStr},
   async ({ app, expect }) => {
     // Verify the app loads and the main screen is visible.
