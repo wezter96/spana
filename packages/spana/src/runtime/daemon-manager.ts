@@ -505,10 +505,12 @@ function findDaemonRecord(
   return loadDaemonRegistry(stateFile).daemons[key];
 }
 
+const FUTURE_TIMESTAMP_TOLERANCE_MS = 5_000;
+
 function isDaemonIdleExpired(record: WarmDaemonRecord, idleTtlMs: number, nowMs: number): boolean {
   if (idleTtlMs <= 0) return false;
   const lastTs = Date.parse(record.lastUsedAt ?? record.startedAt);
-  if (!Number.isFinite(lastTs) || lastTs > nowMs) return true;
+  if (!Number.isFinite(lastTs) || lastTs - nowMs > FUTURE_TIMESTAMP_TOLERANCE_MS) return true;
   return nowMs - lastTs > idleTtlMs;
 }
 

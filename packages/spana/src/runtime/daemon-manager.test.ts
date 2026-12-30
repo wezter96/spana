@@ -136,4 +136,35 @@ describe("daemon-manager", () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  test("a keepalive slightly ahead of the sampled clock does not expire a healthy daemon", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "spana-daemon-test-"));
+    const stateFile = join(dir, "daemons.json");
+    const now = Date.now();
+    const fetchFn = Object.assign(async () => new Response("{}", { status: 200 }), {
+      preconnect: fetch.preconnect,
+    });
+    try {
+      registerWarmDaemon(
+        {
+          kind: "chromium",
+          deviceId: "keepalive-race",
+          host: "127.0.0.1",
+          port: 9325,
+          startedAt: new Date(now).toISOString(),
+          lastUsedAt: new Date(now + 500).toISOString(),
+        },
+        stateFile,
+      );
+
+      const healthy = await getHealthyWarmDaemon("chromium", "keepalive-race", {
+        stateFile,
+        fetchFn,
+        nowMs: now,
+      });
+      expect(healthy?.port).toBe(9325);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });
