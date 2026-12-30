@@ -163,6 +163,47 @@ describe("Hermes", () => {
     expect(error).toContain("InteractionManager not reachable");
   });
 
+  test("waitForReactNativeIdle rejects malformed monitor counters fail-closed", async () => {
+    const snapshot = (timers: number, frames = 0) => ({
+      timers,
+      frames,
+      fetches: 0,
+      xhrs: 0,
+      interactions: 0,
+      interactionManager: true,
+      idleForMs: 100,
+    });
+    const negative = async () => snapshot(-1, 1);
+    expect(await rejectionOf(waitForReactNativeIdle({ evaluate: negative }))).toContain(
+      "Unexpected idle monitor timers",
+    );
+    const infinite = async () => snapshot(Number.POSITIVE_INFINITY);
+    expect(await rejectionOf(waitForReactNativeIdle({ evaluate: infinite }))).toContain(
+      "Unexpected idle monitor timers",
+    );
+  });
+
+  test("waitForReactNativeIdle rejects invalid timing options before polling", async () => {
+    const evaluate = async () => ({
+      timers: 0,
+      frames: 0,
+      fetches: 0,
+      xhrs: 0,
+      interactions: 0,
+      interactionManager: true,
+      idleForMs: 100,
+    });
+    expect(await rejectionOf(waitForReactNativeIdle({ evaluate, timeoutMs: Number.NaN }))).toBe(
+      "timeoutMs must be a non-negative finite number",
+    );
+    expect(await rejectionOf(waitForReactNativeIdle({ evaluate, stableMs: -1 }))).toBe(
+      "stableMs must be a non-negative finite number",
+    );
+    expect(
+      await rejectionOf(waitForReactNativeIdle({ evaluate, timerThresholdMs: Infinity })),
+    ).toBe("timerThresholdMs must be a non-negative finite number");
+  });
+
   describe("live V8 inspector", () => {
     let nodeChild: ReturnType<typeof spawn> | undefined;
     let liveWsUrl = "";
