@@ -16,6 +16,38 @@ export interface ShrinkResult<A> {
   readonly reason: ShrinkReason;
 }
 
+function nonnegativeIntegerOption(
+  name: string,
+  value: number | undefined,
+  fallback: number,
+): number {
+  const resolved = value ?? fallback;
+  if (!Number.isSafeInteger(resolved) || resolved < 0) {
+    throw new RangeError(`${name} must be a non-negative integer, got ${String(value)}`);
+  }
+  return resolved;
+}
+
+function positiveIntegerOption(name: string, value: number | undefined, fallback: number): number {
+  const resolved = value ?? fallback;
+  if (!Number.isSafeInteger(resolved) || resolved < 1) {
+    throw new RangeError(`${name} must be a positive integer, got ${String(value)}`);
+  }
+  return resolved;
+}
+
+function nonnegativeFiniteOption(
+  name: string,
+  value: number | undefined,
+  fallback: number,
+): number {
+  const resolved = value ?? fallback;
+  if (!Number.isFinite(resolved) || resolved < 0) {
+    throw new RangeError(`${name} must be a non-negative finite number, got ${String(value)}`);
+  }
+  return resolved;
+}
+
 /**
  * Zeller's delta-debugging (`ddmin`) shrinker for failing UI action traces.
  * Guarantees that every accepted candidate reproduces the failure and returns
@@ -26,9 +58,9 @@ export async function shrinkFailingTrace<A>(
   reproduces: (candidate: readonly A[]) => Promise<boolean> | boolean,
   options: ShrinkOptions = {},
 ): Promise<ShrinkResult<A>> {
-  const maxAttempts = options.maxAttempts ?? 40;
-  const timeoutMs = options.timeoutMs ?? 30_000;
-  const confirmations = Math.max(1, options.confirmations ?? 1);
+  const maxAttempts = nonnegativeIntegerOption("maxAttempts", options.maxAttempts, 40);
+  const timeoutMs = nonnegativeFiniteOption("timeoutMs", options.timeoutMs, 30_000);
+  const confirmations = positiveIntegerOption("confirmations", options.confirmations, 1);
   const deadline = Date.now() + timeoutMs;
   let attempts = 0;
 
