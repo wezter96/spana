@@ -540,5 +540,46 @@ describe("parseBinaryPlist edge cases", () => {
     const dateBytes = [0x33, 0, 0, 0, 0, 0, 0, 0, 0];
     const v = parseBinaryPlist(objectTable([[0xd1, 0x01, 0x02], dateBytes, value]));
     expect(isRecord(v) ? v[new Date(Date.UTC(2001, 0, 1)).toISOString()] : undefined).toBe("v");
+
+    const nanKey = [0x23, 0x7f, 0xf8, 0, 0, 0, 0, 0, 0];
+    const nanKeyed = parseBinaryPlist(objectTable([[0xd1, 0x01, 0x02], nanKey, value]));
+    expect(isRecord(nanKeyed) ? nanKeyed["NaN"] : undefined).toBe("v");
+  });
+
+  test("dictionaries keep ordinary mutable and configurable data properties", () => {
+    const parsed = parseBinaryPlist(encode({ value: 1 }));
+    if (!isRecord(parsed)) throw new Error("expected object");
+    const descriptor = Object.getOwnPropertyDescriptor(parsed, "value");
+    expect(descriptor?.writable).toBe(true);
+    expect(descriptor?.configurable).toBe(true);
+    parsed["value"] = 2;
+    expect(parsed["value"]).toBe(2);
+  });
+
+  test("shared scalar objects preserve object identity", () => {
+    const parsed = parseBinaryPlist(
+      objectTable([
+        [0xa2, 0x01, 0x01],
+        [0x41, 7],
+      ]),
+    );
+    if (!Array.isArray(parsed)) throw new Error("expected array");
+    expect(parsed[0]).toBe(parsed[1]);
+  });
+
+  test("ordered sets decode as arrays", () => {
+    expect(parseBinaryPlist(objectTable([[0xc1, 0x01], [0x09]]))).toEqual([true]);
+  });
+
+  test("non-ascii strings decode at the exact utf16 boundary", () => {
+    expect(parseBinaryPlist(encode("é😀"))).toBe("é😀");
+  });
+
+  test("dictionary nesting deeper than 128 is refused, 128 is fine", () => {
+    const nest = (n: number): Plist => (n === 0 ? null : { k: nest(n - 1) });
+    expect(() => parseBinaryPlist(encode(nest(128)))).not.toThrow();
+    expect(() => parseBinaryPlist(encode(nest(130)))).toThrow(
+      "bplist: maximum nesting depth exceeded",
+    );
   });
 });
