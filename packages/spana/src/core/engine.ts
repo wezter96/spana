@@ -1,4 +1,4 @@
-import { writeFileSync } from "node:fs";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { Effect, Predicate } from "effect";
 import { ifDefined, ifTruthy, optionalItems } from "./compact.js";
@@ -1120,12 +1120,12 @@ async function writeFailureBundleBestEffort(
 ): Promise<void> {
   if (!rt.artifactConfig.captureOnFailure) return;
   try {
-    const safeName =
-      rt.flow.name
-        .replaceAll(/[^a-zA-Z0-9-_]/g, "_")
-        .replaceAll(/_+/g, "_")
-        .slice(0, 80) || "artifact";
-    const artDir = join(rt.artifactConfig.outputDir, `${safeName}-${rt.platform}`);
+    const safeName = safeArtifactName(rt.flow.name);
+    const artDir = join(
+      rt.artifactConfig.outputDir,
+      `${safeName}-${safeArtifactName(rt.platform)}`,
+    );
+    mkdirSync(artDir, { recursive: true });
     const { createFailureBundle, writeFailureBundle } = await import("../report/failure-bundle.js");
     const bundle = createFailureBundle(
       rt.flow.name,
