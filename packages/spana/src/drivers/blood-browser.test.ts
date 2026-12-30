@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { existsSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
+import { chmodSync, existsSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -52,6 +52,36 @@ describe('engine "blood-browser"', () => {
   test("missing binary errors cleanly and names spana install blood-browser", async () => {
     process.env["PATH"] = dir;
     expect(await rejectionOf(launchBloodBrowser())).toMatch(/spana install blood-browser/);
+  });
+
+  test("rejects malformed DevToolsActivePort ports and invalid launch timeouts", async () => {
+    if (process.platform === "win32") return;
+    for (const portLine of ["123abc", "65536"]) {
+      const fake = join(dir, `fake-blood-${portLine}`);
+      writeFileSync(
+        fake,
+        `#!/bin/sh
+for arg in "$@"; do
+  case "$arg" in --user-data-dir=*) dir=\${arg#--user-data-dir=};; esac
+done
+printf '${portLine}\n/devtools/browser\n' > "$dir/DevToolsActivePort"
+sleep 5
+`,
+      );
+      chmodSync(fake, 0o755);
+      expect(
+        await rejectionOf(launchBloodBrowser({ executablePath: fake, launchTimeout: 200 })),
+      ).toMatch(/did not start/);
+    }
+
+    const fake = join(dir, "fake-blood-timeout");
+    writeFileSync(fake, "#!/bin/sh\nsleep 5\n");
+    chmodSync(fake, 0o755);
+    for (const launchTimeout of [Number.NaN, Infinity, -Infinity, -1]) {
+      expect(
+        await rejectionOf(launchBloodBrowser({ executablePath: fake, launchTimeout })),
+      ).toContain("launchTimeout");
+    }
   });
 
   test("runs on Direct CDP path, never warm, and stays isolated in its own launch group", () => {
