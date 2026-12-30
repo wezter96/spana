@@ -9,7 +9,8 @@ function percentile(sorted: readonly number[], p: number): number {
 }
 
 function round2(n: number): number {
-  return Math.round(n * 100) / 100;
+  const scaled = n * 100;
+  return Number.isFinite(scaled) ? Math.round(scaled) / 100 : n;
 }
 
 export interface ONegativePhaseAverages {
@@ -44,9 +45,29 @@ function avgNsToMs(
   read: (s: ONegativeEyeShot) => number,
 ): number {
   if (shots.length === 0) return 0;
-  let sum = 0;
-  for (const shot of shots) sum += read(shot);
-  return round2(sum / shots.length / 1_000_000);
+  let mean = 0;
+  let count = 0;
+  for (const value of shots.map(read).toSorted((a, b) => a - b)) {
+    count++;
+    mean += (value / 1_000_000 - mean) / count;
+  }
+  return round2(mean);
+}
+
+function average(values: readonly number[]): number {
+  let mean = 0;
+  let count = 0;
+  for (const value of values) {
+    count++;
+    mean += (value - mean) / count;
+  }
+  return mean;
+}
+
+function validShot(shot: ONegativeEyeShot): boolean {
+  return [shot.message, shot.draw, shot.layout, shot.paint, shot.hand, shot.rest, shot.all].every(
+    (value) => Number.isFinite(value) && value >= 0,
+  );
 }
 
 /** Convert O-negative protocol v1 `pictures` (`EyeSeen`) telemetry into Spana's `ProfileReport`. */
@@ -56,11 +77,11 @@ export function buildONegativeProfileReport(
   startedAtMs: number,
   durationMs: number,
 ): ONegativeProfileReport {
-  const shots = seen.shots;
+  const shots = seen.shots.filter(validShot);
+  const invalidFrameCount = seen.shots.length - shots.length;
   const totalsMs = shots.map((s) => round2(s.all / 1_000_000)).toSorted((a, b) => a - b);
   const janky = totalsMs.filter((ms) => ms > 16.67).length;
-  const avgFrameMs =
-    totalsMs.length > 0 ? totalsMs.reduce((acc, v) => acc + v, 0) / totalsMs.length : 0;
+  const avgFrameMs = totalsMs.length > 0 ? average(totalsMs) : 0;
 
   const frames: FrameMetrics | undefined =
     shots.length > 0
@@ -115,9 +136,33 @@ export function buildONegativeProfileReport(
     }));
 
   const warnings: string[] = [];
+  if (invalidFrameCount > 0) {
+    warnings.push(
+      `O-negative picture telemetry contained ${invalidFrameCount} invalid frame(s); they were omitted.`,
+    );
+  }
   if (seen.more) {
     warnings.push("O-negative picture buffer truncated; narrow the capture window.");
   }
+
+  const memory: { rssMb?: number; peakMb?: number } = {};
+  let invalidMemory = false;
+  if (Number.isFinite(seen.held.bytes) && seen.held.bytes >= 0)
+    memory.rssMb = round2(seen.held.bytes / (1024 * 1024));
+  else invalidMemory = true;
+  if (Number.isFinite(seen.held.limit) && seen.held.limit >= 0)
+    memory.peakMb = round2(seen.held.limit / (1024 * 1024));
+  else invalidMemory = true;
+  if (invalidMemory) warnings.push("O-negative memory telemetry was invalid and omitted.");
+
+  let totalCpuMs = 0;
+  for (const shot of shots) totalCpuMs += shot.all / 1_000_000;
+  const cpu: NonNullable<ONegativeProfileReport["cpu"]> = {
+    longTasks: janky,
+    maxLongTaskMs: totalsMs.at(-1) ?? 0,
+    topFunctions: topHotspots,
+  };
+  if (Number.isFinite(totalCpuMs)) cpu.totalCpuMs = round2(totalCpuMs);
 
   return {
     source: "o-negative",
@@ -125,16 +170,10 @@ export function buildONegativeProfileReport(
     startedAtMs,
     durationMs,
     ...ifDefined(frames, (value) => ({ frames: value })),
-    memory: {
-      rssMb: round2(seen.held.bytes / (1024 * 1024)),
-      peakMb: round2(seen.held.limit / (1024 * 1024)),
-    },
-    cpu: {
-      totalCpuMs: round2(shots.reduce((sum, s) => sum + s.all / 1_000_000, 0)),
-      longTasks: janky,
-      maxLongTaskMs: totalsMs.at(-1) ?? 0,
-      topFunctions: topHotspots,
-    },
+    ...ifDefined(Object.keys(memory).length > 0 ? memory : undefined, (value) => ({
+      memory: value,
+    })),
+    ...ifDefined(shots.length > 0 ? cpu : undefined, (value) => ({ cpu: value })),
     ...ifDefined(phaseAverages, (value) => ({ phaseAverages: value })),
     slowestFrames,
     ...ifDefined(seen.model || undefined, (value) => ({ modelTrace: value })),
