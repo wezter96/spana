@@ -163,7 +163,7 @@ async function updateImpactMapBestEffort(
   }
 }
 
-async function persistSingleProcessArtifacts(params: {
+export async function persistSingleProcessArtifacts(params: {
   opts: TestCommandOptions;
   outputDir: string;
   flowDir: string;
@@ -171,17 +171,20 @@ async function persistSingleProcessArtifacts(params: {
   results: TestResult[];
   selectedLoadedFlows: LoadedFlowSource[];
   resolvedWriteTimingsFile?: string | undefined;
+  interrupted?: boolean;
 }): Promise<void> {
   const sourcePathsByFlowName = new Map(
     params.selectedLoadedFlows.map((loaded) => [loaded.flow.name, loaded.sourcePath]),
   );
-  await writeLastRunStateBestEffort(
-    params.outputDir,
-    params.flowDir,
-    params.platforms,
-    params.results,
-    sourcePathsByFlowName,
-  );
+  if (!params.interrupted) {
+    await writeLastRunStateBestEffort(
+      params.outputDir,
+      params.flowDir,
+      params.platforms,
+      params.results,
+      sourcePathsByFlowName,
+    );
+  }
   // Worker processes record; the parent, which has every result, writes the map once.
   if (params.opts.recordImpact && !process.env.SPANA_WORKER_PROCESS) {
     await updateImpactMapBestEffort(params.results, sourcePathsByFlowName);
@@ -869,6 +872,7 @@ async function executeSingleProcessRun(
       results: result.results,
       selectedLoadedFlows: params.selectedLoadedFlows,
       resolvedWriteTimingsFile: params.resolvedWriteTimingsFile,
+      interrupted: signalCleanup.interrupted(),
     });
 
     if (!signalCleanup.interrupted() && shouldReportToProvider && appiumUrl) {
