@@ -49,10 +49,10 @@ export function createWorkerHooks(hooks: ProvConfig["hooks"] | undefined, ctx: W
     async finish(): Promise<void> {
       if (state === "idle" && startPromise) await startPromise.catch(() => {});
       if (state !== "started" || !hooks?.afterWorker) return;
-      const afterWorker = hooks.afterWorker;
+      const hookOwner = hooks;
       finishPromise ??= (async () => {
         try {
-          await afterWorker(ctx);
+          if (hookOwner.afterWorker) await hookOwner.afterWorker(ctx);
         } catch (error) {
           console.warn(
             `afterWorker hook failed (worker ${ctx.workerIndex}): ${error instanceof Error ? error.message : String(error)}`,

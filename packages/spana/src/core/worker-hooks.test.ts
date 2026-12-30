@@ -135,6 +135,25 @@ describe("createWorkerHooks", () => {
     expect(events).toEqual(["before", "after"]);
   });
 
+  test("invokes afterWorker with the hooks object as its receiver", async () => {
+    const lifecycle = {
+      open: false,
+      released: false,
+      beforeWorker() {
+        this.open = true;
+      },
+      afterWorker() {
+        this.released = this.open;
+      },
+    };
+    const hooks = createWorkerHooks(lifecycle, ctx);
+
+    await hooks.start();
+    await hooks.finish();
+
+    expect(lifecycle.released).toBe(true);
+  });
+
   test("does not run afterWorker when beforeWorker failed", async () => {
     const events: string[] = [];
     const hooks = createWorkerHooks(
