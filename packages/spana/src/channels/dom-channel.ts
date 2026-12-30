@@ -462,6 +462,7 @@ function regexAllowedBefore(code: string, index: number): boolean {
   while (idx >= 0 && /\s/.test(code.charAt(idx))) idx--;
   if (idx < 0) return true;
   const ch = code.charAt(idx);
+  if ((ch === "+" || ch === "-") && code.charAt(idx - 1) === ch) return false;
   if ("=(:,!&|?{}[+*%~<>^-;".includes(ch)) return true;
   if (!isIdentChar(ch)) return false;
   let start = idx;
@@ -488,10 +489,10 @@ function bracketDepthDelta(ch: string): number {
 }
 
 /**
- * Detect whether a JS snippet contains a top-level `return` keyword outside string literals,
- * template literals, comments, and nested blocks/parentheses. Prevents string literals like
- * `"Download the VAT return (file)"` inside serialized selectors from being mistaken for a
- * bare function body needing `(function(){ ... })()` wrapping.
+ * Detect whether a JS snippet contains a top-level `return` or statement semicolon outside
+ * string literals, template literals, comments, regex literals, and nested blocks/parentheses.
+ * Prevents string literals like `"Download the VAT return (file)"` inside serialized selectors
+ * from being mistaken for a bare function body needing `(function(){ ... })()` wrapping.
  */
 function skipCommentOrLiteral(code: string, index: number, ch: string): number | null {
   if (ch === "/" && code.charAt(index + 1) === "/") {
@@ -506,8 +507,8 @@ function skipCommentOrLiteral(code: string, index: number, ch: string): number |
   return null;
 }
 
-function hasTopLevelReturn(code: string): boolean {
-  if (!code.includes("return")) return false;
+function hasTopLevelStatement(code: string): boolean {
+  if (!code.includes("return") && !code.includes(";")) return false;
   let depth = 0;
   for (let i = 0; i < code.length; i++) {
     const ch = code.charAt(i);
@@ -530,7 +531,7 @@ function hasTopLevelReturn(code: string): boolean {
       depth = Math.max(0, depth + delta);
       continue;
     }
-    if (depth === 0 && ch === "r" && isReturnKeywordAt(code, i)) {
+    if (depth === 0 && (ch === ";" || (ch === "r" && isReturnKeywordAt(code, i)))) {
       return true;
     }
   }
@@ -550,7 +551,7 @@ export function buildEvaluateExpression(
     return `(${script.toString()})(${serializedArgs})`;
   }
   const trimmed = script.trim();
-  if (!trimmed.startsWith("(") && !trimmed.startsWith("async") && hasTopLevelReturn(trimmed)) {
+  if (!trimmed.startsWith("(") && !trimmed.startsWith("async") && hasTopLevelStatement(trimmed)) {
     const serializedArgs = args.map((a) => serializeEvaluateArg(a)).join(", ");
     return `(function(){ ${trimmed} })(${serializedArgs})`;
   }
@@ -572,7 +573,7 @@ export function buildDomFrameEvaluateScript(
   const invoke =
     typeof script === "function"
       ? `(${script.toString()})(fDoc, fWin${serializedArgs ? `, ${serializedArgs}` : ""})`
-      : `(function(document, window){ ${hasTopLevelReturn(script.trim()) ? script : `return (${script});`} })(fDoc, fWin)`;
+      : `(function(document, window){ ${hasTopLevelStatement(script.trim()) ? script : `return (${script});`} })(fDoc, fWin)`;
   return `(function(frameSel) {
     ${SHARED_DOM_TRAVERSAL_HELPERS}
     var hits = findAcrossRoots(frameSel, "prefer");

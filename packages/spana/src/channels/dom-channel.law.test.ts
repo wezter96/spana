@@ -124,13 +124,27 @@ describe("DOM channel serialization laws", () => {
 
   test("regex literals with flags, escapes, classes, and expression prefixes are skipped", () => {
     for (const source of [
-      "const r = /return/gi; r.test(x)",
       "x = /ret\\/urn/.source",
       "x = /[ret/urn]+/y.test('return')",
       "x = /return\\u2028/.source",
     ]) {
       expect(buildEvaluateExpression(source)).toBe(source);
     }
+    const statements = "const r = /return/gi; r.test(x)";
+    expect(buildEvaluateExpression(statements)).toBe(`(function(){ ${statements} })()`);
+  });
+
+  test("division after postfix increments does not hide later returns", () => {
+    for (const operator of ["++", "--"]) {
+      const source = `let x = 1; x${operator} / 2; return x;`;
+      expect(buildEvaluateExpression(source)).toBe(`(function(){ ${source} })()`);
+    }
+  });
+
+  test("a trailing top-level semicolon forces statement-body wrapping", () => {
+    const source = "/return/.test('return');";
+    expect(buildEvaluateExpression(source)).toBe(`(function(){ ${source} })()`);
+    expect(buildEvaluateExpression("1 + 1;")).toBe("(function(){ 1 + 1; })()");
   });
 
   test("top-level returns outside comments and literals still wrap statements", () => {
