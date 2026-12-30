@@ -1,5 +1,5 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 
 export interface DataSnapshotOptions {
   /** Directory storing snapshot files (default: `.spana/snapshots`). */
@@ -73,7 +73,13 @@ export function matchDataSnapshot(
   const defaultExt = isString ? ".txt" : ".json";
   const ext = options.extension ?? (name.includes(".") ? "" : defaultExt);
   const dir = resolve(options.snapshotsDir ?? ".spana/snapshots");
-  const snapshotPath = join(dir, `${sanitizeSnapshotName(name)}${ext}`);
+  const fileName = `${sanitizeSnapshotName(name)}${ext}`;
+  const resolvedSnapshotPath = resolve(dir, fileName);
+  const inside = relative(dir, resolvedSnapshotPath);
+  if (inside === ".." || inside.startsWith(`..${sep}`) || isAbsolute(inside)) {
+    throw new Error(`Snapshot path escapes outside the snapshots directory: ${name}`);
+  }
+  const snapshotPath = join(dir, fileName);
   const update = Boolean(options.updateBaselines);
 
   if (!existsSync(snapshotPath)) {
