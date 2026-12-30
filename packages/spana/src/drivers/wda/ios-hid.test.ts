@@ -1,6 +1,6 @@
 import { runEffectPromise } from "../../effect/runtime.js";
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -11,6 +11,7 @@ import { IosHidClient, resolveIosHidSourcePath } from "./ios-hid.js";
 
 let tempDir: string;
 let helperScriptPath: string;
+let requestLogPath: string;
 let failingHelperPath: string;
 let hidClient: IosHidClient;
 let wdaServer: Server;
@@ -22,9 +23,11 @@ beforeAll(async () => {
 
   // Minimal NDJSON helper echoing requests so we test the real stdio transport
   helperScriptPath = join(tempDir, "fake-hid.js");
+  requestLogPath = join(tempDir, "hid-requests.jsonl");
   writeFileSync(
     helperScriptPath,
     `#!/usr/bin/env bun
+import { appendFileSync } from "node:fs";
 console.log(JSON.stringify({ ready: true, transport: "indigo", coreSimulatorVersion: "1051.49", screenWidth: 402, screenHeight: 874, scale: 3 }));
 const decoder = new TextDecoder();
 let buf = "";
@@ -35,6 +38,7 @@ for await (const chunk of Bun.stdin.stream()) {
     const line = buf.slice(0, idx).trim();
     buf = buf.slice(idx + 1);
     if (!line) continue;
+    appendFileSync(${JSON.stringify(requestLogPath)}, line + "\\n");
     const req = JSON.parse(line);
     if (req.method === "quit") {
       console.log(JSON.stringify({ id: req.id, ok: true }));
@@ -165,6 +169,19 @@ describe("IosHidClient", () => {
 
     const errMsg = await rejectionOf(hidClient.tap(-999, 10));
     expect(errMsg).toContain("simulated HID fault");
+  });
+
+  test("rejects non-finite gesture input before writing to the HID helper", async () => {
+    writeFileSync(requestLogPath, "");
+
+    expect(await rejectionOf(hidClient.tap(Number.NaN, 20))).toContain("finite");
+    expect(await rejectionOf(hidClient.doubleTap(10, Infinity))).toContain("finite");
+    expect(await rejectionOf(hidClient.longPress(10, 20, Number.NaN))).toContain("finite");
+    expect(await rejectionOf(hidClient.swipe(10, 20, Infinity, 40, 100))).toContain("finite");
+    expect(await rejectionOf(hidClient.swipe(10, 20, 30, 40, Infinity))).toContain("finite");
+    expect(await rejectionOf(hidClient.pinch(10, 20, Number.NaN, 10, 100))).toContain("finite");
+
+    expect(readFileSync(requestLogPath, "utf8")).toBe("");
   });
 
   test("routes WDA driver touches through HID without hitting WDA tap/swipe endpoints, and falls back on HID failure", async () => {
