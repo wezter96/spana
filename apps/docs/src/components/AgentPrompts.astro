@@ -47,26 +47,6 @@ Follow these steps:
 3. When I ask you to test a flow or debug a UI issue, drive the app via \`spana mcp\` (or \`spana selectors\` / \`spana hierarchy\`), verify assertions pass, and export a deterministic \`.flow.ts\` file.
 4. Keep https://spana.antonwester.se/llms-full.txt as the canonical API reference for \`spana-test\`.`;
 
-const guardianPrompt = `Set up a self-hosted Spana E2E Guardian (WAL-mode SQLite telemetry database + bounded auto-heal & optimization agent) in this repository.
-
-Follow the architecture guide at: https://spana.antonwester.se/guides/autonomous-e2e-agent/
-Spana API & CLI reference: https://spana.antonwester.se/llms-full.txt
-
-Build these four pieces:
-1. Telemetry store (\`scripts/spana-telemetry.sql\` + \`scripts/spana-telemetry-ingest.ts\`):
-   - Single-file WAL-mode SQLite DB at \`.spana/telemetry.sqlite\` (\`bun:sqlite\` or Node 22+ \`node:sqlite\`) with \`runs\`, \`flow_runs\`, \`step_spans\`, and \`bot_actions\` (idempotent \`operation_id\` receipts + weekly budget ledger).
-   - Parse Spana's \`--reporter json:spana-output/report.json\` events (\`flowPass\`, \`flowFail\`, \`runComplete\`, per-flow \`timings\`, and \`timeSinks\`).
-   - Privacy guardrail: NEVER store cookies, tokens, headers, or typed input in SQLite.
-2. Health & regression queries:
-   - Flag top flaky flows (14-day unstable rate), P95 duration regressions (>30% vs baseline), and top idle time-sinks (\`sleepMs\`, \`timedOutMs\`, \`slowEvaluateMs\`).
-3. Bounded guardian loop (\`scripts/spana-guardian.md\` + optional nightly \`.github/workflows/spana-guardian.yml\`):
-   - Hard budgets: max 3 attempts per flow, max 5 PRs/week.
-   - Strict triage: inspect \`failure-bundle.json\` + recent \`git log\`. If the app itself regressed, open an issue and DO NOT edit the test.
-   - For selector drift: verify live via \`spana mcp\`, patch to a stable \`testID\` or ARIA role, never weaken assertions.
-   - For slow/flaky flows: remove fixed sleeps, adopt \`--virtual-clock\` / \`app.waitForImages()\` / \`storageState\`.
-   - Proof gate: run \`npx spana validate\` and pass 3 consecutive runs with \`--retries 0\` on an isolated branch before opening a draft PR for human approval (never auto-merge to \`main\`).
-4. Run our Spana suite once with \`--reporter console,json:spana-output/report.json\`, ingest it into \`.spana/telemetry.sqlite\`, and print the initial health report.`;
-
 const cards = [
   {
     id: "setup",
@@ -82,14 +62,6 @@ const cards = [
       "Convert Playwright specs, cut fixed sleeps with time-sink profiling, and scale CI workers.",
     buttonLabel: "Copy optimize prompt",
     prompt: optimizePrompt,
-  },
-  {
-    id: "guardian",
-    title: "Build an E2E guardian bot",
-    subtitle:
-      "Add SQLite telemetry + a budget-bounded agent that auto-heals drift and optimizes slow flows.",
-    buttonLabel: "Copy guardian prompt",
-    prompt: guardianPrompt,
   },
   {
     id: "skills",
@@ -188,7 +160,7 @@ const cards = [
   }
   .spana-prompt-grid {
     display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(min(100%, 24rem), 1fr));
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 21rem), 1fr));
     gap: 3rem;
     margin-top: 3rem;
   }

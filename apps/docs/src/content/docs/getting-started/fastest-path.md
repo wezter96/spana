@@ -237,7 +237,3 @@ Measured on a 468-flow web suite on one 32-core machine (full breakdown in
 | 3   | `connect()` from `spana-test/agent`                    | Custom scripts, or other test runners such as [Varar](/writing-tests/varar/) in Vitest. | You want speed: no shared pool, no warm browser, no bridge.                          |
 
 When the agent has a working flow, save it as a `.flow.ts` file and run it with `spana test`.
-
-To keep your suite healthy and fast automatically over time (SQLite run telemetry, flake/regression
-detection, selector auto-healing, and sleep removal under hard budgets and human-approved PRs), see
-the **[Autonomous E2E Guardian Agent](/guides/autonomous-e2e-agent/)** guide.

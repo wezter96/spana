@@ -25,7 +25,6 @@
   <a href="https://spana.antonwester.se/">Docs</a> ·
   <a href="https://spana.antonwester.se/getting-started/fastest-path/">Optimize E2E</a> ·
   <a href="https://spana.antonwester.se/guides/migrating-from-playwright/">Migrate from Playwright</a> ·
-  <a href="https://spana.antonwester.se/guides/autonomous-e2e-agent/">E2E Guardian Bot</a> ·
   <a href="#benchmarks">Benchmarks</a> ·
   <a href="#agent-integration--mcp-server">MCP</a>
 </p>
@@ -86,7 +85,7 @@ npx spana validate ./flows
 npx spana test
 ```
 
-**Coming from Playwright?** Preview automatic conversion with `npx spana migrate --dry-run --out spana` ([migration guide](https://spana.antonwester.se/guides/migrating-from-playwright/)). Want to cut your existing suite's runtime by 3–10× or run an auto-healing SQLite telemetry guardian? See the [5-step optimization playbook](https://spana.antonwester.se/getting-started/fastest-path/) and [Autonomous E2E Guardian guide](https://spana.antonwester.se/guides/autonomous-e2e-agent/).
+**Coming from Playwright?** Preview automatic conversion with `npx spana migrate --dry-run --out spana` ([migration guide](https://spana.antonwester.se/guides/migrating-from-playwright/)). Want to cut your existing suite's runtime by 3–10×? See the [5-step optimization playbook](https://spana.antonwester.se/getting-started/fastest-path/).
 
 <details>
 <summary>Optional dependencies and Chromium sandbox settings</summary>

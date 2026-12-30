@@ -39,9 +39,6 @@ npx spana test \
 - **`--result-cache`** skips unchanged flows completely (and skips browser launch on a 100% cache hit).
 - **`time-sinks:spana-output/sinks.json`** exports per-shard idle wait telemetry so you can spot new
   fixed sleeps creeping into PRs.
-- **Want continuous auto-healing & optimization?** Feed `--reporter json:spana-output/report.json`
-  into a local SQLite telemetry DB and run a budget-bounded guardian agent — see the
-  [Autonomous E2E Guardian Agent](/guides/autonomous-e2e-agent/) guide.
 
 ## Exit codes
 

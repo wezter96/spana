@@ -52,7 +52,6 @@ Coding agents exploring an app: use `spana mcp` first (one live session). Fall b
 ## Agent workflows
 
 - [Agent Commands](https://raw.githubusercontent.com/wezter96/spana/main/apps/docs/src/content/docs/cli/agent-commands.md): `spana selectors`, `spana hierarchy`, `spana validate`, and the agent authoring loop.
-- [Autonomous E2E Guardian Agent](https://raw.githubusercontent.com/wezter96/spana/main/apps/docs/src/content/docs/guides/autonomous-e2e-agent.md): SQLite telemetry store, flake/regression SQL queries, and a budget-bounded auto-heal & optimization bot prompt inspired by AgentBots.
 - [Agent API](https://raw.githubusercontent.com/wezter96/spana/main/apps/docs/src/content/docs/reference/agent-api.md): `connect()` and `validateFlows()` for programmatic automation.
 - [Studio](https://raw.githubusercontent.com/wezter96/spana/main/apps/docs/src/content/docs/cli/studio.md): Local inspector UI for exploring screens and managing test runs.
 - [spana testing skill](https://raw.githubusercontent.com/wezter96/spana/main/.agents/skills/spana-testing/SKILL.md): Repo-shipped agent skill for selectors, flow writing, validation, and iteration loops.
