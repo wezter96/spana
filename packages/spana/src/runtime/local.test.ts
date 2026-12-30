@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import type { SpanaBridgeChannel } from "../channels/bridge-server.js";
 import { uncheckedCast } from "../core/unchecked-generic.js";
-import type { ProvConfig } from "../schemas/config.js";
+import { validateConfig, type ProvConfig } from "../schemas/config.js";
 import { rejectionOf } from "../testing/rejection-of.js";
 import {
   buildEngineConfig,
@@ -48,6 +48,11 @@ describe("local runtime helpers", () => {
     expect(await maybeStartBridge()).toBeUndefined();
     expect(await maybeStartBridge(undefined, { enabled: false })).toBeUndefined();
     expect(await maybeStartBridge({ enabled: false }, { enabled: true })).toBeUndefined();
+  });
+
+  test("validateConfig accepts explicit bridge port zero for ephemeral loopback listeners", () => {
+    const config = validateConfig({ execution: { bridge: { port: 0 } } });
+    expect(config.execution?.bridge?.port).toBe(0);
   });
 
   test("maybeStartBridge treats explicit port zero as configured and starts on an ephemeral loopback port", async () => {
