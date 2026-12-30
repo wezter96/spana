@@ -284,7 +284,8 @@ function saveDaemonRegistry(
 }
 
 function resolveIdleTtlMs(explicit?: number): number {
-  if (explicit !== undefined) return explicit;
+  if (explicit !== undefined)
+    return Number.isFinite(explicit) && explicit >= 0 ? explicit : DEFAULT_WARM_DAEMON_IDLE_TTL_MS;
   const envRaw = process.env["SPANA_DAEMON_IDLE_TTL_MS"];
   if (envRaw !== undefined) {
     const parsed = Number(envRaw);
@@ -504,10 +505,13 @@ function findDaemonRecord(
   return loadDaemonRegistry(stateFile).daemons[key];
 }
 
+const FUTURE_TIMESTAMP_TOLERANCE_MS = 5_000;
+
 function isDaemonIdleExpired(record: WarmDaemonRecord, idleTtlMs: number, nowMs: number): boolean {
   if (idleTtlMs <= 0) return false;
   const lastTs = Date.parse(record.lastUsedAt ?? record.startedAt);
-  return Number.isFinite(lastTs) && nowMs - lastTs > idleTtlMs;
+  if (!Number.isFinite(lastTs) || lastTs - nowMs > FUTURE_TIMESTAMP_TOLERANCE_MS) return true;
+  return nowMs - lastTs > idleTtlMs;
 }
 
 async function probeDaemonEndpoint(
@@ -587,7 +591,11 @@ function probeTcpPort(host: string, port: number, timeoutMs: number): Promise<bo
 }
 
 function resolveHealthyProbeConfig(kind: WarmDaemonKind, options: HealthyDaemonProbeOptions) {
-  const timeoutMs = options.timeoutMs ?? 1500;
+  const requestedTimeout = options.timeoutMs ?? 1500;
+  const timeoutMs =
+    Number.isFinite(requestedTimeout) && requestedTimeout > 0 ? requestedTimeout : 1500;
+  const requestedNow = options.nowMs ?? Date.now();
+  const nowMs = Number.isFinite(requestedNow) ? requestedNow : Date.now();
   const usesTcpProbe = kind === "o-negative" || kind === "apksim" || kind === "firefox";
   return {
     stateFile: options.stateFile ?? defaultDaemonStatePath(),
@@ -597,7 +605,7 @@ function resolveHealthyProbeConfig(kind: WarmDaemonKind, options: HealthyDaemonP
     fetchFn: options.fetchFn ?? fetch,
     timeoutMs,
     idleTtlMs: resolveIdleTtlMs(options.idleTtlMs),
-    nowMs: options.nowMs ?? Date.now(),
+    nowMs,
     probeHealth:
       options.probeHealth ??
       (usesTcpProbe ? (record) => probeTcpPort(record.host, record.port, timeoutMs) : undefined),
