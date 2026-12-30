@@ -31,6 +31,15 @@ describe("buildDeviceSelectionArgs", () => {
     ).toEqual(["--devices", "emulator-5554"]);
   });
 
+  test("rejects empty or comma-containing device IDs instead of corrupting CLI selection", () => {
+    expect(() => buildDeviceSelectionArgs([{ platform: "android", deviceId: "" }])).toThrow(
+      "deviceId must not be empty or contain commas",
+    );
+    expect(() =>
+      buildDeviceSelectionArgs([{ platform: "android", deviceId: "emulator-5554,unexpected" }]),
+    ).toThrow("deviceId must not be empty or contain commas");
+  });
+
   test("deduplicates repeated device IDs", () => {
     expect(
       buildDeviceSelectionArgs([
