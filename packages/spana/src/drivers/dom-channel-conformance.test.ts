@@ -1,4 +1,4 @@
-import { describe, test } from "bun:test";
+import { describe, expect, test } from "bun:test";
 import { createHmac, randomBytes } from "node:crypto";
 import { z } from "zod";
 import { createSpanaBridgeChannel, type SpanaBridgeChannel } from "../channels/bridge-server.js";
@@ -13,6 +13,9 @@ import {
   type MinimalWebSocket,
 } from "../channels/cdp-client.js";
 import type { DomChannel } from "../channels/dom-channel.js";
+import { byCss } from "../schemas/selector.js";
+import { classifyError } from "../report/classify-error.js";
+import { rejectionOf } from "../testing/rejection-of.js";
 import {
   registerDomChannelConformanceTests,
   type DomChannelConformanceAdapter,
@@ -25,6 +28,10 @@ const CdpCommandSchema = z.object({
   method: z.string(),
   params: z.object({ expression: z.string().optional() }).optional(),
 });
+
+type ControllableConformanceAdapter = DomChannelConformanceAdapter & {
+  readonly dropNextResponse: () => void;
+};
 
 type ConformanceAdapterOptions<Channel extends DomChannel> = {
   readonly channel: Channel;
@@ -52,6 +59,7 @@ function createCdpConformanceSocket(
   results: unknown[],
   evaluations: string[],
   outbound: string[],
+  shouldDrop: () => boolean,
 ): MinimalWebSocket {
   const listeners = new Map<string, CdpListener[]>();
   const emit = (type: string, event: { data?: string } = {}) => {
@@ -79,7 +87,9 @@ function createCdpConformanceSocket(
         evaluations.push(expression);
         result = { result: { value: results.shift() } };
       }
-      queueMicrotask(() => emit("message", { data: JSON.stringify({ id: command.id, result }) }));
+      if (!shouldDrop()) {
+        queueMicrotask(() => emit("message", { data: JSON.stringify({ id: command.id, result }) }));
+      }
     },
     close() {
       emit("close");
@@ -87,24 +97,36 @@ function createCdpConformanceSocket(
   };
 }
 
-async function createCdpAdapter(): Promise<DomChannelConformanceAdapter> {
+async function createCdpAdapter(): Promise<ControllableConformanceAdapter> {
   const results: unknown[] = [];
   const evaluations: string[] = [];
   const outbound: string[] = [];
-  const socket = createCdpConformanceSocket(results, evaluations, outbound);
+  let dropNext = false;
+  const socket = createCdpConformanceSocket(results, evaluations, outbound, () => {
+    const drop = dropNext;
+    dropNext = false;
+    return drop;
+  });
   const channel: CdpDomChannel = createCdpDomChannel({
     endpointUrl: "http://127.0.0.1:9222",
     webSocketUrl: "ws://127.0.0.1:9222/page/conformance",
+    timeoutMs: 30,
     createWebSocket: () => socket,
   });
   await channel.connect();
-  return conformanceAdapter({
+  const adapter = conformanceAdapter({
     channel,
     results,
     evaluations,
     outbound,
     close: () => channel.disconnect(),
   });
+  return {
+    ...adapter,
+    dropNextResponse: () => {
+      dropNext = true;
+    },
+  };
 }
 
 type BidiListener = (event: { data?: unknown; message?: unknown }) => void;
@@ -113,6 +135,7 @@ function createBidiConformanceSocket(
   results: unknown[],
   evaluations: string[],
   outbound: string[],
+  shouldDrop: () => boolean,
 ): BidiWebSocketLike {
   const listeners = new Map<string, BidiListener[]>();
   const emit = (type: string, event: { data?: unknown; message?: unknown } = {}) => {
@@ -146,11 +169,13 @@ function createBidiConformanceSocket(
       } else if (parsed.method === "browsingContext.getTree") {
         result = { contexts: [] };
       }
-      queueMicrotask(() =>
-        emit("message", {
-          data: JSON.stringify({ id: parsed.id, type: "success", result }),
-        }),
-      );
+      if (!shouldDrop()) {
+        queueMicrotask(() =>
+          emit("message", {
+            data: JSON.stringify({ id: parsed.id, type: "success", result }),
+          }),
+        );
+      }
     },
     close() {
       emit("close");
@@ -176,14 +201,20 @@ function bidiRemoteValue(value: unknown): unknown {
   return { type: "undefined" };
 }
 
-async function createBidiAdapter(): Promise<DomChannelConformanceAdapter> {
+async function createBidiAdapter(): Promise<ControllableConformanceAdapter> {
   const results: unknown[] = [];
   const evaluations: string[] = [];
   const outbound: string[] = [];
-  const socket = createBidiConformanceSocket(results, evaluations, outbound);
+  let dropNext = false;
+  const socket = createBidiConformanceSocket(results, evaluations, outbound, () => {
+    const drop = dropNext;
+    dropNext = false;
+    return drop;
+  });
   const client = new WebDriverBidiClient({
     webSocketUrl: "ws://127.0.0.1:9222/session/conformance",
     contextId: "context-1",
+    commandTimeoutMs: 30,
     createWebSocket: () => socket,
   });
   const channel = new BidiDomChannel({
@@ -191,13 +222,19 @@ async function createBidiAdapter(): Promise<DomChannelConformanceAdapter> {
     client,
   });
   await channel.connect();
-  return conformanceAdapter({
+  const adapter = conformanceAdapter({
     channel,
     results,
     evaluations,
     outbound,
     close: () => channel.disconnect(),
   });
+  return {
+    ...adapter,
+    dropNextResponse: () => {
+      dropNext = true;
+    },
+  };
 }
 
 interface BridgeConformanceState {
@@ -206,6 +243,7 @@ interface BridgeConformanceState {
   readonly results: unknown[];
   readonly evaluations: string[];
   readonly outbound: string[];
+  readonly dropNextResponse: () => void;
 }
 
 async function createBridgeConformanceState(): Promise<BridgeConformanceState> {
@@ -213,13 +251,14 @@ async function createBridgeConformanceState(): Promise<BridgeConformanceState> {
     host: "127.0.0.1",
     port: 0,
     connectTimeoutMs: 1000,
-    requestTimeoutMs: 1000,
+    requestTimeoutMs: 30,
   });
   const started = await server.start();
   const socket = new WebSocket(started.url);
   const results: unknown[] = [];
   const evaluations: string[] = [];
   const outbound: string[] = [];
+  let dropNext = false;
   const nonce = randomBytes(32).toString("hex");
 
   socket.addEventListener("open", () => {
@@ -255,17 +294,30 @@ async function createBridgeConformanceState(): Promise<BridgeConformanceState> {
     if (request.method === "evaluate" && typeof request.params?.["script"] === "string") {
       evaluations.push(request.params["script"]);
     }
+    if (dropNext) {
+      dropNext = false;
+      return;
+    }
     const result = results.length > 0 ? results.shift() : null;
     socket.send(JSON.stringify({ id: request.id, result }));
   });
 
   await server.waitForClient(1000);
-  return { server, socket, results, evaluations, outbound };
+  return {
+    server,
+    socket,
+    results,
+    evaluations,
+    outbound,
+    dropNextResponse: () => {
+      dropNext = true;
+    },
+  };
 }
 
-async function createBridgeAdapter(): Promise<DomChannelConformanceAdapter> {
+async function createBridgeAdapter(): Promise<ControllableConformanceAdapter> {
   const state = await createBridgeConformanceState();
-  return conformanceAdapter({
+  const adapter = conformanceAdapter({
     channel: state.server,
     results: state.results,
     evaluations: state.evaluations,
@@ -275,6 +327,7 @@ async function createBridgeAdapter(): Promise<DomChannelConformanceAdapter> {
       await state.server.disconnect();
     },
   });
+  return { ...adapter, dropNextResponse: state.dropNextResponse };
 }
 
 describe("mocked DOM channel protocol conformance", () => {
@@ -289,4 +342,27 @@ describe("mocked DOM channel protocol conformance", () => {
   describe("spana-bridge", () => {
     registerDomChannelConformanceTests((name, fn) => test(name, fn), createBridgeAdapter);
   });
+});
+
+describe("mocked DOM channel transport timeout conformance", () => {
+  const adapters: ReadonlyArray<readonly [string, () => Promise<ControllableConformanceAdapter>]> =
+    [
+      ["Direct CDP", createCdpAdapter],
+      ["WebDriver BiDi", createBidiAdapter],
+      ["spana-bridge", createBridgeAdapter],
+    ];
+
+  for (const [name, makeAdapter] of adapters) {
+    test(`${name} command timeouts classify as timeouts`, async () => {
+      const adapter = await makeAdapter();
+      try {
+        adapter.dropNextResponse();
+        const message = await rejectionOf(adapter.channel.query(byCss("button")));
+        expect(message).toMatch(/timed out/i);
+        expect(classifyError(new Error(message)).category).toBe("timeout");
+      } finally {
+        await adapter.close();
+      }
+    });
+  }
 });
