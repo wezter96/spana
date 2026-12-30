@@ -1,7 +1,7 @@
 import { screenshotMime } from "../core/screenshot-format.js";
 import { Option, Schema } from "effect";
 import { readFileSync, writeFileSync, mkdirSync, readdirSync, statSync } from "node:fs";
-import { join, basename, relative } from "node:path";
+import { join, basename, relative, resolve, sep } from "node:path";
 import { ifDefined, ifTruthy, whenObj } from "../core/compact.js";
 import type { Reporter, FlowResult, RunSummary, StepResult, ScenarioStepResult } from "./types.js";
 import type {
@@ -112,18 +112,10 @@ function renderFinalScreenshot(result: FlowResult): string {
   return `<div class="final-card"><img src="${dataUri}" alt="${escapeHtml(result.platform)} final"><div class="label">${escapeHtml(result.platform)} (${driverName(result.platform, result.driverType)}) &bull; ${formatDuration(result.durationMs)}</div></div>`;
 }
 
-function visualDiffFilePrefix(flowName: string, platform: string): string {
-  const safeFlowName = flowName
-    .toLowerCase()
-    .replaceAll(/[^a-z0-9]+/g, "-")
-    .replaceAll(/^-|-$/g, "");
-  return `${safeFlowName}-${platform}-`;
-}
-
-function readDiffFiles(dir: string, prefix: string): string[] {
+function readDiffFiles(dir: string): string[] {
   let files: string[] = [];
   try {
-    files = readdirSync(dir).filter((f) => f.startsWith(prefix) && f.endsWith("-diff.png"));
+    files = readdirSync(dir).filter((f) => f.endsWith("-diff.png"));
   } catch (err) {
     if (process.env["SPANA_DEBUG"]) {
       process.stderr.write(`[spana] Failed to read diff dir ${dir}: ${String(err)}\n`);
@@ -133,7 +125,11 @@ function readDiffFiles(dir: string, prefix: string): string[] {
 }
 
 function renderDiffTriptych(flowName: string, platform: string, outputDir: string): string {
-  const diffFiles = readDiffFiles(outputDir, visualDiffFilePrefix(flowName, platform));
+  const outputRoot = resolve(outputDir);
+  const dir = resolve(outputRoot, `${flowName}-${platform}`);
+  const outputPrefix = outputRoot.endsWith(sep) ? outputRoot : outputRoot + sep;
+  if (!dir.startsWith(outputPrefix)) return "";
+  const diffFiles = readDiffFiles(dir);
   if (diffFiles.length === 0) return "";
 
   const cards: string[] = [];
@@ -143,9 +139,9 @@ function renderDiffTriptych(flowName: string, platform: string, outputDir: strin
 
   for (const diffFile of diffFiles) {
     const base = diffFile.replace(/-diff\.png$/, "");
-    const expectedUri = toBase64DataUri(join(outputDir, `${base}-expected.png`));
-    const actualUri = toBase64DataUri(join(outputDir, `${base}-actual.png`));
-    const diffUri = toBase64DataUri(join(outputDir, diffFile));
+    const expectedUri = toBase64DataUri(join(dir, `${base}-expected.png`));
+    const actualUri = toBase64DataUri(join(dir, `${base}-actual.png`));
+    const diffUri = toBase64DataUri(join(dir, diffFile));
     if (!expectedUri && !actualUri && !diffUri) continue;
     const label = escapeHtml(basename(base));
     const expectedCol = expectedUri

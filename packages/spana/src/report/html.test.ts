@@ -1,5 +1,5 @@
 import { afterAll, describe, expect, test } from "bun:test";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { uncheckedCast } from "../core/unchecked-generic.js";
@@ -155,14 +155,15 @@ describe("createHtmlReporter", () => {
     expect(html).toContain("(web&lt;img src=x onerror=alert(1)&gt;)");
   });
 
-  test("discovers flat visual diff artifacts written by screenshot assertions", () => {
-    const outputDir = createTempDir();
-    for (const suffix of ["expected", "actual", "diff"]) {
-      writeFileSync(
-        join(outputDir, `checkout-flow-web-first-${suffix}.png`),
-        Buffer.from([1, 2, 3]),
-      );
-    }
+  test("does not read visual diff directories outside the report output", () => {
+    const parentDir = createTempDir();
+    const outputDir = join(parentDir, "report");
+    const escapedDiffDir = join(parentDir, "escape-web");
+    mkdirSync(escapedDiffDir, { recursive: true });
+    writeFileSync(join(escapedDiffDir, "shot-diff.png"), "diff");
+    writeFileSync(join(escapedDiffDir, "shot-actual.png"), "actual");
+    writeFileSync(join(escapedDiffDir, "shot-expected.png"), "expected");
+
     createHtmlReporter(outputDir).onRunComplete({
       total: 1,
       passed: 0,
@@ -171,13 +172,12 @@ describe("createHtmlReporter", () => {
       flaky: 0,
       durationMs: 10,
       platforms: ["web"],
-      results: [{ name: "Checkout Flow", platform: "web", status: "failed", durationMs: 10 }],
+      results: [{ name: "../escape", platform: "web", status: "failed", durationMs: 10 }],
     });
 
     const html = readFileSync(join(outputDir, "report.html"), "utf8");
-    expect(html).toContain("Visual diff");
-    expect(html).toContain("checkout-flow-web-first");
-    expect(html).toContain("data:image/png;base64,AQID");
+    expect(html).not.toContain("Visual diff");
+    expect(html).not.toContain("data:image/png;base64");
   });
 
   test("escapes malformed playback frame data in image attributes", () => {
