@@ -1161,6 +1161,19 @@ function routeMatchersEqual(a: BrowserRouteMatcher, b: BrowserRouteMatcher): boo
   return false;
 }
 
+const isolatedUrlRegexes = new WeakMap<RegExp, RegExp>();
+
+export function matchesPlaywrightUrl(matcher: string | RegExp, url: string): boolean {
+  if (!Predicate.isRegExp(matcher)) return url.includes(matcher);
+  let isolated = isolatedUrlRegexes.get(matcher);
+  if (!isolated) {
+    isolated = new RegExp(matcher.source, matcher.flags);
+    isolatedUrlRegexes.set(matcher, isolated);
+  }
+  isolated.lastIndex = 0;
+  return isolated.test(url);
+}
+
 function matchPlaywrightResponse(
   res: PlaywrightResponse,
   matcher: string | RegExp | ((res: BrowserResponseInfo) => boolean),
@@ -1176,11 +1189,7 @@ function matchPlaywrightResponse(
       uncheckedCast<T>(Schema.decodeSync(PlaywrightJsonSchema)(await res.text())),
   };
   const ok =
-    typeof matcher === "function"
-      ? matcher(info)
-      : Predicate.isRegExp(matcher)
-        ? matcher.test(info.url)
-        : info.url.includes(matcher);
+    typeof matcher === "function" ? matcher(info) : matchesPlaywrightUrl(matcher, info.url);
   return ok ? info : null;
 }
 
@@ -3577,11 +3586,7 @@ export const makePlaywrightDriver: (
               };
             },
             (req) =>
-              typeof matcher === "function"
-                ? matcher(req)
-                : Predicate.isRegExp(matcher)
-                  ? matcher.test(req.url)
-                  : req.url.includes(matcher),
+              typeof matcher === "function" ? matcher(req) : matchesPlaywrightUrl(matcher, req.url),
           ).pipe(Effect.timeoutOption(timeout));
           if (Option.isNone(request)) {
             return yield* new DriverError({
