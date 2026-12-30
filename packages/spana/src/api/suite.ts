@@ -107,6 +107,12 @@ async function runHooksSequentially<T extends string, R extends string>(
   await chain;
 }
 
+function throwIfFlowAborted<T extends string, R extends string>(ctx: FlowContext<T, R>): void {
+  if (!ctx.signal?.aborted) return;
+  const reason: unknown = ctx.signal.reason;
+  throw reason instanceof Error ? reason : new Error("Flow aborted");
+}
+
 /**
  * Group multiple related flows into a named suite with shared config, tags, nested suites,
  * and `beforeAll` / `beforeEach` / `afterEach` / `afterAll` lifecycle hooks.
@@ -300,7 +306,7 @@ export function suite<T extends string = string, R extends string = string>(
 
   define(builder);
 
-  let beforeAllPromise: Promise<void> | undefined;
+  const beforeAllPromises = new Map<string, Promise<void>>();
   let completedCount = 0;
   let expectedRunCount = rawFlows.filter((f) => !f.config.skip && !f.config.fixme).length;
   const controller: SuiteAfterAllController = {
@@ -312,11 +318,25 @@ export function suite<T extends string = string, R extends string = string>(
   return rawFlows.map((entry) => {
     const innerFn = entry.fn;
     const wrappedFn: FlowFn<T, R> = async (ctx) => {
+      throwIfFlowAborted(ctx);
       if (beforeAllHooks.length > 0) {
-        beforeAllPromise ??= runHooksSequentially(beforeAllHooks, ctx);
-        await beforeAllPromise;
+        const platform = ctx.platform;
+        let setupPromise = beforeAllPromises.get(platform);
+        if (!setupPromise) {
+          const created = runHooksSequentially(beforeAllHooks, ctx);
+          beforeAllPromises.set(platform, created);
+          created.catch(() => {
+            if (beforeAllPromises.get(platform) === created) {
+              beforeAllPromises.delete(platform);
+            }
+          });
+          setupPromise = created;
+        }
+        await setupPromise;
       }
+      throwIfFlowAborted(ctx);
       await runHooksSequentially(beforeEachHooks, ctx);
+      throwIfFlowAborted(ctx);
       let flowError: unknown;
       let threw = false;
       try {

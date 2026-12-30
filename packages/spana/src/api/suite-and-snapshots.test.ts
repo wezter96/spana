@@ -12,6 +12,7 @@ import type { RawDriverService } from "../drivers/raw-driver.js";
 import { DriverError } from "../errors.js";
 import type { StepRecorder } from "../core/step-recorder.js";
 import { uncheckedCast } from "../core/unchecked-generic.js";
+import { rejectionOf } from "../testing/rejection-of.js";
 
 describe("suite() grouping, nested step() & structured snapshots", () => {
   it("flattens nested suites, merges tags, and runs beforeAll/beforeEach/afterEach/afterAll hooks", async () => {
@@ -134,6 +135,80 @@ describe("suite() grouping, nested step() & structured snapshots", () => {
     await Promise.all([first, second]);
     expect(events.indexOf("first")).toBeGreaterThan(events.indexOf("beforeAll:end"));
     expect(events.indexOf("second")).toBeGreaterThan(events.indexOf("beforeAll:end"));
+  });
+
+  it("keeps failed suite setup isolated per platform", async () => {
+    const events: string[] = [];
+    const flows = suite("Platform setup", (s) => {
+      s.beforeAll(async (ctx) => {
+        events.push(`setup:${ctx.platform}`);
+        if (ctx.platform === "web") throw new Error("web setup failed");
+      });
+      s.flow("first", async () => {
+        events.push("first");
+      });
+      s.flow("second", async () => {
+        events.push("second");
+      });
+    });
+    const [firstFlow, secondFlow] = flows;
+    if (!firstFlow || !secondFlow) throw new Error("expected two generated flows");
+    expect(await rejectionOf(firstFlow.fn(uncheckedCast<FlowContext>({ platform: "web" })))).toBe(
+      "web setup failed",
+    );
+    await secondFlow.fn(uncheckedCast<FlowContext>({ platform: "ios" }));
+    expect(events).toEqual(["setup:web", "setup:ios", "second"]);
+  });
+
+  it("reruns suite setup when a retry follows a transient failure", async () => {
+    let attempts = 0;
+    const events: string[] = [];
+    const flows = suite("Retry setup", (s) => {
+      s.beforeAll(async () => {
+        attempts += 1;
+        if (attempts === 1) throw new Error("setup not ready");
+      });
+      s.flow("uses setup", async () => {
+        events.push("flow");
+      });
+    });
+    const [flowDef] = flows;
+    if (!flowDef) throw new Error("expected a generated flow");
+    const ctx = uncheckedCast<FlowContext>({ platform: "web" });
+    expect(await rejectionOf(flowDef.fn(ctx))).toBe("setup not ready");
+    await flowDef.fn(ctx);
+    expect(attempts).toBe(2);
+    expect(events).toEqual(["flow"]);
+  });
+
+  it("does not start flow callbacks after setup is aborted", async () => {
+    const events: string[] = [];
+    let releaseBeforeAll = () => {};
+    const gate = new Promise<void>((resolve) => {
+      releaseBeforeAll = resolve;
+    });
+    const flows = suite("Aborted setup", (s) => {
+      s.beforeAll(async () => {
+        await gate;
+      });
+      s.beforeEach(async () => {
+        events.push("beforeEach");
+      });
+      s.flow("body", async () => {
+        events.push("body");
+      });
+    });
+    const [flowDef] = flows;
+    if (!flowDef) throw new Error("expected a generated flow");
+    const controller = new AbortController();
+    const pending = flowDef.fn(
+      uncheckedCast<FlowContext>({ platform: "web", signal: controller.signal }),
+    );
+    await Promise.resolve();
+    controller.abort(new Error("timed out"));
+    releaseBeforeAll();
+    expect(await rejectionOf(pending)).toBe("timed out");
+    expect(events).toEqual([]);
   });
 
   it("records named step() calls onto the active StepRecorder", async () => {
