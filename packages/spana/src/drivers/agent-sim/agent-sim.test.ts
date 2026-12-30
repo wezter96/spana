@@ -1,6 +1,7 @@
 import { runEffectPromise } from "../../effect/runtime.js";
 import { describe, expect, test } from "bun:test";
 import { writeFileSync } from "node:fs";
+import { rejectionOf } from "../../testing/rejection-of.js";
 import { createAgentSimDriver, parseAgentSimSnapshot } from "./index.js";
 
 const SAMPLE_SNAPSHOT = JSON.stringify({
@@ -94,6 +95,36 @@ describe("parseAgentSimSnapshot", () => {
 });
 
 describe("createAgentSimDriver", () => {
+  test("rejects non-finite gesture input before invoking agent-sim", async () => {
+    const recorded: string[][] = [];
+    const driver = await runEffectPromise(
+      createAgentSimDriver("com.example.app", {
+        device: "pool1",
+        runner: async (args) => {
+          recorded.push(args);
+          return "";
+        },
+      }),
+    );
+
+    expect(await rejectionOf(runEffectPromise(driver.tapAtCoordinate(Number.NaN, 20)))).toContain(
+      "finite",
+    );
+    expect(
+      await rejectionOf(runEffectPromise(driver.doubleTapAtCoordinate(10, Infinity))),
+    ).toContain("finite");
+    expect(
+      await rejectionOf(runEffectPromise(driver.longPressAtCoordinate(10, 20, Number.NaN))),
+    ).toContain("finite");
+    expect(await rejectionOf(runEffectPromise(driver.swipe(10, 20, Infinity, 40, 100)))).toContain(
+      "finite",
+    );
+    if (!driver.pinch) throw new Error("expected driver.pinch");
+    expect(await rejectionOf(runEffectPromise(driver.pinch(10, 20, Number.NaN, 100)))).toContain(
+      "finite",
+    );
+    expect(recorded).toEqual([]);
+  });
   test("dispatches taps, swipes, text input, lifecycle, screenshot, and device controls to agent-sim", async () => {
     const recorded: string[][] = [];
     const runner = async (args: string[]): Promise<string> => {
