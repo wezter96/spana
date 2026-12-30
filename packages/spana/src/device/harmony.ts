@@ -1,4 +1,49 @@
 import { execFileSync, spawnSync } from "node:child_process";
+import { randomUUID } from "node:crypto";
+import { ifDefined } from "../core/compact.js";
+
+export interface HdcCommandOptions {
+  readonly encoding?: "utf8";
+  readonly timeout: number;
+  readonly maxBuffer?: number;
+  readonly stdio?: "inherit" | "ignore";
+}
+
+type HdcCommand = (file: string, args: string[], options: HdcCommandOptions) => string;
+
+export interface HdcCommandDeps {
+  readonly hdcPath?: string;
+  readonly command?: HdcCommand;
+}
+
+const defaultHdcCommand: HdcCommand = (file, args, options) => {
+  if (options.stdio) {
+    execFileSync(file, args, { stdio: options.stdio, timeout: options.timeout });
+    return "";
+  }
+  return execFileSync(file, args, {
+    encoding: "utf8",
+    timeout: options.timeout,
+    ...ifDefined(options.maxBuffer, (maxBuffer) => ({ maxBuffer })),
+  });
+};
+
+function runHdcCommand(
+  hdc: string,
+  args: string[],
+  options: HdcCommandOptions,
+  deps?: HdcCommandDeps,
+): string {
+  return (deps?.command ?? defaultHdcCommand)(hdc, args, options);
+}
+
+function validateHdcPort(name: string, value: number): void {
+  if (!Number.isInteger(value) || value < 1 || value > 65_535) {
+    throw new Error(
+      `${name} must be an integer TCP port between 1 and 65535 (got ${String(value)})`,
+    );
+  }
+}
 
 interface HdcPathCache {
   value: string | null | undefined;
@@ -69,7 +114,8 @@ export function firstHarmonyTarget(): string | null {
   return listHarmonyTargets()[0] ?? null;
 }
 
-function requireHdc(): string {
+function requireHdc(deps?: HdcCommandDeps): string {
+  if (deps?.hdcPath) return deps.hdcPath;
   const hdc = findHDC();
   if (!hdc) {
     throw new Error(
@@ -80,76 +126,112 @@ function requireHdc(): string {
 }
 
 /** Execute a shell command on a HarmonyOS target (`hdc -t <target> shell <cmd>`). */
-function hdcShell(target: string, command: string, timeoutMs = 15_000): string {
-  const hdc = requireHdc();
-  return execFileSync(hdc, ["-t", target, "shell", command], {
-    encoding: "utf8",
-    timeout: timeoutMs,
-    maxBuffer: 32 * 1024 * 1024,
-  });
+function hdcShell(
+  target: string,
+  command: string,
+  timeoutMs = 15_000,
+  deps?: HdcCommandDeps,
+): string {
+  const hdc = requireHdc(deps);
+  return runHdcCommand(
+    hdc,
+    ["-t", target, "shell", command],
+    { encoding: "utf8", timeout: timeoutMs, maxBuffer: 32 * 1024 * 1024 },
+    deps,
+  );
 }
 
 /** Install a signed `.hap` package on a HarmonyOS target (`hdc file send` + `bm install -p`). */
-export function hdcInstall(target: string, hapPath: string): void {
-  const hdc = requireHdc();
-  const remoteHap = "/data/local/tmp/spana_app.hap";
-  execFileSync(hdc, ["-t", target, "file", "send", hapPath, remoteHap], {
-    stdio: "inherit",
-    timeout: 60_000,
-  });
+export function hdcInstall(target: string, hapPath: string, deps?: HdcCommandDeps): void {
+  const hdc = requireHdc(deps);
+  const remoteHap = `/data/local/tmp/spana_app_${randomUUID()}.hap`;
+  runHdcCommand(
+    hdc,
+    ["-t", target, "file", "send", hapPath, remoteHap],
+    { stdio: "inherit", timeout: 60_000 },
+    deps,
+  );
   try {
-    hdcShell(target, `bm install -p ${remoteHap}`, 120_000);
+    hdcShell(target, `bm install -p ${remoteHap}`, 120_000, deps);
   } finally {
     try {
-      hdcShell(target, `rm -f ${remoteHap}`, 5000);
+      hdcShell(target, `rm -f ${remoteHap}`, 5000, deps);
     } catch {
       // Best-effort cleanup
     }
   }
 }
 
+function hdcPortOperation(
+  target: string,
+  hostPort: number,
+  devicePort: number,
+  operation: "fport" | "rport",
+  remove: boolean,
+  deps?: HdcCommandDeps,
+): void {
+  validateHdcPort("hostPort", hostPort);
+  validateHdcPort("devicePort", devicePort);
+  const hdc = deps?.hdcPath ?? (remove ? findHDC() : requireHdc(deps));
+  if (!hdc) return;
+  const firstPort = operation === "fport" ? hostPort : devicePort;
+  const secondPort = operation === "fport" ? devicePort : hostPort;
+  const args = [
+    "-t",
+    target,
+    operation,
+    ...(remove ? ["rm"] : []),
+    `tcp:${firstPort}`,
+    `tcp:${secondPort}`,
+  ];
+  const options: HdcCommandOptions = { stdio: "ignore", timeout: 5000 };
+  if (!remove) {
+    runHdcCommand(hdc, args, options, deps);
+    return;
+  }
+  try {
+    runHdcCommand(hdc, args, options, deps);
+  } catch {
+    // Already removed
+  }
+}
+
 /** Forward a host TCP port to a device TCP port (`hdc -t <target> fport tcp:<host> tcp:<device>`). */
-export function hdcFport(target: string, hostPort: number, devicePort: number): void {
-  const hdc = requireHdc();
-  execFileSync(hdc, ["-t", target, "fport", `tcp:${hostPort}`, `tcp:${devicePort}`], {
-    stdio: "ignore",
-    timeout: 5000,
-  });
+export function hdcFport(
+  target: string,
+  hostPort: number,
+  devicePort: number,
+  deps?: HdcCommandDeps,
+): void {
+  hdcPortOperation(target, hostPort, devicePort, "fport", false, deps);
 }
 
 /** Remove an `hdc fport` TCP forward rule. */
-export function hdcFportRemove(target: string, hostPort: number, devicePort: number): void {
-  const hdc = findHDC();
-  if (!hdc) return;
-  try {
-    execFileSync(hdc, ["-t", target, "fport", "rm", `tcp:${hostPort}`, `tcp:${devicePort}`], {
-      stdio: "ignore",
-      timeout: 5000,
-    });
-  } catch {
-    // Already removed
-  }
+export function hdcFportRemove(
+  target: string,
+  hostPort: number,
+  devicePort: number,
+  deps?: HdcCommandDeps,
+): void {
+  hdcPortOperation(target, hostPort, devicePort, "fport", true, deps);
 }
 
 /** Reverse-forward a device loopback port to a host port (`hdc -t <target> rport tcp:<device> tcp:<host>`). */
-export function hdcRport(target: string, devicePort: number, hostPort: number): void {
-  const hdc = requireHdc();
-  execFileSync(hdc, ["-t", target, "rport", `tcp:${devicePort}`, `tcp:${hostPort}`], {
-    stdio: "ignore",
-    timeout: 5000,
-  });
+export function hdcRport(
+  target: string,
+  devicePort: number,
+  hostPort: number,
+  deps?: HdcCommandDeps,
+): void {
+  hdcPortOperation(target, hostPort, devicePort, "rport", false, deps);
 }
 
 /** Remove an `hdc rport` reverse-forward rule. */
-export function hdcRportRemove(target: string, devicePort: number, hostPort: number): void {
-  const hdc = findHDC();
-  if (!hdc) return;
-  try {
-    execFileSync(hdc, ["-t", target, "rport", "rm", `tcp:${devicePort}`, `tcp:${hostPort}`], {
-      stdio: "ignore",
-      timeout: 5000,
-    });
-  } catch {
-    // Already removed
-  }
+export function hdcRportRemove(
+  target: string,
+  devicePort: number,
+  hostPort: number,
+  deps?: HdcCommandDeps,
+): void {
+  hdcPortOperation(target, hostPort, devicePort, "rport", true, deps);
 }
