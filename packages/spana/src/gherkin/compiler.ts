@@ -418,14 +418,18 @@ function normalizeKeyword(keyword: string): ScenarioStepKeyword {
   }
 }
 
+function escapeRegExp(value: string): string {
+  return value.replaceAll(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
 function replaceOutlinePlaceholders(
   text: string,
   replacements: ReadonlyMap<string, string>,
 ): string {
-  return text.replaceAll(
-    /<([^>]+)>/g,
-    (_match: string, key: string) => replacements.get(key) ?? `<${key}>`,
-  );
+  const keys = [...replacements.keys()].toSorted((a, b) => b.length - a.length);
+  if (keys.length === 0) return text;
+  const pattern = new RegExp(keys.map((key) => escapeRegExp(`<${key}>`)).join("|"), "g");
+  return text.replaceAll(pattern, (match: string) => replacements.get(match.slice(1, -1)) ?? match);
 }
 
 function buildStepArgs(match: MatchResult, step: GherkinStep): unknown[] {

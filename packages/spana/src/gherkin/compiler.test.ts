@@ -397,7 +397,7 @@ Feature: Outline payloads
       | name | <name> |
     When I record document
       """
-      {"name":"<name>"}
+      <a href="<name>">{"name":"<name>"}</a>
       """
 
   Examples:
@@ -413,7 +413,7 @@ Feature: Outline payloads
           ["name", "alpha"],
         ],
       ],
-      ['{"name":"alpha"}'],
+      ['<a href="alpha">{"name":"alpha"}</a>'],
     ]);
   });
 
