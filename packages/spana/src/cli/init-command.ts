@@ -30,20 +30,20 @@ async function confirm(rl: ReturnType<typeof createInterface>, question: string)
   return answer.trim().toLowerCase() !== "n";
 }
 
-function generateConfig(answers: PlatformAnswers): string {
+export function generateConfig(answers: PlatformAnswers): string {
   const apps: string[] = [];
   const platforms: string[] = [];
 
   if (answers.web) {
-    apps.push(`    web: { url: "${answers.webUrl}" },`);
+    apps.push(`    web: { url: ${JSON.stringify(answers.webUrl)} },`);
     platforms.push('"web"');
   }
   if (answers.android) {
-    apps.push(`    android: { packageName: "${answers.androidPackage}" },`);
+    apps.push(`    android: { packageName: ${JSON.stringify(answers.androidPackage)} },`);
     platforms.push('"android"');
   }
   if (answers.ios) {
-    apps.push(`    ios: { bundleId: "${answers.iosBundleId}" },`);
+    apps.push(`    ios: { bundleId: ${JSON.stringify(answers.iosBundleId)} },`);
     platforms.push('"ios"');
   }
 
