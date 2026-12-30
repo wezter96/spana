@@ -3,6 +3,7 @@ import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { isRecord } from "../core/type-guards.js";
 import { uncheckedCast } from "../core/unchecked-generic.js";
 import type { Selector } from "../schemas/selector.js";
+import { maskError, maskLog } from "../drivers/browser-logs.js";
 import type {
   BrowserConsoleLog,
   BrowserJSError,
@@ -482,12 +483,12 @@ export class SpanaBridgeChannel implements DomChannel {
 
   async getConsoleLogs(): Promise<BrowserConsoleLog[]> {
     const logs = await this.call<BrowserConsoleLog[]>("getConsoleLogs");
-    return Array.isArray(logs) ? logs : [];
+    return Array.isArray(logs) ? logs.map(maskLog) : [];
   }
 
   async getJSErrors(): Promise<BrowserJSError[]> {
     const errors = await this.call<BrowserJSError[]>("getJSErrors");
-    return Array.isArray(errors) ? errors : [];
+    return Array.isArray(errors) ? errors.map(maskError) : [];
   }
 
   async disconnect(): Promise<void> {
