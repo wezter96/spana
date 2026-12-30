@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { Effect } from "effect";
 import { createServer } from "node:net";
 import { createInterface } from "node:readline";
+import { rejectionOf } from "../../testing/rejection-of.js";
 import { createApkSimDriver, parseApkSimHierarchy } from "./index.js";
 import { createApkSimTcpClient } from "./driver.js";
 
@@ -112,6 +113,32 @@ describe("apksim driver & hierarchy parser", () => {
       "back",
       "key ENTER",
     ]);
+  });
+
+  test("rejects non-finite gesture input before sending control commands", async () => {
+    const sent: string[] = [];
+    const driver = await Effect.runPromise(
+      createApkSimDriver("dev.apksim.composeapp", {
+        sender: async (cmd) => {
+          sent.push(cmd);
+          if (cmd === "ui tree")
+            return JSON.stringify({ display: { width: 100, height: 100 }, windows: [] });
+          return "ok";
+        },
+      }),
+    );
+    sent.length = 0;
+
+    expect(await rejectionOf(Effect.runPromise(driver.tapAtCoordinate(Number.NaN, 20)))).toContain(
+      "finite",
+    );
+    expect(
+      await rejectionOf(Effect.runPromise(driver.longPressAtCoordinate(10, 20, Infinity))),
+    ).toContain("finite");
+    expect(await rejectionOf(Effect.runPromise(driver.swipe(0, 0, Infinity, 20, 100)))).toContain(
+      "finite",
+    );
+    expect(sent).toEqual([]);
   });
 
   test("reuses one persistent TCP socket across multiple apksim commands", async () => {
