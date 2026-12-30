@@ -70,7 +70,7 @@ export function flowArtifactDir(
   flowName: string,
   platform: string,
 ): string {
-  const dir = join(config.outputDir, `${safeName(flowName)}-${platform}`);
+  const dir = join(config.outputDir, `${safeName(flowName)}-${safeName(platform)}`);
   mkdirSync(dir, { recursive: true });
   return dir;
 }
