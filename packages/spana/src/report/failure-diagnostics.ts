@@ -49,7 +49,7 @@ function clipText(value: string, maxLines: number, maxChars: number): string {
 }
 
 function shorten(value: string, max = 48): string {
-  return value.length <= max ? value : `${value.slice(0, max - 1)}...`;
+  return value.length <= max ? value : `${value.slice(0, max - 3)}...`;
 }
 
 function readAttachmentText(path: string): Option.Option<string> {
