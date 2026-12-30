@@ -264,6 +264,10 @@ function toDiscoveredControls(rawControls: readonly RawDomControl[]): Discovered
   return out;
 }
 
+function validNonnegativeInteger(value: unknown): number | undefined {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : undefined;
+}
+
 function parseRawDomSnapshot(value: unknown, fallbackUrl: string): RawDomSnapshot {
   if (!isRecord(value)) {
     return {
@@ -277,13 +281,12 @@ function parseRawDomSnapshot(value: unknown, fallbackUrl: string): RawDomSnapsho
     };
   }
   const rawFailed = Array.isArray(value["failedResponses"]) ? value["failedResponses"] : [];
-  const failedResponses = rawFailed
-    .filter((item): item is { url: string; status: number } => {
-      return (
-        isRecord(item) && typeof item["url"] === "string" && typeof item["status"] === "number"
-      );
-    })
-    .map((item) => ({ url: item.url, status: item.status }));
+  const failedResponses: { url: string; status: number }[] = [];
+  for (const item of rawFailed) {
+    if (!isRecord(item) || typeof item["url"] !== "string") continue;
+    const status = validNonnegativeInteger(item["status"]);
+    if (status !== undefined) failedResponses.push({ url: item["url"], status });
+  }
   const rawControls = Array.isArray(value["controls"]) ? value["controls"] : [];
   const controls: RawDomControl[] = [];
   for (const item of rawControls) {
@@ -293,8 +296,8 @@ function parseRawDomSnapshot(value: unknown, fallbackUrl: string): RawDomSnapsho
   return {
     url: typeof value["url"] === "string" ? value["url"] : fallbackUrl,
     title: typeof value["title"] === "string" ? value["title"] : "",
-    brokenImages: typeof value["brokenImages"] === "number" ? value["brokenImages"] : 0,
-    domTextLength: typeof value["domTextLength"] === "number" ? value["domTextLength"] : 0,
+    brokenImages: validNonnegativeInteger(value["brokenImages"]) ?? 0,
+    domTextLength: validNonnegativeInteger(value["domTextLength"]) ?? 0,
     failedResponses,
     controls,
     custom: isRecord(value["custom"]) ? { ...value["custom"] } : {},
