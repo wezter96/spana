@@ -26,7 +26,7 @@ afterAll(() => {
 });
 
 describe("Sauce Labs region resolution", () => {
-  test("passes the exact regional data-center id to Sauce Connect", async () => {
+  test("passes the CLI region name to Sauce Connect", async () => {
     const provider = new SauceLabsProvider();
     const helper = provider.createHelper(
       "https://user:pass@ondemand.eu-central-1.saucelabs.com/wd/hub",
@@ -50,7 +50,7 @@ describe("Sauce Labs region resolution", () => {
         "--access-key",
         "pass",
         "--region",
-        "eu-central-1",
+        "eu-central",
         "--tunnel-name",
         "contract-tunnel",
       ]);
