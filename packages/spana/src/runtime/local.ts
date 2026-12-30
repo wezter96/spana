@@ -88,7 +88,7 @@ export async function maybeStartBridge(
 ): Promise<SpanaBridgeChannel | undefined> {
   const merged = appBridge ?? globalBridge;
   if (!merged) return undefined;
-  const enabled = merged.enabled ?? Boolean(merged.port || merged.url);
+  const enabled = merged.enabled ?? (merged.port !== undefined || merged.url !== undefined);
   if (!enabled) return undefined;
 
   const { createSpanaBridgeChannel } = await import("../channels/bridge-server.js");
