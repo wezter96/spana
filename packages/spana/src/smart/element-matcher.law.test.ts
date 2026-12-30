@@ -7,6 +7,7 @@ import {
   findElement,
   findElementExtended,
   findElements,
+  flattenElements,
   matchesSelector,
 } from "./element-matcher.js";
 import { safeLink } from "../api/explore.js";
@@ -225,6 +226,84 @@ describe("splitGraphemes laws", () => {
           const nearest = eligible.filter((e) => rank(e) === best);
           // No anchor or no eligible match gives undefined; otherwise one of the nearest.
           expect(found === undefined ? eligible.length === 0 : nearest.includes(found)).toBe(true);
+        },
+      ),
+    );
+  });
+});
+
+describe("element-matcher adversarial input laws", () => {
+  test("cyclic trees of any generated shape flatten once and still resolve later nodes", () => {
+    fc.assert(
+      fc.property(
+        fc.integer({ min: 1, max: 16 }),
+        fc.integer({ min: 0, max: 15 }),
+        (length, cycleSeed) => {
+          const nodes = Array.from({ length }, (_, index) => ({
+            id: `n${index}`,
+            bounds: { x: index * 10, y: 0, width: 8, height: 8 },
+            children: [] as Element[],
+          }));
+          for (let index = 0; index < length - 1; index++) {
+            nodes[index]!.children = [nodes[index + 1]!];
+          }
+          nodes[length - 1]!.children = [nodes[cycleSeed % length]!];
+
+          const flat = flattenElements(nodes[0]!);
+          expect(flat).toHaveLength(length);
+          expect(new Set(flat).size).toBe(length);
+          expect(findElement(nodes[0]!, { testID: `n${length - 1}` })).toBe(nodes[length - 1]);
+        },
+      ),
+    );
+  });
+
+  test("every JavaScript whitespace separator normalizes to one ASCII space", () => {
+    fc.assert(
+      fc.property(
+        fc.constantFrom(
+          "\t",
+          "\n",
+          "\r",
+          "\v",
+          "\f",
+          "\u00a0",
+          "\u1680",
+          "\u2000",
+          "\u200a",
+          "\u2028",
+          "\u2029",
+          "\u202f",
+          "\u205f",
+          "\u3000",
+          "\ufeff",
+          "  ",
+        ),
+        (separator) => {
+          const target: Element = {
+            text: `save${separator}now`,
+            bounds: { x: 0, y: 0, width: 10, height: 10 },
+            children: [],
+          };
+          expect(matchesSelector(target, { text: "save now" })).toBe(true);
+        },
+      ),
+    );
+  });
+
+  test("any non-finite bounds component excludes exact and point matches", () => {
+    fc.assert(
+      fc.property(
+        fc.constantFrom("x", "y", "width", "height" as const),
+        fc.constantFrom(Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY),
+        (key, value) => {
+          const target: Element = {
+            id: "target",
+            bounds: { x: 0, y: 0, width: 10, height: 10, [key]: value },
+            children: [],
+          };
+          expect(findElement(target, { testID: "target" })).toBeUndefined();
+          expect(matchesSelector(target, { point: { x: 1, y: 1 } })).toBe(false);
         },
       ),
     );
