@@ -22,8 +22,8 @@ describe("exportFuzzTraceToFlow", () => {
 
     expect(generated).toContain('new RegExp("save changes", "i")');
     expect(generated).toContain('new RegExp("required", "u")');
-    expect(generated).toContain('["testID"]:"settings-form"');
-    expect(generated).toContain('["nth"]:-1');
+    expect(generated).toContain('"testID":"settings-form"');
+    expect(generated).toContain('"nth":-1');
     expect(generated).not.toContain('"text":{}');
   });
 });

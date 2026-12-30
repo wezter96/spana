@@ -23,9 +23,10 @@ function serializeScriptValue(value: unknown, seen = new Set<object>()): string 
     if (Array.isArray(value)) {
       return `[${value.map((item) => serializeScriptValue(item, seen)).join(",")}]`;
     }
-    const entries = Object.entries(value).map(
-      ([key, entry]) => `[${JSON.stringify(key)}]:${serializeScriptValue(entry, seen)}`,
-    );
+    const entries = Object.entries(value).map(([key, entry]) => {
+      const serializedKey = key === "__proto__" ? `[${JSON.stringify(key)}]` : JSON.stringify(key);
+      return `${serializedKey}:${serializeScriptValue(entry, seen)}`;
+    });
     return `{${entries.join(",")}}`;
   } finally {
     seen.delete(value);
