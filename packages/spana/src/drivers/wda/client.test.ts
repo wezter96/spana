@@ -152,6 +152,30 @@ describe("WDA startup", () => {
 });
 
 describe("WDA client", () => {
+  test("rejects non-finite gesture input before sending action requests", async () => {
+    queue.push({ body: { sessionId: "session-finite", value: {} } });
+    const client = new WDAClient("127.0.0.1", port);
+    await client.createSession("com.example.app");
+    calls = [];
+
+    expect(await rejectionOf(client.tap(Number.NaN, 2))).toContain("finite");
+    expect(await rejectionOf(client.doubleTap(1, Infinity))).toContain("finite");
+    expect(await rejectionOf(client.longPress(1, 2, Number.NaN))).toContain("finite");
+    expect(await rejectionOf(client.swipe(0, 0, Infinity, 2, 0.1))).toContain("finite");
+    expect(await rejectionOf(client.pinch(100, 100, Number.NaN, 0.1))).toContain("finite");
+    expect(await rejectionOf(client.zoom(100, 100, 0.5, Infinity))).toContain("finite");
+    expect(
+      await rejectionOf(
+        client.multiTouch([{ id: 1, actions: [{ type: "move", x: Number.NaN, y: 20 }] }]),
+      ),
+    ).toContain("finite");
+    expect(
+      await rejectionOf(
+        client.multiTouch([{ id: 1, actions: [{ type: "pause", duration: Infinity }] }]),
+      ),
+    ).toContain("finite");
+    expect(calls).toEqual([]);
+  });
   test("creates sessions, tracks session state, and decodes screenshots", async () => {
     queue.push(
       { body: { sessionId: "session-1", value: {} } },
