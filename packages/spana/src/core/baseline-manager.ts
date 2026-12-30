@@ -1,5 +1,5 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { dirname, isAbsolute, join, relative, resolve } from "node:path";
+import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 
 function toSafeName(flowName: string): string {
   return flowName
@@ -13,7 +13,7 @@ function baselineFilePath(baseDir: string, screenshotName: string): string {
   const resolvedBase = resolve(baseDir);
   const resolvedCandidate = resolve(resolvedBase, fileName);
   const inside = relative(resolvedBase, resolvedCandidate);
-  if (inside.startsWith("..") || isAbsolute(inside)) {
+  if (inside === ".." || inside.startsWith(`..${sep}`) || isAbsolute(inside)) {
     throw new Error(
       `Screenshot baseline name escapes outside the baseline directory: ${screenshotName}`,
     );

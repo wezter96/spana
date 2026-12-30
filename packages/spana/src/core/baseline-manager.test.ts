@@ -88,6 +88,12 @@ describe("resolveBaselinePath", () => {
       "/flows/__baselines__/myflow-web/Home Screen.png",
     );
   });
+
+  test("preserves double-dot filenames that stay inside the baseline directory", () => {
+    expect(resolveBaselinePath("/flows/f.ts", "MyFlow", "web", "..loading")).toBe(
+      "/flows/__baselines__/myflow-web/..loading.png",
+    );
+  });
 });
 
 describe("baselineExists", () => {
