@@ -90,6 +90,25 @@ describe("inspectReplayCache", () => {
     });
   });
 
+  test("reports a cache path that is a file as unreadable instead of throwing", () => {
+    const root = mkdtempSync(join(tmpdir(), "spana-cache-file-"));
+    const filePath = join(root, "cache");
+    writeFileSync(filePath, "not a directory");
+
+    expect(inspectReplayCache(filePath)).toEqual({
+      cacheDir: resolve(filePath),
+      exists: true,
+      entryCount: 0,
+      entries: [],
+      unreadable: [resolve(filePath)],
+    });
+    expect(clearReplayCache(filePath)).toEqual({
+      cacheDir: resolve(filePath),
+      removedCount: 0,
+      removedKeys: [],
+    });
+  });
+
   test("falls back for missing metadata and treats unverified nonempty recordings as unverified", () => {
     const dir = mkdtempSync(join(tmpdir(), "spana-cache-fallback-"));
     writeRecording(dir, "fallback.json", {
@@ -105,6 +124,34 @@ describe("inspectReplayCache", () => {
         platform: "(unknown)",
         goal: "",
         actionCount: 2,
+        recordedAt: "",
+        verifiedBy: "",
+        verified: false,
+      },
+    ]);
+  });
+  test("rejects non-array actions and falls back when verifiedBy has the wrong type", () => {
+    const dir = mkdtempSync(join(tmpdir(), "spana-cache-invalid-metadata-"));
+    const invalidActions = writeRecording(dir, "invalid-actions.json", {
+      schemaVersion: 1,
+      actions: { kind: "tap" },
+    });
+    writeRecording(dir, "wrong-verified.json", {
+      schemaVersion: 1,
+      actions: [{ kind: "tap" }],
+      verifiedBy: 42,
+    });
+
+    const inspected = inspectReplayCache(dir);
+    expect(inspected.unreadable).toEqual([invalidActions]);
+    expect(inspected.entries).toEqual([
+      {
+        key: "wrong-verified",
+        filePath: join(dir, "wrong-verified.json"),
+        flowName: "(unknown)",
+        platform: "(unknown)",
+        goal: "",
+        actionCount: 1,
         recordedAt: "",
         verifiedBy: "",
         verified: false,
@@ -145,6 +192,27 @@ describe("clearReplayCache", () => {
 });
 
 describe("formatCacheInspectTable", () => {
+  test("escapes terminal control characters in recording metadata", () => {
+    const dir = mkdtempSync(join(tmpdir(), "spana-cache-control-"));
+    writeRecording(
+      dir,
+      "control.json",
+      validRecording({
+        key: "key\u001b[2J",
+        flowName: "Line one\nLine two",
+        goal: "Tab\tgoal\r\u001f\u007f\u009f\u00a0",
+        verifiedBy: "check\u0007",
+      }),
+    );
+
+    const table = formatCacheInspectTable(inspectReplayCache(dir));
+    expect(table).toContain("Line one\\nLine two");
+    expect(table).toContain("Tab\\tgoal\\r\\x1f\\x7f\\x9f\u00a0");
+    expect(table).toContain("key\\x1b[2J");
+    expect(table).toContain("check\\x07");
+    expect(table).not.toContain("\u001b[2J");
+  });
+
   test("formats empty and populated tables exactly, including unreadable files", () => {
     const missing = join(tmpdir(), "spana-cache-never-created");
     rmSync(missing, { recursive: true, force: true });
@@ -176,5 +244,22 @@ describe("formatCacheInspectTable", () => {
         `  ✗ ${malformed}`,
       ].join("\n"),
     );
+  });
+
+  test("formats unreadable-only output and missing recording timestamps exactly", () => {
+    const dir = mkdtempSync(join(tmpdir(), "spana-cache-format-edge-"));
+    const filePath = join(dir, "cache");
+    writeFileSync(filePath, "not a directory");
+    expect(formatCacheInspectTable(inspectReplayCache(filePath))).toBe(
+      [
+        `No verified replay cache entries in ${resolve(filePath)}.`,
+        "",
+        "Ignored 1 file(s) that are not replay recordings:",
+        `  ✗ ${resolve(filePath)}`,
+      ].join("\n"),
+    );
+
+    writeRecording(dir, "missing-time.json", { schemaVersion: 1, actions: [{ kind: "tap" }] });
+    expect(formatCacheInspectTable(inspectReplayCache(dir))).toContain(", recorded ?, key=");
   });
 });

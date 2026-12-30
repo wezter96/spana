@@ -69,9 +69,11 @@ export function inspectReplayCache(cacheDir = ".spana/cache"): CacheInspectResul
     return { cacheDir: resolved, exists: false, entryCount: 0, entries: [], unreadable: [] };
   }
 
-  const files = readdirSync(resolved)
-    .filter((f) => f.endsWith(".json"))
-    .toSorted();
+  const listing = Result.getOrUndefined(Result.try(() => readdirSync(resolved)));
+  if (!listing) {
+    return { cacheDir: resolved, exists: true, entryCount: 0, entries: [], unreadable: [resolved] };
+  }
+  const files = listing.filter((f) => f.endsWith(".json")).toSorted();
 
   const entries: CacheInspectEntry[] = [];
   const unreadable: string[] = [];
@@ -119,12 +121,26 @@ export function clearReplayCache(
   };
 }
 
+function cliText(value: string): string {
+  let out = "";
+  for (const ch of value) {
+    const code = ch.codePointAt(0) ?? 0;
+    if (ch === "\n") out += "\\n";
+    else if (ch === "\r") out += "\\r";
+    else if (ch === "\t") out += "\\t";
+    else if (code <= 31 || (code >= 127 && code <= 159)) {
+      out += `\\x${code.toString(16).padStart(2, "0")}`;
+    } else out += ch;
+  }
+  return out;
+}
+
 function formatUnreadable(unreadable: readonly string[]): string[] {
   if (unreadable.length === 0) return [];
   return [
     "",
     `Ignored ${unreadable.length} file(s) that are not replay recordings:`,
-    ...unreadable.map((p) => `  ✗ ${p}`),
+    ...unreadable.map((p) => `  ✗ ${cliText(p)}`),
   ];
 }
 
@@ -147,7 +163,7 @@ export function formatCacheInspectTable(result: CacheInspectResult): string {
         ? "⚠ empty, replay skips it"
         : "⚠ unverified";
     lines.push(
-      `  • [${e.platform}] ${e.flowName} — "${e.goal}" (${e.actionCount} actions, ${state}, recorded ${e.recordedAt || "?"}, key=${e.key})`,
+      `  • [${cliText(e.platform)}] ${cliText(e.flowName)} — "${cliText(e.goal)}" (${e.actionCount} actions, ${cliText(state)}, recorded ${cliText(e.recordedAt || "?")}, key=${cliText(e.key)})`,
     );
   }
   return [...lines, ...formatUnreadable(result.unreadable)].join("\n");
