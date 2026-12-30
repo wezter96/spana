@@ -260,8 +260,6 @@ type Obligation =
       readonly kind: "until";
       readonly leftSource: Formula;
       readonly rightSource: Formula;
-      readonly activeLeft: readonly Obligation[];
-      readonly activeRight: readonly Obligation[];
     };
 
 function constTrue(): Obligation {
@@ -352,7 +350,19 @@ function stepEventually(
 ): Obligation {
   const startedAtMs = node.startedAtMs ?? elapsedMs;
   if (node.boundMs !== null && elapsedMs - startedAtMs > node.boundMs) {
-    return constFalse(`${node.source.toString()} did not hold within ${node.boundMs} ms`);
+    const remaining: Obligation[] = [];
+    for (const child of node.active) {
+      const nextChild = stepObligation(child, elapsedMs);
+      if (isConst(nextChild)) {
+        if (nextChild.value) return constTrue();
+      } else {
+        remaining.push(nextChild);
+      }
+    }
+    if (remaining.length === 0) {
+      return constFalse(`${node.source.toString()} did not hold within ${node.boundMs} ms`);
+    }
+    return { ...node, startedAtMs, active: remaining };
   }
   const remaining: Obligation[] = [];
   for (const child of [...node.active, compileFormula(node.source)]) {
@@ -367,31 +377,18 @@ function stepEventually(
 }
 
 function stepUntil(node: Extract<Obligation, { kind: "until" }>, elapsedMs: number): Obligation {
-  // Check right side first: `p U q` holds as soon as `q` holds.
-  const rightPending: Obligation[] = [];
-  for (const child of [...node.activeRight, compileFormula(node.rightSource)]) {
-    const nextChild = stepObligation(child, elapsedMs);
-    if (isConst(nextChild)) {
-      if (nextChild.value) return constTrue();
-    } else {
-      rightPending.push(nextChild);
-    }
-  }
-  // Otherwise left side must hold on the current state and all pending obligations.
-  const leftPending: Obligation[] = [];
-  for (const child of [...node.activeLeft, compileFormula(node.leftSource)]) {
-    const nextChild = stepObligation(child, elapsedMs);
-    if (isConst(nextChild)) {
-      if (!nextChild.value) return nextChild;
-    } else {
-      leftPending.push(nextChild);
-    }
-  }
-  return {
-    ...node,
-    activeLeft: leftPending,
-    activeRight: rightPending,
+  const tail: Obligation = {
+    kind: "next",
+    target: new UntilFormula(node.leftSource, node.rightSource),
+    label: `until(${node.leftSource.toString()}, ${node.rightSource.toString()})`,
+    deferOnce: true,
   };
+  const continuation: Obligation = {
+    kind: "and",
+    left: compileFormula(node.leftSource),
+    right: tail,
+  };
+  return stepOr(compileFormula(node.rightSource), continuation, elapsedMs);
 }
 
 function compileFormula(formula: Formula): Obligation {
@@ -457,8 +454,6 @@ function compileFormula(formula: Formula): Obligation {
       kind: "until",
       leftSource: formula.left,
       rightSource: formula.right,
-      activeLeft: [],
-      activeRight: [],
     };
   }
   return constFalse("unknown formula node");
@@ -521,20 +516,20 @@ function finalizeObligation(ob: Obligation): { value: boolean; reason?: string }
       }
       return { value: true };
     }
-    case "eventually":
-      return {
-        value: false,
-        reason: `${ob.source.toString()} never held before the trace ended`,
-      };
-    case "until": {
-      for (const child of ob.activeRight) {
+    case "eventually": {
+      for (const child of ob.active) {
         if (finalizeObligation(child).value) return { value: true };
       }
       return {
         value: false,
-        reason: `${ob.rightSource.toString()} never held before the trace ended`,
+        reason: `${ob.source.toString()} never held before the trace ended`,
       };
     }
+    case "until":
+      return {
+        value: false,
+        reason: `${ob.rightSource.toString()} never held before the trace ended`,
+      };
     default:
       return { value: false, reason: "unknown obligation" };
   }
