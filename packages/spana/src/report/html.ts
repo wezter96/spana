@@ -113,15 +113,28 @@ function renderFinalScreenshot(result: FlowResult): string {
 }
 
 function readDiffFiles(dir: string): string[] {
-  let files: string[] = [];
+  let entries: string[] = [];
   try {
-    files = readdirSync(dir).filter((f) => f.endsWith("-diff.png"));
+    entries = readdirSync(dir);
   } catch (err) {
     if (process.env["SPANA_DEBUG"]) {
       process.stderr.write(`[spana] Failed to read diff dir ${dir}: ${String(err)}\n`);
     }
+    return [];
   }
-  return files;
+  const fileSet = new Set(entries);
+  const bases = new Set<string>();
+  for (const entry of entries) {
+    if (entry.endsWith("-diff.png")) {
+      bases.add(entry.slice(0, -"-diff.png".length));
+    } else if (entry.endsWith("-expected.png")) {
+      const base = entry.slice(0, -"-expected.png".length);
+      if (fileSet.has(`${base}-actual.png`)) {
+        bases.add(base);
+      }
+    }
+  }
+  return [...bases].toSorted();
 }
 
 function renderDiffTriptych(flowName: string, platform: string, outputDir: string): string {
@@ -129,19 +142,18 @@ function renderDiffTriptych(flowName: string, platform: string, outputDir: strin
   const dir = resolve(join(outputRoot, `${flowName}-${platform}`));
   const outputPrefix = outputRoot.endsWith(sep) ? outputRoot : outputRoot + sep;
   if (!dir.startsWith(outputPrefix)) return "";
-  const diffFiles = readDiffFiles(dir);
-  if (diffFiles.length === 0) return "";
+  const bases = readDiffFiles(dir);
+  if (bases.length === 0) return "";
 
   const cards: string[] = [];
   const imgStyle = `height:220px;max-width:100%;object-fit:contain;border-radius:.375rem;border:1px solid #262626;background:#0a0a0a`;
   const colStyle = `display:flex;flex-direction:column;align-items:center;gap:.5rem;flex:1 1 0;min-width:0`;
   const labelStyle = `font-size:.65rem;color:#525252;text-align:center`;
 
-  for (const diffFile of diffFiles) {
-    const base = diffFile.replace(/-diff\.png$/, "");
+  for (const base of bases) {
     const expectedUri = toBase64DataUri(join(dir, `${base}-expected.png`));
     const actualUri = toBase64DataUri(join(dir, `${base}-actual.png`));
-    const diffUri = toBase64DataUri(join(dir, diffFile));
+    const diffUri = toBase64DataUri(join(dir, `${base}-diff.png`));
     if (!expectedUri && !actualUri && !diffUri) continue;
     const label = escapeHtml(basename(base));
     const expectedCol = expectedUri

@@ -176,6 +176,38 @@ describe("createHtmlReporter", () => {
     expect(html).toContain("Visual diff");
   });
 
+  test("renders expected and actual screenshots when dimensions differ without a diff image", () => {
+    const outputDir = createTempDir();
+    const diffDir = join(outputDir, "resize-web");
+    mkdirSync(diffDir, { recursive: true });
+    writeFileSync(join(diffDir, "card-expected.png"), Buffer.from([0xde, 0xad, 0xbe, 0xef]));
+    writeFileSync(join(diffDir, "card-actual.png"), Buffer.from([0xca, 0xfe, 0xba, 0xbe]));
+    // Orphan actual without expected or diff (e.g., missing baseline) should not appear as a visual diff.
+    writeFileSync(join(diffDir, "orphan-actual.png"), Buffer.from([0x01, 0x02, 0x03, 0x04]));
+    writeFileSync(join(diffDir, "<xss>-expected.png"), Buffer.from([0xaa, 0xbb]));
+    writeFileSync(join(diffDir, "<xss>-actual.png"), Buffer.from([0xcc, 0xdd]));
+
+    createHtmlReporter(outputDir).onRunComplete({
+      total: 1,
+      passed: 0,
+      failed: 1,
+      skipped: 0,
+      flaky: 0,
+      durationMs: 10,
+      platforms: ["web"],
+      results: [{ name: "resize", platform: "web", status: "failed", durationMs: 10 }],
+    });
+
+    const html = readFileSync(join(outputDir, "report.html"), "utf8");
+    expect(html).toContain("Visual diff");
+    expect(html).toContain("data:image/png;base64,3q2+7w==");
+    expect(html).toContain("data:image/png;base64,yv66vg==");
+    expect(html).toContain("no file");
+    expect(html).not.toContain("data:image/png;base64,AQIDBA==");
+    expect(html).not.toContain("<xss>");
+    expect(html).toContain("&lt;xss&gt;");
+  });
+
   test("does not read visual diff directories outside the report output", () => {
     const parentDir = createTempDir();
     const outputDir = join(parentDir, "report");
