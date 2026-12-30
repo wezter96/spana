@@ -13,6 +13,7 @@ import {
 import { configCommandError, normalizeErrorMessage } from "./command-errors.js";
 import { isFlowStubPreset, isInitPreset } from "./scaffolds.js";
 import { readReplayCacheFlag, type ReplayCacheFlags } from "./replay-cache-flags.js";
+import { parseNumericCliOption } from "./test-command-types.js";
 
 const args = process.argv.slice(2);
 const command = args[0] === "test" && args.includes("--ui") ? "ui" : args[0];
@@ -204,7 +205,7 @@ if (command === "test") {
       configPath = next;
       i++;
     } else if (arg === "--retries" && next) {
-      retries = Number(next);
+      retries = parseNumericCliOption(next);
       i++;
     } else if (arg === "--device" && next) {
       device = next;
@@ -262,7 +263,7 @@ if (command === "test") {
       writeTimingsFile = next;
       i++;
     } else if (arg === "--bail" && next) {
-      bail = Number(next);
+      bail = parseNumericCliOption(next);
       i++;
       if (!Number.isInteger(bail) || bail < 1) {
         console.log("Invalid --bail value. Use --bail <n> with n >= 1.");
@@ -275,10 +276,10 @@ if (command === "test") {
     } else if (arg === "--parallel") {
       parallel = true;
     } else if (arg === "--workers" && next) {
-      workers = Number(next);
+      workers = parseNumericCliOption(next);
       i++;
     } else if (arg === "--processes" && next) {
-      processes = Number(next);
+      processes = parseNumericCliOption(next);
       i++;
     } else if (arg === "--max-contexts-per-browser" && next) {
       maxContextsPerBrowser = Number(next);

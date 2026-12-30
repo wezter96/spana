@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { validateOptions } from "./test-command-types.js";
+import { parseNumericCliOption, validateOptions } from "./test-command-types.js";
 
 describe("validateOptions numeric CLI values", () => {
   test("rejects invalid workers and retries values", () => {
@@ -22,5 +22,13 @@ describe("validateOptions numeric CLI values", () => {
 
   test("accepts zero retries and positive workers", () => {
     expect(validateOptions({ platforms: ["web"], workers: 1, retries: 0 })).toBeNull();
+  });
+});
+
+describe("parseNumericCliOption", () => {
+  test("rejects blank strings instead of treating them as zero", () => {
+    expect(Number.isNaN(parseNumericCliOption(" "))).toBe(true);
+    expect(Number.isNaN(parseNumericCliOption("\t\n"))).toBe(true);
+    expect(parseNumericCliOption("2")).toBe(2);
   });
 });

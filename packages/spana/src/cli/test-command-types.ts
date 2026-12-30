@@ -186,6 +186,11 @@ export function summarizeTestResults(
 const VALID_DRIVERS = new Set(["local", "appium"]);
 const VALID_BROWSERS = new Set(["chromium", "firefox", "webkit", "safari"]);
 
+/** Parse a numeric CLI flag without accepting blank strings as zero. */
+export function parseNumericCliOption(value: string): number {
+  return value.trim() === "" ? Number.NaN : Number(value);
+}
+
 function isPositiveInteger(value: number): boolean {
   return Number.isInteger(value) && value >= 1;
 }
