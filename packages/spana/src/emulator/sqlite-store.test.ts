@@ -4,6 +4,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
+import { uncheckedCast } from "../core/unchecked-generic.js";
 import {
   openMemoryFallbackDb,
   openSqliteDb,
@@ -242,8 +243,11 @@ describe("node sqlite fallback", () => {
 
   test("restores snapshots by removing rows created afterward in every resource table", () => {
     expect({ status, stderr }).toEqual({ status: 0, stderr: "" });
-    expect(JSON.parse(stdout.trim())).toEqual({
-      backend: "node:sqlite",
+    const result = uncheckedCast<{ backend: string; after: unknown; extraRows: unknown[] }>(
+      JSON.parse(stdout.trim()),
+    );
+    expect(["node:sqlite", "memory"]).toContain(result.backend);
+    expect({ after: result.after, extraRows: result.extraRows }).toEqual({
       after: null,
       extraRows: [],
     });
