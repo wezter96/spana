@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { resolve } from "node:path";
 import { flow, type FlowConfig, type FlowContext, type FlowDefinition } from "../api/flow.js";
 import { DriverError } from "../errors.js";
+import { uncheckedCast } from "../core/unchecked-generic.js";
 import { byCss } from "../schemas/selector.js";
 import {
   detectFramework,
@@ -224,7 +225,12 @@ export function componentFlow<T extends string = string, R extends string = stri
   const fn = typeof configOrFn === "function" ? configOrFn : maybeFn;
   if (!fn) throw new DriverError({ message: `componentFlow("${name}") requires a flow function` });
   const { mountDefaults, ...flowConfig } = config;
-  return flow<T, R>(name, { autoLaunch: false, ...flowConfig }, (ctx) =>
-    fn({ ...ctx, mount: createComponentMounter(ctx, mountDefaults) }),
-  );
+  return flow<T, R>(name, { autoLaunch: false, ...flowConfig }, (ctx) => {
+    const componentCtx = uncheckedCast<ComponentFlowContext<T, R>>(ctx);
+    Object.defineProperty(componentCtx, "mount", {
+      value: createComponentMounter(ctx, mountDefaults),
+      configurable: true,
+    });
+    return fn(componentCtx);
+  });
 }
