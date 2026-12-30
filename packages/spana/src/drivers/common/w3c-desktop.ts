@@ -12,6 +12,13 @@ export interface W3CDesktopClientOptions {
 
 const DEFAULT_FETCH: DesktopFetchFn = (url, init) => fetch(url, init);
 
+function roundedFinite(value: number): number {
+  if (!Number.isFinite(value)) {
+    throw new Error("W3C action coordinates and durations must be finite");
+  }
+  return Math.round(value);
+}
+
 export function extractSessionId(payload: unknown): string | undefined {
   if (!isRecord(payload)) return undefined;
   const direct = payload["sessionId"];
@@ -130,7 +137,7 @@ export class W3CDesktopClient {
           id: "mouse",
           parameters: { pointerType: "mouse" },
           actions: [
-            { type: "pointerMove", duration: 0, x: Math.round(x), y: Math.round(y) },
+            { type: "pointerMove", duration: 0, x: roundedFinite(x), y: roundedFinite(y) },
             { type: "pointerDown", button: 0 },
             { type: "pause", duration: 10 },
             { type: "pointerUp", button: 0 },
@@ -153,9 +160,9 @@ export class W3CDesktopClient {
           id: "mouse",
           parameters: { pointerType: "mouse" },
           actions: [
-            { type: "pointerMove", duration: 0, x: Math.round(x), y: Math.round(y) },
+            { type: "pointerMove", duration: 0, x: roundedFinite(x), y: roundedFinite(y) },
             { type: "pointerDown", button: 0 },
-            { type: "pause", duration: Math.max(0, Math.round(durationMs)) },
+            { type: "pause", duration: Math.max(0, roundedFinite(durationMs)) },
             { type: "pointerUp", button: 0 },
           ],
         },
@@ -177,13 +184,18 @@ export class W3CDesktopClient {
           id: "mouse",
           parameters: { pointerType: "mouse" },
           actions: [
-            { type: "pointerMove", duration: 0, x: Math.round(startX), y: Math.round(startY) },
+            {
+              type: "pointerMove",
+              duration: 0,
+              x: roundedFinite(startX),
+              y: roundedFinite(startY),
+            },
             { type: "pointerDown", button: 0 },
             {
               type: "pointerMove",
-              duration: Math.max(0, Math.round(durationMs)),
-              x: Math.round(endX),
-              y: Math.round(endY),
+              duration: Math.max(0, roundedFinite(durationMs)),
+              x: roundedFinite(endX),
+              y: roundedFinite(endY),
             },
             { type: "pointerUp", button: 0 },
           ],
