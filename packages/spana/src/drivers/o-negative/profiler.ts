@@ -47,9 +47,9 @@ function avgNsToMs(
   if (shots.length === 0) return 0;
   let mean = 0;
   let count = 0;
-  for (const shot of shots) {
+  for (const value of shots.map(read).toSorted((a, b) => a - b)) {
     count++;
-    mean += (read(shot) / 1_000_000 - mean) / count;
+    mean += (value / 1_000_000 - mean) / count;
   }
   return round2(mean);
 }

@@ -148,6 +148,16 @@ describe("buildONegativeProfileReport", () => {
     expect(report.warnings?.join("\n")).toContain("memory");
   });
 
+  test("frame capture order does not change rounded phase averages", () => {
+    const draws = [1_004_000, 1_004_000, 1_007_000];
+    const forward = seen(draws.map((draw, index) => shot(index + 1, 10, { draw })));
+    const backward = seen(draws.toReversed().map((draw, index) => shot(index + 1, 10, { draw })));
+
+    expect(buildONegativeProfileReport(forward, "web", 0, 1).phaseAverages?.drawMs).toBe(
+      buildONegativeProfileReport(backward, "web", 0, 1).phaseAverages?.drawMs,
+    );
+  });
+
   test("keeps extreme finite frame averages finite", () => {
     const huge = Number.MAX_VALUE / 1.5;
     const report = buildONegativeProfileReport(
