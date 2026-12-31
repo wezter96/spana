@@ -328,6 +328,37 @@ export const SPANA_WASM_HOOK_SCRIPT = `(function() {
       };
     }
 
+    function instrumentCompile(name, includeSize) {
+      var original = WebAssembly[name];
+      if (typeof original !== "function") return;
+      WebAssembly[name] = function(source) {
+        state.pendingCount += 1;
+        var t0 = typeof performance !== "undefined" ? performance.now() : Date.now();
+        var sizeBytes = includeSize ? getSizeBytes(source) : undefined;
+        return Promise.resolve(original.apply(WebAssembly, arguments)).then(
+          function(module) {
+            state.pendingCount = Math.max(0, state.pendingCount - 1);
+            state.moduleCount += 1;
+            var elapsed = Math.round((typeof performance !== "undefined" ? performance.now() : Date.now()) - t0);
+            state.modules.push({
+              id: nextId++,
+              sizeBytes: sizeBytes,
+              compileMs: elapsed,
+              instantiatedAt: Date.now()
+            });
+            return module;
+          },
+          function(err) {
+            state.pendingCount = Math.max(0, state.pendingCount - 1);
+            recordTrap(err && err.name, err && err.message ? err.message : String(err), err && err.stack);
+            throw err;
+          }
+        );
+      };
+    }
+    instrumentCompile("compile", true);
+    instrumentCompile("compileStreaming", false);
+
     var OrigMemory = WebAssembly.Memory;
     if (typeof OrigMemory === "function") {
       try {
