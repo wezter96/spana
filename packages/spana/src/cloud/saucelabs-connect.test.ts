@@ -37,12 +37,16 @@ afterAll(() => {
   rmSync(fixtureDir, { recursive: true, force: true });
 });
 
-function connectHelper(binary: string, tunnelName = "configured-tunnel") {
+function connectHelper(binary: string, tunnelName?: string) {
   return new SauceLabsProvider().createHelper(
     "https://user:pass@ondemand.eu-central-1.saucelabs.com/wd/hub",
     uncheckedCast<AppiumExecutionConfig>({
       saucelabs: {
-        connect: { enabled: true, binary, tunnelName },
+        connect: {
+          enabled: true,
+          binary,
+          ...(tunnelName === undefined ? {} : { tunnelName }),
+        },
       },
     }),
   );
@@ -50,7 +54,7 @@ function connectHelper(binary: string, tunnelName = "configured-tunnel") {
 
 describe("Sauce Connect lifecycle", () => {
   test("shares one in-flight tunnel across concurrent capability preparation", async () => {
-    const helper = connectHelper(binaryPath);
+    const helper = connectHelper(binaryPath, "configured-tunnel");
     try {
       const [first, second] = await Promise.all([
         helper.prepareCapabilities("ios", {}, undefined),
@@ -64,8 +68,24 @@ describe("Sauce Connect lifecycle", () => {
     }
   });
 
+  test("reuses an explicit active tunnel when a later platform omits the name", async () => {
+    const helper = connectHelper(binaryPath, undefined);
+    try {
+      const first = await helper.prepareCapabilities(
+        "ios",
+        { "sauce:options": { tunnelName: "explicit-tunnel" } },
+        undefined,
+      );
+      const second = await helper.prepareCapabilities("android", {}, undefined);
+      expect(first).toEqual({ "sauce:options": { tunnelName: "explicit-tunnel" } });
+      expect(second).toEqual(first);
+    } finally {
+      await helper.cleanup();
+    }
+  });
+
   test("rejects capabilities for a different tunnel name than the active tunnel", async () => {
-    const helper = connectHelper(binaryPath);
+    const helper = connectHelper(binaryPath, "configured-tunnel");
     try {
       await helper.prepareCapabilities("ios", {}, undefined);
       expect(
@@ -83,7 +103,7 @@ describe("Sauce Connect lifecycle", () => {
   });
 
   test("retries tunnel startup after a transient failure", async () => {
-    const helper = connectHelper(flakyBinaryPath);
+    const helper = connectHelper(flakyBinaryPath, "configured-tunnel");
     try {
       expect(await rejectionOf(helper.prepareCapabilities("ios", {}, undefined))).toContain(
         "Sauce Connect exited before it became ready",

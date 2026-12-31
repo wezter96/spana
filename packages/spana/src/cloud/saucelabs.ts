@@ -121,18 +121,16 @@ async function configureSauceConnect(
     typeof mergedOptions["tunnelName"] === "string"
       ? mergedOptions["tunnelName"]
       : helperConfig.connect.tunnelName;
-  const tunnelName = explicitTunnelName ?? (state.generatedTunnelName ??= `spana-${process.pid}`);
-
-  mergedOptions["tunnelName"] = tunnelName;
-
   if (!state.tunnelStartPromise) {
+    const tunnelName = explicitTunnelName ?? (state.generatedTunnelName ??= `spana-${process.pid}`);
     state.activeTunnelName = tunnelName;
     state.tunnelStartPromise = startSauceConnect(appiumUrl, helperConfig, tunnelName);
-  } else if (state.activeTunnelName !== tunnelName) {
+  } else if (explicitTunnelName !== undefined && state.activeTunnelName !== explicitTunnelName) {
     throw new Error(
-      `Sauce Connect tunnel already uses tunnel name "${state.activeTunnelName ?? "(default)"}" and cannot also prepare "${tunnelName ?? "(default)"}".`,
+      `Sauce Connect tunnel already uses tunnel name "${state.activeTunnelName ?? "(default)"}" and cannot also prepare "${explicitTunnelName}".`,
     );
   }
+  if (state.activeTunnelName !== undefined) mergedOptions["tunnelName"] = state.activeTunnelName;
   const startPromise = state.tunnelStartPromise;
   try {
     state.tunnelCleanup = await startPromise;
