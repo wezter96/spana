@@ -35,14 +35,20 @@ function resolveAppPaths(config: ProvConfig, configDir: string): void {
   const apps = config.apps;
   if (!apps) return;
 
-  if (apps.web?.appPath) {
-    apps.web.appPath = resolveIfRelative(configDir, apps.web.appPath);
-  }
-  if (apps.android?.appPath) {
-    apps.android.appPath = resolveIfRelative(configDir, apps.android.appPath);
-  }
-  if (apps.ios?.appPath) {
-    apps.ios.appPath = resolveIfRelative(configDir, apps.ios.appPath);
+  for (const app of [
+    apps.web,
+    apps.android,
+    apps.ios,
+    apps.harmonyos,
+    apps.linux,
+    apps.macos,
+    apps.windows,
+    apps["android-tv"],
+    apps.tvos,
+  ]) {
+    if (app?.appPath) {
+      app.appPath = resolveIfRelative(configDir, app.appPath);
+    }
   }
 }
 

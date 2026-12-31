@@ -34,7 +34,15 @@ describe("config loader", () => {
       `export default {
         flowDir: "./flows",
         artifacts: { outputDir: "./artifacts" },
-        apps: { android: { packageName: "com.example.app", appPath: "./builds/app.apk" } },
+        apps: {
+          android: { packageName: "com.example.app", appPath: "./builds/app.apk" },
+          harmonyos: { appPath: "./builds/app.hap" },
+          linux: { appPath: "./builds/linux-app" },
+          macos: { appPath: "./builds/App.app" },
+          windows: { appPath: "./builds/app.exe" },
+          "android-tv": { packageName: "com.example.tv", appPath: "./builds/tv.apk" },
+          tvos: { bundleId: "com.example.tvos", appPath: "./builds/Tv.app" }
+        },
         execution: {
           web: {
             storageState: "./auth/storage-state.json",
@@ -58,7 +66,8 @@ describe("config loader", () => {
         },
         visualRegression: {
           baselinesDir: "./visual-baselines"
-        }
+        },
+        defaults: { timingsFile: "./timings/last-run.json" }
       };`,
       "utf8",
     );
@@ -69,6 +78,12 @@ describe("config loader", () => {
     expect(result.config.flowDir).toBe(join(tempDir, "flows"));
     expect(result.config.artifacts?.outputDir).toBe(join(tempDir, "artifacts"));
     expect(result.config.apps?.android?.appPath).toBe(join(tempDir, "builds", "app.apk"));
+    expect(result.config.apps?.harmonyos?.appPath).toBe(join(tempDir, "builds", "app.hap"));
+    expect(result.config.apps?.linux?.appPath).toBe(join(tempDir, "builds", "linux-app"));
+    expect(result.config.apps?.macos?.appPath).toBe(join(tempDir, "builds", "App.app"));
+    expect(result.config.apps?.windows?.appPath).toBe(join(tempDir, "builds", "app.exe"));
+    expect(result.config.apps?.["android-tv"]?.appPath).toBe(join(tempDir, "builds", "tv.apk"));
+    expect(result.config.apps?.tvos?.appPath).toBe(join(tempDir, "builds", "Tv.app"));
     expect(result.config.execution?.web?.storageState).toBe(
       join(tempDir, "auth", "storage-state.json"),
     );
@@ -93,6 +108,7 @@ describe("config loader", () => {
       join(tempDir, "bin", "sc"),
     );
     expect(result.config.visualRegression?.baselinesDir).toBe(join(tempDir, "visual-baselines"));
+    expect(result.config.defaults?.timingsFile).toBe(join(tempDir, "timings", "last-run.json"));
   });
 
   test("returns an empty config when missing configs are allowed", async () => {
@@ -102,6 +118,132 @@ describe("config loader", () => {
     const result = await loadConfig({ allowMissing: true });
 
     expect(result).toEqual({ config: {} });
+  });
+
+  test("does not create optional path properties when their parent objects are empty", async () => {
+    const tempDir = createTempDir();
+    const configPath = join(tempDir, "spana.config.ts");
+    writeFileSync(
+      configPath,
+      `export default {
+        artifacts: {},
+        apps: { web: {}, android: {}, harmonyos: {}, linux: {}, macos: {}, windows: {} },
+        execution: { appium: {} },
+        visualRegression: {},
+        defaults: {}
+      };`,
+      "utf8",
+    );
+
+    const { config } = await loadConfig({ configPath });
+
+    expect(Object.keys(config)).toEqual([
+      "apps",
+      "defaults",
+      "artifacts",
+      "execution",
+      "visualRegression",
+    ]);
+    expect(Object.keys(config.apps?.web ?? {})).toEqual([]);
+    expect(Object.keys(config.apps?.android ?? {})).toEqual([]);
+    expect(Object.keys(config.execution ?? {})).toEqual(["appium"]);
+    expect(Object.keys(config.execution?.appium ?? {})).toEqual([]);
+    expect(Object.keys(config.visualRegression ?? {})).toEqual([]);
+    expect(Object.keys(config.defaults ?? {})).toEqual([]);
+  });
+
+  test("missing nested appium path parents stay absent without throwing", async () => {
+    const tempDir = createTempDir();
+    const browserstackPath = join(tempDir, "browserstack.config.ts");
+    const saucelabsPath = join(tempDir, "saucelabs.config.ts");
+    writeFileSync(
+      browserstackPath,
+      "export default { execution: { appium: { browserstack: {} } } };\n",
+      "utf8",
+    );
+    writeFileSync(
+      saucelabsPath,
+      "export default { execution: { appium: { saucelabs: {} } } };\n",
+      "utf8",
+    );
+
+    const browserstack = await loadConfig({ configPath: browserstackPath });
+    const saucelabs = await loadConfig({ configPath: saucelabsPath });
+
+    expect(Object.keys(browserstack.config.execution?.appium?.browserstack ?? {})).toEqual([]);
+    expect(browserstack.config.execution?.appium?.saucelabs).toBeUndefined();
+    expect(Object.keys(saucelabs.config.execution?.appium?.saucelabs ?? {})).toEqual([]);
+    expect(saucelabs.config.execution?.appium?.browserstack).toBeUndefined();
+  });
+
+  test("resolves explicit relative config paths from the supplied cwd", async () => {
+    const tempDir = createTempDir();
+    writeFileSync(join(tempDir, "custom.config.ts"), "export default {};\n", "utf8");
+
+    const result = await loadConfig({ cwd: tempDir, configPath: "custom.config.ts" });
+
+    expect(result.configPath).toBe(join(tempDir, "custom.config.ts"));
+  });
+
+  test("explicit missing config paths fail even when missing configs are allowed", async () => {
+    const tempDir = createTempDir();
+    const missing = join(tempDir, "missing.config.ts");
+
+    expect(
+      await rejectionOf(loadConfig({ cwd: tempDir, configPath: missing, allowMissing: true })),
+    ).toBe(`Config file not found: ${missing}`);
+  });
+
+  test("missing default configs report both candidates", async () => {
+    const tempDir = createTempDir();
+
+    expect(await rejectionOf(loadConfig({ cwd: tempDir }))).toBe(
+      `No config file found. Looked in: ${join(tempDir, "spana.config.ts")}, ${join(tempDir, "packages", "spana", "spana.config.ts")}`,
+    );
+  });
+
+  test("discovers the default config in the supplied cwd", async () => {
+    const tempDir = createTempDir();
+    writeFileSync(
+      join(tempDir, "spana.config.ts"),
+      'export default { flowDir: "./flows" };\n',
+      "utf8",
+    );
+
+    const result = await loadConfig({ cwd: tempDir });
+
+    expect(result.configPath).toBe(join(tempDir, "spana.config.ts"));
+    expect(result.config.flowDir).toBe(join(tempDir, "flows"));
+  });
+
+  test("accepts direct named exports as the raw config object", async () => {
+    const tempDir = createTempDir();
+    const configPath = join(tempDir, "spana.config.ts");
+    writeFileSync(configPath, 'export const flowDir = "./flows";\n', "utf8");
+
+    expect((await loadConfig({ configPath })).config.flowDir).toBe(join(tempDir, "flows"));
+  });
+
+  test("wraps config import failures with the config path", async () => {
+    const tempDir = createTempDir();
+    const configPath = join(tempDir, "spana.config.ts");
+    writeFileSync(configPath, "export default { broken: ; };\n", "utf8");
+
+    expect(await rejectionOf(loadConfig({ configPath }))).toContain(
+      `Failed to load config at ${configPath}:`,
+    );
+  });
+
+  test("preserves non-validation errors thrown while reading hostile config values", async () => {
+    const tempDir = createTempDir();
+    const configPath = join(tempDir, "spana.config.ts");
+    writeFileSync(
+      configPath,
+      'export default { get platforms() { throw new Error("hostile getter"); } };\n',
+      "utf8",
+    );
+
+    expect(await rejectionOf(loadConfig({ configPath }))).toBe("hostile getter");
   });
 
   test("throws a formatted validation error for invalid configs", async () => {
