@@ -481,13 +481,16 @@ export function countFlowsByPlatform(
   input: PlatformCountFilter,
   platforms: readonly Platform[],
 ): Partial<Record<Platform, number>> {
+  const admitted = filterFlows(flows, {
+    tags: input.tags,
+    grep: input.grep,
+    platforms: input.platforms ?? [...platforms],
+  });
   const totals: Partial<Record<Platform, number>> = {};
   for (const platform of platforms) {
-    totals[platform] = filterFlows(flows, {
-      tags: input.tags,
-      grep: input.grep,
-      platforms: [platform],
-    }).length;
+    totals[platform] = admitted.filter(
+      (flow) => !flow.config.platforms || flow.config.platforms.includes(platform),
+    ).length;
   }
   return totals;
 }

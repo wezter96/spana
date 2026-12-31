@@ -102,11 +102,12 @@ describe("streamed Studio run contracts", () => {
     const flows = [
       flow("web only", { platforms: ["web"] }, async () => {}),
       flow("android only", { platforms: ["android"] }, async () => {}),
+      flow("conditional mobile", { when: { platform: "android" } }, async () => {}),
       flow("everywhere", async () => {}),
     ];
     expect(countFlowsByPlatform(flows, {}, ["web", "android"])).toEqual({
-      web: 2,
-      android: 2,
+      web: 3,
+      android: 3,
     });
   });
   test("processes a final JSON event even when stdout has no trailing newline", () => {
