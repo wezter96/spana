@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import * as fc from "fast-check";
+import { rejectionOf } from "../testing/rejection-of.js";
 import {
   buildXctraceExportArgs,
   buildXctraceRecordArgs,
@@ -448,6 +449,66 @@ describe("profiler parser corruption boundaries", () => {
 });
 
 describe("Android profiler error-path contracts", () => {
+  test("stop before start rejects without touching adb", async () => {
+    const seen: string[] = [];
+    const profiler = createAndroidProfiler({
+      serial: "s",
+      packageName: "com.app",
+      exec: async (args) => {
+        seen.push(args.join(" "));
+        return "";
+      },
+    });
+    expect(await rejectionOf(profiler.stop())).toBe("Android profiler was not started");
+    expect(seen).toEqual([]);
+  });
+
+  test("a second start rejects instead of resetting frames and leaking perfetto", async () => {
+    const seen: string[] = [];
+    const profiler = createAndroidProfiler({
+      serial: "s",
+      packageName: "com.app",
+      perfetto: true,
+      exec: async (args) => {
+        const cmd = args.join(" ");
+        seen.push(cmd);
+        if (cmd.includes("perfetto --background")) return "123";
+        if (cmd.includes("kill -0")) throw new Error("process is gone");
+        return "Total frames rendered: 1";
+      },
+    });
+    await profiler.start();
+    expect(await rejectionOf(profiler.start())).toBe("Android profiler is already running");
+    expect(seen.filter((cmd) => cmd.includes("gfxinfo com.app reset"))).toHaveLength(1);
+    expect(seen.filter((cmd) => cmd.includes("perfetto --background"))).toHaveLength(1);
+    await profiler.stop();
+  });
+
+  test("device cleanup failure does not discard a pulled Perfetto trace", async () => {
+    const profiler = createAndroidProfiler({
+      serial: "s",
+      packageName: "com.app",
+      perfetto: true,
+      outputPath: "/tmp/local.perfetto-trace",
+      exec: async (args) => {
+        const cmd = args.join(" ");
+        if (cmd.includes("perfetto --background")) return "123";
+        if (cmd.endsWith("framestats")) return "Total frames rendered: 1";
+        if (cmd.includes("kill -0")) throw new Error("process is gone");
+        if (cmd.includes(" pull ")) return "";
+        if (cmd.includes("shell rm -f")) throw new Error("device cleanup denied");
+        return "";
+      },
+    });
+    await profiler.start();
+    const report = await profiler.stop();
+    expect(report.rawTracePath).toBe("/tmp/local.perfetto-trace");
+    expect(report.warnings).toEqual([
+      "could not remove the device Perfetto trace: Error: device cleanup denied",
+      "gfxinfo framestats were unavailable; fps comes from the summary and is 0",
+    ]);
+  });
+
   const execFor = (framestats: string, meminfo = "") => {
     return async (args: readonly string[]) => {
       const cmd = args.join(" ");

@@ -148,38 +148,49 @@ export function createAndroidProfiler(options: AndroidProfilerOptions): Profiler
   const exec = options.exec ?? defaultAdbExec;
   const shell = (...args: string[]) => exec(["-s", serial, "shell", ...args]);
   let startedAtMs = 0;
+  let started = false;
+  let starting = false;
   let perfettoPid: string | undefined;
   let devicePath = "";
   const warnings: string[] = [];
 
   return {
     async start() {
-      startedAtMs = Date.now();
-      warnings.length = 0;
-      await shell("dumpsys", "gfxinfo", packageName, "reset");
-      if (!options.perfetto) return;
-      devicePath = `/data/misc/perfetto-traces/spana-${startedAtMs}.perfetto-trace`;
-      const out = await shell(
-        "perfetto",
-        "--background",
-        "-o",
-        devicePath,
-        "-t",
-        "600s",
-        "-a",
-        packageName,
-        "sched",
-        "freq",
-        "gfx",
-        "view",
-        "am",
-        "wm",
-        "dalvik",
-      );
-      perfettoPid = /(\d+)\s*$/.exec(out.trim())?.[1];
-      if (!perfettoPid) warnings.push(`perfetto did not report a pid: ${out.trim()}`);
+      if (started || starting) throw new Error("Android profiler is already running");
+      starting = true;
+      try {
+        startedAtMs = Date.now();
+        warnings.length = 0;
+        await shell("dumpsys", "gfxinfo", packageName, "reset");
+        if (options.perfetto) {
+          devicePath = `/data/misc/perfetto-traces/spana-${startedAtMs}.perfetto-trace`;
+          const out = await shell(
+            "perfetto",
+            "--background",
+            "-o",
+            devicePath,
+            "-t",
+            "600s",
+            "-a",
+            packageName,
+            "sched",
+            "freq",
+            "gfx",
+            "view",
+            "am",
+            "wm",
+            "dalvik",
+          );
+          perfettoPid = /(\d+)\s*$/.exec(out.trim())?.[1];
+          if (!perfettoPid) warnings.push(`perfetto did not report a pid: ${out.trim()}`);
+        }
+        started = true;
+      } finally {
+        starting = false;
+      }
     },
     async stop(): Promise<ProfileReport> {
+      if (!started) throw new Error("Android profiler was not started");
       const [framestats, meminfo] = await Promise.all([
         shell("dumpsys", "gfxinfo", packageName, "framestats"),
         shell("dumpsys", "meminfo", packageName),
@@ -203,10 +214,16 @@ export function createAndroidProfiler(options: AndroidProfilerOptions): Profiler
         // A lost trace must not throw away the frames and memory already read.
         try {
           await exec(["-s", serial, "pull", devicePath, localPath]);
-          await shell("rm", "-f", devicePath);
           rawTracePath = localPath;
         } catch (error) {
           warnings.push(`could not pull the Perfetto trace: ${String(error)}`);
+        }
+        if (rawTracePath) {
+          try {
+            await shell("rm", "-f", devicePath);
+          } catch (error) {
+            warnings.push(`could not remove the device Perfetto trace: ${String(error)}`);
+          }
         }
       }
       const frames = parseAndroidGfxInfoFramestats(framestats);
@@ -214,7 +231,7 @@ export function createAndroidProfiler(options: AndroidProfilerOptions): Profiler
       else if (frames.fps === 0 && frames.total > 0) {
         warnings.push("gfxinfo framestats were unavailable; fps comes from the summary and is 0");
       }
-      return {
+      const report: ProfileReport = {
         source: options.perfetto ? "perfetto" : "gfxinfo",
         platform: "android",
         startedAtMs,
@@ -226,6 +243,8 @@ export function createAndroidProfiler(options: AndroidProfilerOptions): Profiler
           warnings: defined,
         })),
       };
+      started = false;
+      return report;
     },
   };
 }

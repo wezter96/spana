@@ -745,6 +745,7 @@ describe("iOS Instruments", () => {
       rawTracePath: "/tmp/run.trace",
       cpu: { totalCpuMs: 5 },
     });
+    expect(report.warnings).toBeUndefined();
   });
 
   test("a failed export becomes a warning", async () => {

@@ -305,33 +305,40 @@ export function createIosProfiler(options: IosProfilerOptions): Profiler {
   const spawnRecord =
     options.spawn ?? ((args) => spawn("xcrun", args, { stdio: ["ignore", "pipe", "inherit"] }));
   let child: ChildLike | undefined;
+  let starting = false;
   let exited: Promise<void> = Promise.resolve();
   let tracePath = "";
   let startedAtMs = 0;
   return {
     async start() {
-      startedAtMs = Date.now();
-      tracePath = options.outputPath ?? join(tmpdir(), `spana-${startedAtMs}.trace`);
-      const c = spawnRecord(
-        buildXctraceRecordArgs({
-          template,
-          udid: options.udid,
-          attach: options.attach,
-          outputPath: tracePath,
-        }),
-      );
-      exited = new Promise((resolve) => c.once("exit", resolve));
-      child = c;
-      // Wait until xctrace says it is recording, so the first actions are captured (at most 15 s).
-      await Promise.race([
-        new Promise<void>((resolve) => {
-          c.stdout?.on("data", (chunk) => {
-            if (/Starting recording|Ctrl-C to stop/i.test(String(chunk))) resolve();
-          });
-        }),
-        exited,
-        new Promise((r) => setTimeout(r, 15_000)),
-      ]);
+      if (child || starting) throw new Error("Instruments profiler is already running");
+      starting = true;
+      try {
+        startedAtMs = Date.now();
+        tracePath = options.outputPath ?? join(tmpdir(), `spana-${startedAtMs}.trace`);
+        const c = spawnRecord(
+          buildXctraceRecordArgs({
+            template,
+            udid: options.udid,
+            attach: options.attach,
+            outputPath: tracePath,
+          }),
+        );
+        exited = new Promise((resolve) => c.once("exit", resolve));
+        child = c;
+        // Wait until xctrace says it is recording, so the first actions are captured (at most 15 s).
+        await Promise.race([
+          new Promise<void>((resolve) => {
+            c.stdout?.on("data", (chunk) => {
+              if (/Starting recording|Ctrl-C to stop/i.test(String(chunk))) resolve();
+            });
+          }),
+          exited,
+          new Promise((r) => setTimeout(r, 15_000)),
+        ]);
+      } finally {
+        starting = false;
+      }
     },
     async stop(): Promise<ProfileReport> {
       if (!child) throw new Error("Instruments profiler was not started");
