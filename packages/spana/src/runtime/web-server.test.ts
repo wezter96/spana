@@ -1,5 +1,8 @@
 import { describe, expect, it } from "bun:test";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { createServer } from "node:http";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { allocateFreePort } from "../core/port-allocator.js";
 import {
   checkServerReady,
@@ -108,6 +111,77 @@ describe("webServer auto-boot lifecycle", () => {
       ).toBe(false);
     } finally {
       await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
+
+  it("rejects malformed ports, URLs, and timing inputs before spawning", async () => {
+    for (const port of [0, -1, 1.5, Number.NaN, Number.POSITIVE_INFINITY, 65_536]) {
+      expect(
+        await rejectionOf(startWebServer({ command: "echo ok", port }, { pollIntervalMs: 1 })),
+      ).toContain("webServer.port must be an integer between 1 and 65535");
+    }
+
+    for (const url of ["not a url", "ftp://example.test"]) {
+      expect(
+        await rejectionOf(startWebServer({ command: "echo ok", url }, { pollIntervalMs: 1 })),
+      ).toContain("webServer.url must");
+    }
+
+    for (const timeout of [-1, Number.NaN, Number.POSITIVE_INFINITY]) {
+      expect(
+        await rejectionOf(
+          startWebServer({ command: "echo ok", port: 1, timeout }, { pollIntervalMs: 1 }),
+        ),
+      ).toContain("webServer.timeout must be a non-negative finite number");
+    }
+
+    for (const gracefulShutdownMs of [-1, Number.NaN, Number.POSITIVE_INFINITY]) {
+      expect(
+        await rejectionOf(
+          startWebServer(
+            { command: "echo ok", port: 1, gracefulShutdownMs },
+            { pollIntervalMs: 1 },
+          ),
+        ),
+      ).toContain("webServer.gracefulShutdownMs must be a non-negative finite number");
+    }
+
+    for (const pollIntervalMs of [0, -1, Number.NaN, Number.POSITIVE_INFINITY]) {
+      expect(
+        await rejectionOf(startWebServer({ command: "echo ok", port: 1 }, { pollIntervalMs })),
+      ).toContain("webServer pollIntervalMs must be a positive finite number");
+    }
+  });
+
+  it("isolates spawned server environment except explicit inherit keys and config env", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "spana-web-server-env-"));
+    const output = join(dir, "env.json");
+    const port = await allocateFreePort(18500);
+    process.env["SPANA_WEB_SERVER_FORWARD"] = "forwarded";
+    process.env["SPANA_WEB_SERVER_DROP"] = "dropped";
+    try {
+      const script = `const fs = require('node:fs'); fs.writeFileSync(${JSON.stringify(output)}, JSON.stringify({ forward: process.env.SPANA_WEB_SERVER_FORWARD, drop: process.env.SPANA_WEB_SERVER_DROP, custom: process.env.SPANA_WEB_SERVER_CUSTOM, path: process.env.PATH })); require('node:http').createServer((_, r) => r.end('ok')).listen(${port}, '127.0.0.1');`;
+      const running = await startWebServer(
+        {
+          command: `${JSON.stringify(process.execPath)} -e ${JSON.stringify(script)}`,
+          port,
+          inheritEnv: false,
+          inheritEnvKeys: ["SPANA_WEB_SERVER_FORWARD"],
+          env: { SPANA_WEB_SERVER_CUSTOM: "custom" },
+          reuseExistingServer: false,
+        },
+        { pollIntervalMs: 20 },
+      );
+
+      expect(JSON.parse(readFileSync(output, "utf-8"))).toEqual({
+        forward: "forwarded",
+        custom: "custom",
+      });
+      await running.stop();
+    } finally {
+      delete process.env["SPANA_WEB_SERVER_FORWARD"];
+      delete process.env["SPANA_WEB_SERVER_DROP"];
+      rmSync(dir, { recursive: true, force: true });
     }
   });
 });
