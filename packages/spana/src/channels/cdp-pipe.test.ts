@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import type { ChildProcess } from "node:child_process";
+import type { MinimalWebSocketEvent } from "./cdp-client-types.js";
 import { EventEmitter } from "node:events";
 import { PassThrough } from "node:stream";
 import { uncheckedCast } from "../core/unchecked-generic.js";
@@ -90,5 +91,51 @@ describe("chromiumPipe", () => {
     expect(messages).toEqual([]);
     expect(closeEvents).toBe(1);
     expect(socket.readyState).toBe(3);
+  });
+
+  test("rejects either missing debugging pipe end", () => {
+    const inputOnly = uncheckedCast<ChildProcess>(
+      Object.assign(new EventEmitter(), { stdio: [null, null, null, new PassThrough(), null] }),
+    );
+    const outputOnly = uncheckedCast<ChildProcess>(
+      Object.assign(new EventEmitter(), { stdio: [null, null, null, null, new PassThrough()] }),
+    );
+    expect(() => chromiumPipe(inputOnly)).toThrow("Missing Chromium debugging pipes");
+    expect(() => chromiumPipe(outputOnly)).toThrow("Missing Chromium debugging pipes");
+  });
+
+  test("pipe errors and output end close the socket exactly once", () => {
+    for (const event of [
+      "input-error",
+      "output-error",
+      "output-end",
+      "output-close",
+      "child-error",
+    ] as const) {
+      const { child, input, output, socket } = harness();
+      let closeEvents = 0;
+      socket.addEventListener("close", () => closeEvents++);
+      if (event === "input-error") input.emit("error", new Error("input failed"));
+      else if (event === "output-error") output.emit("error", new Error("output failed"));
+      else if (event === "output-close") output.emit("close");
+      else if (event === "child-error") child.emit("error", new Error("child failed"));
+      else output.emit("end");
+      socket.close();
+      expect(closeEvents).toBe(1);
+      expect(socket.readyState).toBe(3);
+    }
+  });
+
+  test("removeEventListener removes only the registered listener", () => {
+    const { output, socket } = harness();
+    const messages: string[] = [];
+    const listener = (event: MinimalWebSocketEvent) => {
+      if (typeof event.data === "string") messages.push(event.data);
+    };
+    socket.addEventListener("message", listener);
+    if (!socket.removeEventListener) throw new Error("missing removeEventListener");
+    socket.removeEventListener("message", listener);
+    output.write("{}\0");
+    expect(messages).toEqual([]);
   });
 });
