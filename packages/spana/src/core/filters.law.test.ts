@@ -283,6 +283,14 @@ describe("deterministic rule and import-graph laws", () => {
     expect(Object.keys(unaffected.exclude)).toEqual(["hit"]);
     const affected = await filter.filter(flows, context(changes(["src/billing/x.ts"])));
     expect(affected.exclude).toEqual({});
+    const windowsStyleRule = pathRuleFilter({
+      rules: [{ matchFlow: { tag: "billing" }, watchPaths: ["src\\billing\\"] }],
+    });
+    const windowsStyleAffected = await windowsStyleRule.filter(
+      flows,
+      context(changes(["src/billing/x.ts"])),
+    );
+    expect(windowsStyleAffected.exclude).toEqual({});
 
     const directoryImportCwd = fixture({
       "sub/deep/flow.ts": 'import ".."; import "./"; import "../../shared";',

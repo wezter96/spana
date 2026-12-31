@@ -103,6 +103,10 @@ function normalizePath(p: string): string {
   return (sep === "\\" ? p.replaceAll("\\", "/") : p).replace(/^\.\//, "");
 }
 
+function normalizeRulePath(p: string): string {
+  return p.replaceAll("\\", "/").replace(/^\.\//, "");
+}
+
 export function isConfigOrLockfile(filePath: string, configPath?: string): boolean {
   const norm = normalizePath(filePath);
   const name = basename(norm);
@@ -529,7 +533,7 @@ export function decisionFilter(options: DecisionFilterOptions): TestFilter {
   const maxDiffBytes = options.maxDiffBytes ?? DEFAULT_MAX_DIFF_BYTES;
   const maxFileBytes = options.maxFileBytes ?? 32 * 1024;
   const alwaysRunTags = new Set(options.alwaysRunTags ?? []);
-  const runAllOnPaths = (options.runAllOnPaths ?? []).map(normalizePath);
+  const runAllOnPaths = (options.runAllOnPaths ?? []).map(normalizeRulePath);
 
   return {
     name: filterName,
@@ -911,7 +915,7 @@ function matchesPathRule(candidate: FilterCandidate, rule: PathRule): boolean {
   if (!tag && !filePrefix) return false;
   const tagOk = tag ? candidate.tags.includes(tag) : true;
   const fileOk = filePrefix
-    ? normalizePath(candidate.file).startsWith(normalizePath(filePrefix))
+    ? normalizePath(candidate.file).startsWith(normalizeRulePath(filePrefix))
     : true;
   return tagOk && fileOk;
 }
@@ -923,7 +927,7 @@ function matchesPathRule(candidate: FilterCandidate, rule: PathRule): boolean {
 export function pathRuleFilter(options: PathRuleFilterOptions): TestFilter {
   const filterName = options.name ?? "path-rules";
   const alwaysRunTags = new Set(options.alwaysRunTags ?? []);
-  const runAllOnPaths = (options.runAllOnPaths ?? []).map(normalizePath);
+  const runAllOnPaths = (options.runAllOnPaths ?? []).map(normalizeRulePath);
 
   return {
     name: filterName,
@@ -946,7 +950,7 @@ export function pathRuleFilter(options: PathRuleFilterOptions): TestFilter {
         // No rule owns this flow -> fail open (keep it)
         if (matchedRules.length === 0) continue;
 
-        const watchedPrefixes = matchedRules.flatMap((r) => r.watchPaths.map(normalizePath));
+        const watchedPrefixes = matchedRules.flatMap((r) => r.watchPaths.map(normalizeRulePath));
         const affected = changedFiles.some((cf) =>
           watchedPrefixes.some((prefix) => cf.startsWith(prefix)),
         );
@@ -1129,7 +1133,7 @@ function isCandidateTouchedByPathMappings(
   const matchedRules = pathMappings.filter((rule) => matchesPathRule(candidate, rule));
   return matchedRules.some((rule) =>
     changedFiles.some((cf) =>
-      rule.watchPaths.some((prefix) => cf.startsWith(normalizePath(prefix))),
+      rule.watchPaths.some((prefix) => cf.startsWith(normalizeRulePath(prefix))),
     ),
   );
 }
@@ -1164,7 +1168,7 @@ export function deterministicImpactFilter(
 ): TestFilter {
   const filterName = options.name ?? "deterministic-impact";
   const alwaysRunTags = new Set(options.alwaysRunTags ?? []);
-  const runAllOnPaths = (options.runAllOnPaths ?? []).map(normalizePath);
+  const runAllOnPaths = (options.runAllOnPaths ?? []).map(normalizeRulePath);
   const pathMappings = options.pathMappings ?? [];
   const failOpenOnUnmapped = options.failOpenOnUnmappedChange ?? true;
   const maxDepth = options.maxDepth ?? 12;
@@ -1180,7 +1184,7 @@ export function deterministicImpactFilter(
       const changedFiles = changes.files.map(normalizePath);
       const changedSet = new Set(changedFiles);
       const { flowDeps, allKnownFiles } = buildFlowImportGraph(flows, cwd, maxDepth);
-      const allWatchedPrefixes = pathMappings.flatMap((r) => r.watchPaths.map(normalizePath));
+      const allWatchedPrefixes = pathMappings.flatMap((r) => r.watchPaths.map(normalizeRulePath));
 
       if (failOpenOnUnmapped) {
         const unmapped = changedFiles.find(
