@@ -20,6 +20,10 @@ describe("planProcessPool", () => {
     expect(planProcessPool(Infinity).workersPerProcess).toEqual([1]);
     expect(planProcessPool(4, Number.NaN).workersPerProcess).toEqual([4]);
     expect(planProcessPool(4, Infinity).workersPerProcess).toEqual([4]);
+    expect(planProcessPool(4, Infinity).maxWorkersPerProcess).toBe(DEFAULT_MAX_WORKERS_PER_PROCESS);
+    expect(planProcessPool(4, Number.NEGATIVE_INFINITY).maxWorkersPerProcess).toBe(1);
+    expect(planProcessPool(4, undefined, 0).workersPerProcess).toEqual([4]);
+    expect(planProcessPool(4, undefined, Number.NaN).workersPerProcess).toEqual([4]);
   });
 
   it("gives out every worker, evenly and within the limit, for 1 to 64 workers", () => {

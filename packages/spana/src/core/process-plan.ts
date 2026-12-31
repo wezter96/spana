@@ -22,7 +22,7 @@ export function planProcessPool(
   const normalizedTotal = Math.max(1, Math.floor(totalWorkers));
   const normalizedMax = Math.max(1, Math.floor(maxWorkersPerProcess));
   const safeTotal = Number.isFinite(normalizedTotal) ? normalizedTotal : 1;
-  const safeMax = Number.isNaN(normalizedMax) ? DEFAULT_MAX_WORKERS_PER_PROCESS : normalizedMax;
+  const safeMax = Number.isFinite(normalizedMax) ? normalizedMax : DEFAULT_MAX_WORKERS_PER_PROCESS;
   const processCount =
     explicitProcesses !== undefined && explicitProcesses >= 1
       ? Math.min(Math.floor(explicitProcesses), safeTotal)
