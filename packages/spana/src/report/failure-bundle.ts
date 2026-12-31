@@ -132,13 +132,15 @@ function extractIdentifiers(hierarchyJson: string): HierarchyIdentifiers {
   const queue: Schema.Json[] = [parsed.value];
   while (queue.length > 0) {
     const node = queue.pop();
-    if (!isJsonObject(node) || node["visible"] === false) continue;
-    const testID = asJsonString(node["testID"]) ?? asJsonString(node["id"]);
-    if (testID) testIDs.push(testID);
-    const text = asJsonString(node["text"]);
-    if (text) texts.push(text);
-    const accessibilityLabel = asJsonString(node["accessibilityLabel"]);
-    if (accessibilityLabel) accessibilityLabels.push(accessibilityLabel);
+    if (!isJsonObject(node)) continue;
+    if (node["visible"] !== false) {
+      const testID = asJsonString(node["testID"]) ?? asJsonString(node["id"]);
+      if (testID) testIDs.push(testID);
+      const text = asJsonString(node["text"]);
+      if (text) texts.push(text);
+      const accessibilityLabel = asJsonString(node["accessibilityLabel"]);
+      if (accessibilityLabel) accessibilityLabels.push(accessibilityLabel);
+    }
     const children = node["children"];
     if (Array.isArray(children)) {
       for (const child of children) queue.push(child);

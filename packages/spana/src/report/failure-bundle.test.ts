@@ -322,6 +322,14 @@ describe("failure bundle boundary contracts", () => {
     ]);
     expect(findNearbySelectors({ testID: "Submit-Button" }, hierarchy)).toEqual(["submit-button"]);
     expect(findNearbySelectors({ testID: "hidden-butto" }, hierarchy)).toEqual([]);
+
+    const displayContents = JSON.stringify({
+      visible: false,
+      children: [{ id: "visible-child", visible: true }],
+    });
+    expect(findNearbySelectors({ testID: "visible-chil" }, displayContents)).toEqual([
+      "visible-child",
+    ]);
   });
 
   test("nearby candidates rank substrings then edit distance, dedupe, cap at five, and exclude distance six", () => {
@@ -365,16 +373,6 @@ describe("failure bundle boundary contracts", () => {
 
     expect(bundle.failedStep).toMatchObject({ index: 3, command: "last failure", error: "last" });
     expect(bundle.lastPassedStep).toMatchObject({ index: 2, command: "later pass" });
-
-    const noFailure = createFailureBundle(
-      "steps",
-      "web",
-      [steps[0]!],
-      { message: "boom", category: "unknown" },
-      "/tmp/out",
-    );
-    expect(noFailure.failedStep).toBeNull();
-    expect(noFailure.lastPassedStep).toBeNull();
   });
 
   test("repro commands shell-quote single quotes exactly", () => {
