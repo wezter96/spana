@@ -705,25 +705,42 @@ function hasAppOnPhysicalDevice(udid: string, bundleId: string): boolean {
 /** pfctl anchor name used by spana for network rules */
 const SPANA_ANCHOR = "com.spana.network";
 
+export interface NetworkCommandDeps {
+  readonly command?: (file: string, args: string[], input?: string) => unknown;
+}
+
+const defaultNetworkRun = (file: string, args: string[], input?: string): void => {
+  execFileSync(file, args, {
+    input,
+    stdio: input === undefined ? "ignore" : ["pipe", "ignore", "ignore"],
+  });
+};
+
+function runNetworkCommand(
+  file: string,
+  args: string[],
+  deps?: NetworkCommandDeps,
+  input?: string,
+): void {
+  (deps?.command ?? defaultNetworkRun)(file, args, input);
+}
+
 /**
  * Block or unblock all outbound network traffic using pfctl.
  * When enabled, adds a "block out all" rule to the spana anchor.
  * When disabled, flushes all rules from the spana anchor.
  */
-export function pfctlSetOffline(enable: boolean): void {
+export function pfctlSetOffline(enable: boolean, deps?: NetworkCommandDeps): void {
   if (enable) {
-    execFileSync("sudo", ["pfctl", "-a", SPANA_ANCHOR, "-f", "-"], {
-      input: "block out all\n",
-      stdio: ["pipe", "ignore", "ignore"],
-    });
+    runNetworkCommand("sudo", ["pfctl", "-a", SPANA_ANCHOR, "-f", "-"], deps, "block out all\n");
     try {
-      execFileSync("sudo", ["pfctl", "-e"], { stdio: "ignore" });
+      runNetworkCommand("sudo", ["pfctl", "-e"], deps);
     } catch {
       // May already be enabled
     }
   } else {
     try {
-      execFileSync("sudo", ["pfctl", "-a", SPANA_ANCHOR, "-F", "all"], { stdio: "ignore" });
+      runNetworkCommand("sudo", ["pfctl", "-a", SPANA_ANCHOR, "-F", "all"], deps);
     } catch {
       // Ignore errors
     }
@@ -734,26 +751,32 @@ export function pfctlSetOffline(enable: boolean): void {
  * Throttle network using dnctl pipe and pfctl dummynet rules.
  * Configures bandwidth and delay for all outbound traffic.
  */
-export function pfctlSetThrottle(throughputKbps: number, delayMs: number): void {
-  if (!Number.isFinite(throughputKbps) || throughputKbps <= 0) {
-    throw new RangeError(`throughputKbps must be a finite positive number (got ${throughputKbps})`);
+export function pfctlSetThrottle(
+  throughputKbps: number,
+  delayMs: number,
+  deps?: NetworkCommandDeps,
+): void {
+  if (!Number.isFinite(throughputKbps) || throughputKbps < 0) {
+    throw new RangeError(
+      `throughputKbps must be a finite non-negative number (got ${throughputKbps})`,
+    );
   }
   if (!Number.isFinite(delayMs) || delayMs < 0) {
     throw new RangeError(`delayMs must be a finite non-negative number (got ${delayMs})`);
   }
-  execFileSync(
+  runNetworkCommand(
     "sudo",
     ["dnctl", "pipe", "1", "config", "bw", `${throughputKbps}Kbit/s`, "delay", `${delayMs}ms`],
-    {
-      stdio: "ignore",
-    },
+    deps,
   );
-  execFileSync("sudo", ["pfctl", "-a", SPANA_ANCHOR, "-f", "-"], {
-    input: "dummynet out all pipe 1\n",
-    stdio: ["pipe", "ignore", "ignore"],
-  });
+  runNetworkCommand(
+    "sudo",
+    ["pfctl", "-a", SPANA_ANCHOR, "-f", "-"],
+    deps,
+    "dummynet out all pipe 1\n",
+  );
   try {
-    execFileSync("sudo", ["pfctl", "-e"], { stdio: "ignore" });
+    runNetworkCommand("sudo", ["pfctl", "-e"], deps);
   } catch {
     // May already be enabled
   }
@@ -762,14 +785,14 @@ export function pfctlSetThrottle(throughputKbps: number, delayMs: number): void 
 /**
  * Reset all network modifications — flush pfctl anchor rules and dnctl pipes.
  */
-export function pfctlResetNetwork(): void {
+export function pfctlResetNetwork(deps?: NetworkCommandDeps): void {
   try {
-    execFileSync("sudo", ["pfctl", "-a", SPANA_ANCHOR, "-F", "all"], { stdio: "ignore" });
+    runNetworkCommand("sudo", ["pfctl", "-a", SPANA_ANCHOR, "-F", "all"], deps);
   } catch {
     // Ignore errors
   }
   try {
-    execFileSync("sudo", ["dnctl", "-q", "flush"], { stdio: "ignore" });
+    runNetworkCommand("sudo", ["dnctl", "-q", "flush"], deps);
   } catch {
     // Ignore errors
   }

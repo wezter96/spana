@@ -177,6 +177,23 @@ describe("physical device and host-network input validation", () => {
     }
   });
 
+  test("accepts zero bandwidth as unlimited while applying latency-only throttling", () => {
+    const { calls, deps } = commandRecorder();
+    pfctlSetThrottle(0, 50, deps);
+    expect(calls).toEqual([
+      {
+        file: "sudo",
+        args: ["dnctl", "pipe", "1", "config", "bw", "0Kbit/s", "delay", "50ms"],
+      },
+      {
+        file: "sudo",
+        args: ["pfctl", "-a", "com.spana.network", "-f", "-"],
+        input: "dummynet out all pipe 1\n",
+      },
+      { file: "sudo", args: ["pfctl", "-e"] },
+    ]);
+  });
+
   test("rejects non-finite or negative host throttling values before invoking sudo", () => {
     const cases: Array<[number, number]> = [
       [Number.NaN, 0],
