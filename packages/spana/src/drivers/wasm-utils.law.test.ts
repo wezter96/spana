@@ -17,6 +17,7 @@ describe("WASM utility laws", () => {
     readonly compile: (source: unknown) => Promise<unknown>;
     readonly compileStreaming: (source: unknown) => Promise<unknown>;
     readonly metrics: () => WasmMetrics;
+    readonly isReady: (minModules?: number) => boolean;
   }
 
   function installInstrumentationHarness(
@@ -38,15 +39,15 @@ describe("WASM utility laws", () => {
       addEventListener: () => {},
     };
     runInNewContext(SPANA_WASM_HOOK_SCRIPT, createContext(sandbox));
-    const api = uncheckedCast<{ __spanaWasm?: { getMetrics: () => WasmMetrics } }>(
-      sandbox,
-    ).__spanaWasm;
+    const api = uncheckedCast<{
+      __spanaWasm?: { getMetrics: () => WasmMetrics; isReady: (minModules?: number) => boolean };
+    }>(sandbox).__spanaWasm;
     if (!api) throw new Error("WASM instrumentation hook did not install");
     return {
       compile: sandbox.WebAssembly.compile,
       compileStreaming: sandbox.WebAssembly.compileStreaming,
       metrics: () => api.getMetrics(),
-      isReady: (minModules) => api.isReady(minModules),
+      isReady: (minModules?: number) => api.isReady(minModules),
     };
   }
 
