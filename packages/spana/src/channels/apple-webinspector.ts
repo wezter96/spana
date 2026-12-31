@@ -240,6 +240,9 @@ function encodePlistObjectValue(
 function encodePlistPrimitive(value: string | number | boolean): string {
   if (Predicate.isString(value)) return `<string>${escapeXml(value)}</string>`;
   if (Predicate.isNumber(value)) {
+    if (!Number.isFinite(value)) {
+      throw new RangeError(`Apple WebInspector plist numbers must be finite, got ${String(value)}`);
+    }
     return Number.isInteger(value) ? `<integer>${value}</integer>` : `<real>${value}</real>`;
   }
   return value ? "<true/>" : "<false/>";
@@ -955,7 +958,7 @@ export class AppleWebInspectorClient {
     if (!targetId) return;
     const targetType = info.type;
     const isPage = targetType === "page" || targetType === "web-page" || !targetType;
-    if (this.activeTargetId && !isPage) return;
+    if (!isPage) return;
 
     this.activeTargetId = targetId;
     while (this.targetWaiters.length > 0) {
@@ -1040,11 +1043,16 @@ export class AppleWebInspectorClient {
     }
 
     return new Promise<WebInspectorListingPage[]>((resolve) => {
-      const timer = setTimeout(() => resolve(this.getMatchingPages()), 1500);
-      this.listingWaiters.push((pages) => {
+      const waiter = (pages: WebInspectorListingPage[]) => {
         clearTimeout(timer);
         resolve(pages);
-      });
+      };
+      const timer = setTimeout(() => {
+        const index = this.listingWaiters.indexOf(waiter);
+        if (index >= 0) this.listingWaiters.splice(index, 1);
+        resolve(this.getMatchingPages());
+      }, 1500);
+      this.listingWaiters.push(waiter);
     });
   }
 
@@ -1163,6 +1171,7 @@ export class AppleWebInspectorClient {
     this.connected = false;
     this.activePage = null;
     this.activeTargetId = null;
+    this.rejectAllPending(new Error("Apple webinspectord socket closed"));
     this.pagesByAppId.clear();
     this.appIdByBundleId.clear();
     this.bundleIdByAppId.clear();
