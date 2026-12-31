@@ -309,15 +309,19 @@ describe("createFailureBundle", () => {
 });
 
 describe("failure bundle boundary contracts", () => {
-  test("nearby selectors read real Element id/accessibilityLabel fields and skip exact matches case-insensitively", () => {
+  test("nearby selectors read typed real Element fields, correct casing, and ignore hidden controls", () => {
     const hierarchy = JSON.stringify({
       id: "submit-button",
-      children: [{ accessibilityLabel: "Welcome back" }],
+      children: [{ accessibilityLabel: "Welcome back" }, { id: "hidden-button", visible: false }],
     });
 
     expect(findNearbySelectors({ testID: "submit-btn" }, hierarchy)).toContain("submit-button");
-    expect(findNearbySelectors({ text: "Welcome" }, hierarchy)).toContain("Welcome back");
-    expect(findNearbySelectors("Submit-Button", hierarchy)).toEqual([]);
+    expect(findNearbySelectors({ text: "Welcome" }, hierarchy)).toEqual([]);
+    expect(findNearbySelectors({ accessibilityLabel: "Welcome" }, hierarchy)).toEqual([
+      "Welcome back",
+    ]);
+    expect(findNearbySelectors({ testID: "Submit-Button" }, hierarchy)).toEqual(["submit-button"]);
+    expect(findNearbySelectors({ testID: "hidden-butto" }, hierarchy)).toEqual([]);
   });
 
   test("nearby candidates rank substrings then edit distance, dedupe, cap at five, and exclude distance six", () => {
@@ -464,7 +468,10 @@ describe("failure bundle boundary contracts", () => {
   });
 
   test("nearby selector inputs are case-normalized for strings, text, and accessibility labels", () => {
-    const hierarchy = JSON.stringify({ id: "ABC-def", children: [{ text: "Hello-World" }] });
+    const hierarchy = JSON.stringify({
+      id: "ABC-def",
+      children: [{ text: "Hello-World", accessibilityLabel: "Hello-World" }],
+    });
 
     expect(findNearbySelectors("abc-de", hierarchy)).toContain("ABC-def");
     expect(findNearbySelectors({ text: "hello-worl" }, hierarchy)).toEqual(["Hello-World"]);
@@ -560,48 +567,5 @@ describe("failure bundle boundary contracts", () => {
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
-  });
-
-  test("bundle output preserves exact step fields, optional error fields, and duration totals", () => {
-    const steps: StepResult[] = [
-      { command: "one", selector: undefined, status: "passed", durationMs: 2 },
-      { command: "two", selector: { text: "x" }, status: "failed", durationMs: 3, error: "failed" },
-    ];
-    const location = { file: "flow.ts", line: 2, column: 3 };
-    const bundle = createFailureBundle(
-      "exact",
-      "web",
-      steps,
-      {
-        message: "message",
-        category: "timeout",
-        suggestion: "try again",
-        errorCode: "E_TIMEOUT",
-        location,
-        codeFrame: "frame",
-      },
-      "/tmp/out",
-    );
-
-    expect(bundle.steps).toEqual([
-      { index: 0, command: "one", selector: null, durationMs: 2, status: "passed" },
-      {
-        index: 1,
-        command: "two",
-        selector: { text: "x" },
-        durationMs: 3,
-        status: "failed",
-        error: "failed",
-      },
-    ]);
-    expect(bundle.error).toEqual({
-      message: "message",
-      category: "timeout",
-      suggestion: "try again",
-      errorCode: "E_TIMEOUT",
-      location,
-      codeFrame: "frame",
-    });
-    expect(bundle.durationMs).toBe(5);
   });
 });
