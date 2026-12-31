@@ -72,6 +72,10 @@ function maskedFrame(opcode: number, payload: Buffer, fin = true): Buffer {
   return Buffer.concat([header, masked]);
 }
 
+function unmaskedFrame(opcode: number, payload: Buffer, fin = true): Buffer {
+  return Buffer.concat([Buffer.from([(fin ? 0x80 : 0) | opcode, payload.length]), payload]);
+}
+
 class RawReader {
   private buffer = Buffer.alloc(0);
   private pending: { count: number; resolve: (chunk: Buffer) => void } | undefined;
@@ -181,6 +185,8 @@ describe("startMinimalWsServer", () => {
     const raw = await connectRaw(server.port);
     const captured = await connectionPromise;
 
+    raw.socket.write(maskedFrame(0x2, Buffer.from("bin"), false));
+    raw.socket.write(maskedFrame(0x0, Buffer.from("ary"), true));
     raw.socket.write(maskedFrame(0x1, Buffer.from("hel"), false));
     raw.socket.write(maskedFrame(0x0, Buffer.from("lo"), true));
     const echo = await readServerFrame(raw.reader);
@@ -193,5 +199,37 @@ describe("startMinimalWsServer", () => {
     expect(pong.opcode).toBe(0xa);
     expect(pong.payload.toString("utf8")).toBe("ping");
     raw.socket.destroy();
+  });
+
+  test("rejects malformed client frames with a 1002 protocol close", async () => {
+    const expectProtocolClose = async (frame: Buffer) => {
+      const connectionPromise = nextConnection();
+      const raw = await connectRaw(server.port);
+      const captured = await connectionPromise;
+      raw.socket.write(frame);
+      const close = await readServerFrame(raw.reader);
+      expect(close.opcode).toBe(0x8);
+      expect(close.payload.readUInt16BE(0)).toBe(1002);
+      expect(captured.messages).toEqual([]);
+      expect(captured.connection.isOpen).toBe(false);
+      raw.socket.destroy();
+    };
+
+    await expectProtocolClose(unmaskedFrame(0x1, Buffer.from("plain")));
+
+    const reservedBits = maskedFrame(0x1, Buffer.from("reserved"));
+    reservedBits[0] = (reservedBits[0] ?? 0) | 0x40;
+    await expectProtocolClose(reservedBits);
+
+    await expectProtocolClose(maskedFrame(0x0, Buffer.from("orphan")));
+    await expectProtocolClose(
+      Buffer.concat([
+        maskedFrame(0x1, Buffer.from("hel"), false),
+        maskedFrame(0x1, Buffer.from("nested"), true),
+      ]),
+    );
+    await expectProtocolClose(maskedFrame(0x9, Buffer.from("x"), false));
+    await expectProtocolClose(maskedFrame(0x8, Buffer.from([0])));
+    await expectProtocolClose(maskedFrame(0xb, Buffer.from("reserved")));
   });
 });
