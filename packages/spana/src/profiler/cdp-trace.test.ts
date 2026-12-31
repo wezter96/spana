@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, setSystemTime, test } from "bun:test";
 import { uncheckedCast } from "../core/unchecked-generic.js";
 import { rejectionOf } from "../testing/rejection-of.js";
 import { createCdpProfiler } from "./cdp-trace.js";
@@ -62,6 +62,7 @@ describe("createCdpProfiler", () => {
       "Performance.getMetrics",
     ]);
     expect(evaluations).toHaveLength(2);
+    expect(report.source).toBe("cdp");
     expect(report.platform).toBe("web-test");
     expect(report.frames).toMatchObject({
       total: 2,
@@ -108,9 +109,9 @@ describe("createCdpProfiler", () => {
   test("discards negative and non-finite samples, spans, counters, and heap sizes", async () => {
     const { profiler } = cdpHarness(
       {
-        deltas: [10, -5, Number.NaN],
+        deltas: [10, 0, -5, Number.NaN, null, "30"],
         span: Number.NaN,
-        longTasks: [25, -100],
+        longTasks: [25, 0, -100, null, "40"],
         heap: Number.POSITIVE_INFINITY,
       },
       { ScriptDuration: 2, LayoutDuration: 0, RecalcStyleDuration: 0, JSHeapUsedSize: 10 },
@@ -125,8 +126,8 @@ describe("createCdpProfiler", () => {
     await profiler.start();
     const report = await profiler.stop();
 
-    expect(report.frames).toMatchObject({ total: 1, fps: 0, p50Ms: 10 });
-    expect(report.cpu).toEqual({ longTasks: 1, maxLongTaskMs: 25, totalCpuMs: 0 });
+    expect(report.frames).toMatchObject({ total: 2, fps: 0, p50Ms: 0 });
+    expect(report.cpu).toEqual({ longTasks: 2, maxLongTaskMs: 25, totalCpuMs: 0 });
     expect(report.memory).toBeUndefined();
     expect(report.warnings).toContain("JS heap size is unavailable without a CDP session");
   });
@@ -139,5 +140,137 @@ describe("createCdpProfiler", () => {
     const report = await profiler.stop();
     expect(report.cpu?.longTasks).toBe(100_000);
     expect(report.cpu?.maxLongTaskMs).toBe(123);
+    expect(report.memory).toEqual({ jsHeapMb: 1 });
+  });
+
+  test("rejects stop before start", async () => {
+    const { profiler } = cdpHarness({}, {}, {});
+    expect(await rejectionOf(profiler.stop())).toBe("CDP profiler was not started");
+  });
+
+  test("uses the default web platform and evaluates both sampler scripts", async () => {
+    const evaluations: string[] = [];
+    const profiler = createCdpProfiler({
+      evaluate: async (expression) => {
+        evaluations.push(expression);
+        return evaluations.length === 1 ? true : { deltas: [], span: 0, longTasks: [], heap: 0 };
+      },
+    });
+
+    await profiler.start();
+    const report = await profiler.stop();
+
+    expect(report.source).toBe("cdp");
+    expect(report.platform).toBe("web");
+    expect(evaluations).toHaveLength(2);
+    expect(evaluations[0]).toContain("__spanaProfiler");
+    expect(evaluations[1]).toContain("JSON.stringify");
+  });
+
+  test("negative per-counter resets do not mask positive CPU counters", async () => {
+    const { profiler } = cdpHarness(
+      { deltas: [], span: 0, longTasks: [], heap: 0 },
+      { ScriptDuration: 2, LayoutDuration: 0, RecalcStyleDuration: 0 },
+      { ScriptDuration: 1, LayoutDuration: 0.5, RecalcStyleDuration: 0 },
+    );
+
+    await profiler.start();
+    const report = await profiler.stop();
+    expect(report.cpu?.totalCpuMs).toBe(500);
+  });
+
+  test("heap-only CDP metrics do not fabricate zero CPU time", async () => {
+    const { profiler } = cdpHarness(
+      { deltas: [], span: 0, longTasks: [], heap: 0 },
+      { JSHeapUsedSize: 0 },
+      { JSHeapUsedSize: 1024 * 1024 },
+    );
+
+    await profiler.start();
+    const report = await profiler.stop();
+    expect(report.cpu?.totalCpuMs).toBeUndefined();
+    expect(report.memory).toEqual({ jsHeapMb: 1 });
+  });
+
+  test("uses exactly one missed vsync as the strict jank threshold", async () => {
+    const { profiler } = cdpHarness(
+      { deltas: [25, 24.999], span: 50, longTasks: [], heap: 0 },
+      {},
+      {},
+    );
+
+    await profiler.start();
+    const report = await profiler.stop();
+    expect(report.frames).toMatchObject({ total: 2, janky: 0, jankPercent: 0 });
+  });
+
+  test("a completed stop cannot be stopped again", async () => {
+    const { profiler } = cdpHarness({ deltas: [], span: 0, longTasks: [], heap: 0 }, {}, {});
+    await profiler.start();
+    await profiler.stop();
+    expect(await rejectionOf(profiler.stop())).toBe("CDP profiler was not started");
+  });
+
+  test("CPU metrics present on only one side still bound the measurement", async () => {
+    const disappearing = cdpHarness(
+      { deltas: [], span: 0, longTasks: [], heap: 0 },
+      { ScriptDuration: 2 },
+      {},
+    );
+    await disappearing.profiler.start();
+    expect((await disappearing.profiler.stop()).cpu?.totalCpuMs).toBe(0);
+
+    const appearing = cdpHarness(
+      { deltas: [], span: 0, longTasks: [], heap: 0 },
+      {},
+      { ScriptDuration: 0.25 },
+    );
+    await appearing.profiler.start();
+    expect((await appearing.profiler.stop()).cpu?.totalCpuMs).toBe(250);
+  });
+
+  test("malformed CDP metric envelopes and entries are ignored fail-closed", async () => {
+    const evaluations: string[] = [];
+    let metricReads = 0;
+    const profiler = createCdpProfiler({
+      evaluate: async (expression) => {
+        evaluations.push(expression);
+        return evaluations.length === 1 ? true : { deltas: [], span: 0, longTasks: [], heap: 0 };
+      },
+      cdp: {
+        send: async <T = unknown>(method: string): Promise<T> => {
+          if (method !== "Performance.getMetrics") return uncheckedCast<T>(undefined);
+          metricReads++;
+          if (metricReads === 1) return uncheckedCast<T>(null);
+          return uncheckedCast<T>({
+            metrics: [null, "bad", { name: 42, value: 1 }, { name: "ScriptDuration" }],
+          });
+        },
+      },
+    });
+
+    await profiler.start();
+    const report = await profiler.stop();
+    expect(report.cpu?.totalCpuMs).toBeUndefined();
+    expect(report.memory).toEqual({ jsHeapMb: 0 });
+  });
+
+  test("records deterministic durations and clamps backward clock movement", async () => {
+    const { profiler } = cdpHarness({ deltas: [], span: 0, longTasks: [], heap: 0 }, {}, {});
+    try {
+      setSystemTime(1_000);
+      await profiler.start();
+      setSystemTime(1_123);
+      const forward = await profiler.stop();
+      expect(forward.durationMs).toBe(123);
+
+      setSystemTime(2_000);
+      await profiler.start();
+      setSystemTime(1_999);
+      const backward = await profiler.stop();
+      expect(backward.durationMs).toBe(0);
+    } finally {
+      setSystemTime();
+    }
   });
 });
