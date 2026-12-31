@@ -1,5 +1,4 @@
 import type { FlowContext } from "../api/flow.js";
-import { uncheckedCast } from "../core/unchecked-generic.js";
 
 export interface WorldDefinition<S extends object, M extends object> {
   create: () => S;
@@ -11,7 +10,7 @@ export interface WorldFactory<S extends object = object, M extends object = obje
   instantiate(flowCtx: FlowContext, state: Map<string, unknown>): S & M;
 }
 
-const worldFactoryKey = Symbol.for("spana.gherkin.worldFactory");
+let currentWorldFactory: WorldFactory | undefined;
 
 export function defineWorld<S extends object, M extends object = object>(
   definition: WorldDefinition<S, M>,
@@ -28,14 +27,14 @@ export function defineWorld(definition: WorldDefinition<object, object>): WorldF
       return combined;
     },
   };
-  Reflect.set(globalThis, worldFactoryKey, factory);
+  currentWorldFactory = factory;
   return factory;
 }
 
 export function getWorldFactory(): WorldFactory | undefined {
-  return uncheckedCast<WorldFactory | undefined>(Reflect.get(globalThis, worldFactoryKey));
+  return currentWorldFactory;
 }
 
 export function clearWorldFactory(): void {
-  Reflect.deleteProperty(globalThis, worldFactoryKey);
+  currentWorldFactory = undefined;
 }
