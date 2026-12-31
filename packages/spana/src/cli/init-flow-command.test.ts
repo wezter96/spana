@@ -161,6 +161,21 @@ describe("runInitFlowCommand", () => {
     }
   });
 
+  test("reuses the legacy ASCII path for existing Unicode flow scaffolds", () => {
+    const tempDir = createTempDir();
+    process.chdir(tempDir);
+    mkdirSync(join(tempDir, "flows"), { recursive: true });
+    const legacyPath = join(tempDir, "flows", "sa-test.flow.ts");
+    writeFileSync(legacyPath, "// existing scaffold", "utf8");
+
+    expect(runInitFlowCommand({ name: "Åsa Test", platforms: [], force: false })).toBe(false);
+    expect(existsSync(join(tempDir, "flows", "åsa-test.flow.ts"))).toBe(false);
+
+    expect(runInitFlowCommand({ name: "Åsa Test", platforms: [], force: true })).toBe(true);
+    expect(readFileSync(legacyPath, "utf8")).toContain('"Åsa Test"');
+    expect(existsSync(join(tempDir, "flows", "åsa-test.flow.ts"))).toBe(false);
+  });
+
   test("rejects names that cannot produce a portable default filename", () => {
     const tempDir = createTempDir();
     process.chdir(tempDir);

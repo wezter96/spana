@@ -1,4 +1,4 @@
-import { mkdirSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { formatError } from "../errors.js";
 import type { FlowStubPreset } from "./scaffolds.js";
@@ -21,6 +21,21 @@ export function toFlowFileName(name: string): string {
     .replaceAll(/^-+|-+$/g, "");
 }
 
+function toLegacyAsciiFlowFileName(name: string): string {
+  return name
+    .toLowerCase()
+    .replaceAll(/[^a-z0-9]+/g, "-")
+    .replaceAll(/^-+|-+$/g, "");
+}
+
+function defaultFlowFilePath(name: string, fileName: string): string {
+  const modernPath = join("flows", `${fileName}.flow.ts`);
+  const legacyFileName = toLegacyAsciiFlowFileName(name);
+  const legacyPath = join("flows", `${legacyFileName}.flow.ts`);
+  if (existsSync(legacyPath)) return legacyPath;
+  return modernPath;
+}
+
 export function runInitFlowCommand(options: InitFlowOptions): boolean {
   const log = options.log ?? console.log;
   const fileName = toFlowFileName(options.name);
@@ -31,7 +46,7 @@ export function runInitFlowCommand(options: InitFlowOptions): boolean {
 
   const filePath = options.outputPath
     ? resolve(options.outputPath)
-    : join("flows", `${fileName}.flow.ts`);
+    : defaultFlowFilePath(options.name, fileName);
 
   if (!options.force) {
     try {
