@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { rejectionOf } from "../testing/rejection-of.js";
 import {
   createAndroidWebViewCdpChannel,
+  discoverAndroidWebViewSockets,
   parseAndroidWebViewSockets,
   resolveAndroidPackagePids,
   selectAndroidWebViewSocket,
@@ -154,6 +155,53 @@ describe("Android WebView socket and PID parsing", () => {
   });
 });
 
+describe("Android WebView discovery contracts", () => {
+  test("uses the exact proc/net/unix adb command", () => {
+    const calls: string[] = [];
+    discoverAndroidWebViewSockets("emulator-5554", (args) => {
+      calls.push(args);
+      return "";
+    });
+    expect(calls).toEqual(["-s emulator-5554 shell cat /proc/net/unix"]);
+  });
+
+  test("quotes apostrophes in package names before passing pidof through the device shell", () => {
+    const calls: string[] = [];
+    resolveAndroidPackagePids("emulator-5554", "com.acme.a'b", (args) => {
+      calls.push(args);
+      return "";
+    });
+    expect(calls).toEqual(["-s emulator-5554 shell pidof 'com.acme.a'\\''b'"]);
+  });
+
+  test("non-strict default selection falls back to the first webview socket", () => {
+    expect(
+      selectAndroidWebViewSocket([
+        { socketName: "chrome_devtools_remote" },
+        { socketName: "webview_devtools_remote_123", pid: 123 },
+      ])?.socketName,
+    ).toBe("webview_devtools_remote_123");
+  });
+
+  test("constructor rejects non-finite timeouts and invalid explicit ports before adb work", () => {
+    for (const timeoutMs of [Number.NaN, Infinity, -Infinity, -1]) {
+      expect(() => createAndroidWebViewCdpChannel({ serial: "emulator-5554", timeoutMs })).toThrow(
+        "Android WebView CDP timeoutMs must be a finite non-negative number",
+      );
+    }
+    for (const localPort of [0, -1, 1.5, Number.NaN, 65_536]) {
+      expect(() => createAndroidWebViewCdpChannel({ serial: "emulator-5554", localPort })).toThrow(
+        "Android WebView CDP localPort must be an integer between 1 and 65535",
+      );
+    }
+    for (const localPort of [1, 65_535]) {
+      expect(() =>
+        createAndroidWebViewCdpChannel({ serial: "emulator-5554", localPort, timeoutMs: 0 }),
+      ).not.toThrow();
+    }
+  });
+});
+
 describe("AndroidWebViewCdpChannel error paths and network routing", () => {
   test("reports missing sockets without polling when no package is known", async () => {
     const channel = createAndroidWebViewCdpChannel({
@@ -264,6 +312,155 @@ describe("AndroidWebViewCdpChannel error paths and network routing", () => {
 
     const fail = rpcRequests(socket).find((request) => request.method === "Fetch.failRequest");
     expect(fail?.params).toEqual({ requestId: "blocked", errorReason: "BlockedByClient" });
+    await channel.disconnect();
+  });
+});
+
+describe("AndroidWebViewCdpChannel lifecycle and response contracts", () => {
+  test("mockNetwork rejects mixed text and base64 body forms before connecting", async () => {
+    const { channel, adbCalls } = createHarness();
+    expect(
+      await rejectionOf(channel.mockNetwork("**/api", { body: "raw", bodyBase64: "cmF3" })),
+    ).toBe("mockNetwork() response cannot include multiple body forms.");
+    expect(adbCalls).toEqual([]);
+  });
+
+  test("json responses default to application/json and serialize even null bodies", async () => {
+    const { channel, socket } = createHarness();
+    await channel.mockNetwork("**/null", { json: null });
+    socket.event("Fetch.requestPaused", {
+      requestId: "json-null",
+      request: { url: "https://app.test/null" },
+    });
+
+    expect(
+      rpcRequests(socket).find((request) => request.method === "Fetch.enable")?.params,
+    ).toEqual({
+      patterns: [{ urlPattern: "*" }],
+    });
+    const fulfilled = rpcRequests(socket).find(
+      (request) => request.method === "Fetch.fulfillRequest",
+    );
+    expect(fulfilled?.params).toEqual({
+      requestId: "json-null",
+      responseCode: 200,
+      responseHeaders: [{ name: "content-type", value: "application/json" }],
+      body: Buffer.from("null").toString("base64"),
+    });
+    await channel.disconnect();
+  });
+
+  test("explicit content types and existing case-insensitive headers are preserved", async () => {
+    const { channel, socket } = createHarness();
+    await channel.mockNetwork("**/custom", {
+      json: { ok: true },
+      contentType: "application/vnd.acme+json",
+      headers: { "CoNtEnT-TyPe": "already-present" },
+    });
+    await channel.mockNetwork("**/empty", {});
+    socket.event("Fetch.requestPaused", {
+      requestId: "custom",
+      request: { url: "https://app.test/custom" },
+    });
+    socket.event("Fetch.requestPaused", {
+      requestId: "empty",
+      request: { url: "https://app.test/empty" },
+    });
+
+    const fulfilled = rpcRequests(socket).filter(
+      (request) => request.method === "Fetch.fulfillRequest",
+    );
+    expect(fulfilled[0]?.params).toEqual({
+      requestId: "custom",
+      responseCode: 200,
+      responseHeaders: [{ name: "CoNtEnT-TyPe", value: "already-present" }],
+      body: Buffer.from('{"ok":true}').toString("base64"),
+    });
+    expect(fulfilled[1]?.params).toEqual({
+      requestId: "empty",
+      responseCode: 200,
+      responseHeaders: [],
+      body: "",
+    });
+    await channel.disconnect();
+  });
+
+  test("reload forwards Page.reload and disconnect removes the adb forward exactly once", async () => {
+    const { adbCalls, channel, socket } = createHarness();
+    await channel.reload();
+    expect(
+      rpcRequests(socket).some(
+        (request) => request.method === "Page.reload" && request.params?.["ignoreCache"] === false,
+      ),
+    ).toBe(true);
+
+    await channel.disconnect();
+    await channel.disconnect();
+    expect(adbCalls).toEqual([
+      "-s emulator-5554 forward tcp:9444 localabstract:webview_devtools_remote_7777",
+      "-s emulator-5554 forward --remove tcp:9444",
+    ]);
+    expect(channel.isConnected()).toBe(false);
+    expect(channel.localPort).toBeNull();
+    expect(channel.socketName).toBeNull();
+  });
+
+  test("plain string routes match as substrings while double-star routes cross path separators", async () => {
+    const { channel, socket } = createHarness();
+    await channel.mockNetwork("/api/orders", { body: "plain" });
+    await channel.blockNetwork("https://app.test/**/deep");
+    socket.event("Fetch.requestPaused", {
+      requestId: "plain",
+      request: { url: "https://app.test/prefix/api/orders/suffix" },
+    });
+    socket.event("Fetch.requestPaused", {
+      requestId: "deep",
+      request: { url: "https://app.test/a/b/deep" },
+    });
+
+    const requests = rpcRequests(socket);
+    expect(
+      requests.find((request) => request.method === "Fetch.fulfillRequest")?.params?.["requestId"],
+    ).toBe("plain");
+    expect(
+      requests.find((request) => request.method === "Fetch.failRequest")?.params?.["requestId"],
+    ).toBe("deep");
+    await channel.disconnect();
+  });
+
+  test("wildcard route literals escape regex metacharacters", async () => {
+    const { channel, socket } = createHarness();
+    await channel.mockNetwork("https://app.test/a+b?.txt*", { body: "literal" });
+    socket.event("Fetch.requestPaused", {
+      requestId: "literal",
+      request: { url: "https://app.test/a+b?.txt1" },
+    });
+    socket.event("Fetch.requestPaused", {
+      requestId: "metacharacter",
+      request: { url: "https://app.test/aaXtxt1" },
+    });
+
+    const requests = rpcRequests(socket);
+    expect(
+      requests.find((request) => request.method === "Fetch.fulfillRequest")?.params?.["requestId"],
+    ).toBe("literal");
+    expect(
+      requests.find((request) => request.method === "Fetch.continueRequest")?.params?.["requestId"],
+    ).toBe("metacharacter");
+    await channel.disconnect();
+  });
+
+  test("clearing mocks without interception does not emit Fetch.disable", async () => {
+    const { channel, socket } = createHarness();
+    await channel.reload();
+    const before = rpcRequests(socket).length;
+    await channel.clearNetworkMocks();
+
+    expect(
+      rpcRequests(socket)
+        .slice(before)
+        .map((request) => request.method),
+    ).toEqual([]);
     await channel.disconnect();
   });
 });
