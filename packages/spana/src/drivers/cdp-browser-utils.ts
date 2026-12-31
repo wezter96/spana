@@ -322,10 +322,10 @@ function resolveWarmAssetList(
 function resolveEndpointConfig(options: LightweightCdpDriverOptions): EndpointConfig {
   const isBrowserWs = options.cdpUrl.includes("/devtools/browser/");
   const useContexts =
-    Boolean(options.useBrowserContexts) ||
     Boolean(options.freshContextPerFlow) ||
     options.contextIsolation !== undefined ||
-    isBrowserWs;
+    options.useBrowserContexts === true ||
+    (options.useBrowserContexts === undefined && isBrowserWs);
   const effectiveFreshContextPerFlow =
     options.freshContextPerFlow ?? options.contextIsolation !== undefined;
   const isWs = options.cdpUrl.startsWith("ws://") || options.cdpUrl.startsWith("wss://");
@@ -499,17 +499,6 @@ const CDP_SPECIAL_KEYS = new Map<string, CdpSpecialKeySpec>([
   ["Shift", { key: "Shift", code: "ShiftLeft", keyCode: 16 }],
   ["Alt", { key: "Alt", code: "AltLeft", keyCode: 18 }],
   ["Meta", { key: "Meta", code: "MetaLeft", keyCode: 91 }],
-  ["Backquote", { key: "`", code: "Backquote", keyCode: 192, text: "`" }],
-  ["Minus", { key: "-", code: "Minus", keyCode: 189, text: "-" }],
-  ["Equal", { key: "=", code: "Equal", keyCode: 187, text: "=" }],
-  ["BracketLeft", { key: "[", code: "BracketLeft", keyCode: 219, text: "[" }],
-  ["BracketRight", { key: "]", code: "BracketRight", keyCode: 221, text: "]" }],
-  ["Backslash", { key: "\\", code: "Backslash", keyCode: 220, text: "\\" }],
-  ["Semicolon", { key: ";", code: "Semicolon", keyCode: 186, text: ";" }],
-  ["Quote", { key: "'", code: "Quote", keyCode: 222, text: "'" }],
-  ["Comma", { key: ",", code: "Comma", keyCode: 188, text: "," }],
-  ["Period", { key: ".", code: "Period", keyCode: 190, text: "." }],
-  ["Slash", { key: "/", code: "Slash", keyCode: 191, text: "/" }],
 ]);
 
 interface SingleCharCode {
@@ -633,6 +622,7 @@ interface SplitKeyComboResult {
 
 function splitKeyCombo(rawKey: string, extraModifiers: number): SplitKeyComboResult {
   // "Control++" / "Shift++" press "+" itself (Playwright): a trailing "+" after a "+" is the key.
+  if (rawKey === "+") return { baseKey: "+", modifiers: extraModifiers };
   const plusKey = rawKey.length > 1 && rawKey.endsWith("++");
   const parts = (plusKey ? rawKey.slice(0, -2) : rawKey).split("+");
   if (plusKey) parts.push("+");
