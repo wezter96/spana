@@ -1,7 +1,9 @@
-import { describe, expect, test } from "bun:test";
+import { beforeAll, describe, expect, test } from "bun:test";
+import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
 import { clearReplayCache, formatCacheInspectTable, inspectReplayCache } from "./cache-command.js";
 
 function writeRecording(dir: string, file: string, value: Record<string, unknown>): string {
@@ -24,6 +26,26 @@ function validRecording(overrides: Record<string, unknown> = {}): Record<string,
     ...overrides,
   };
 }
+
+function cacheModuleUrl(): string {
+  const direct = resolve("src/cli/cache-command.ts");
+  const path = existsSync(direct) ? direct : resolve("packages/spana/src/cli/cache-command.ts");
+  return pathToFileURL(path).href;
+}
+
+let defaultCwd = "";
+let defaultHarnessStdout = "";
+
+beforeAll(() => {
+  defaultCwd = mkdtempSync(join(tmpdir(), "spana-cache-default-cwd-"));
+  const cacheDir = join(defaultCwd, ".spana", "cache");
+  writeRecording(cacheDir, "default.json", validRecording({ key: "default-key" }));
+  const script = `const { inspectReplayCache, clearReplayCache } = await import(${JSON.stringify(cacheModuleUrl())});
+console.log(JSON.stringify({ inspect: inspectReplayCache(), clear: clearReplayCache() }));`;
+  const result = spawnSync(process.execPath, ["-e", script], { cwd: defaultCwd, encoding: "utf8" });
+  if (result.status !== 0) throw new Error(`default cache harness failed: ${result.stderr}`);
+  defaultHarnessStdout = result.stdout;
+});
 
 describe("inspectReplayCache", () => {
   test("returns an exact empty result for a missing cache directory", () => {
@@ -113,6 +135,38 @@ describe("inspectReplayCache", () => {
   });
 });
 
+describe("inspectReplayCache cache key fallback", () => {
+  test("removes only the terminal .json suffix from fallback keys", () => {
+    const dir = mkdtempSync(join(tmpdir(), "spana-cache-key-suffix-"));
+    writeRecording(dir, "x.json.backup.json", { schemaVersion: 1, actions: [{ kind: "tap" }] });
+    expect(inspectReplayCache(dir).entries[0]?.key).toBe("x.json.backup");
+  });
+});
+
+describe("default cache directory", () => {
+  test("inspect and clear use .spana/cache relative to the process cwd", () => {
+    const output: {
+      inspect: {
+        cacheDir: string;
+        exists: boolean;
+        entryCount: number;
+        entries: { key: string }[];
+      };
+      clear: { cacheDir: string; removedCount: number; removedKeys: string[] };
+    } = JSON.parse(defaultHarnessStdout);
+    const expectedDir = resolve(join(defaultCwd, ".spana", "cache"));
+    expect(output.inspect.cacheDir).toBe(expectedDir);
+    expect(output.inspect.exists).toBe(true);
+    expect(output.inspect.entryCount).toBe(1);
+    expect(output.inspect.entries[0]?.key).toBe("default-key");
+    expect(output.clear).toEqual({
+      cacheDir: expectedDir,
+      removedCount: 1,
+      removedKeys: ["default-key"],
+    });
+  });
+});
+
 describe("clearReplayCache", () => {
   test("clears all valid recordings without a match and leaves unreadable files", () => {
     const dir = mkdtempSync(join(tmpdir(), "spana-cache-clear-all-"));
@@ -175,6 +229,30 @@ describe("formatCacheInspectTable", () => {
         "Ignored 1 file(s) that are not replay recordings:",
         `  ✗ ${malformed}`,
       ].join("\n"),
+    );
+  });
+
+  test("keeps empty-state unreadable lines separated and formats missing timestamps as unknown", () => {
+    const unreadableDir = mkdtempSync(join(tmpdir(), "spana-cache-format-unreadable-"));
+    const malformed = join(unreadableDir, "bad.json");
+    writeFileSync(malformed, "bad");
+    expect(formatCacheInspectTable(inspectReplayCache(unreadableDir))).toBe(
+      [
+        `No verified replay cache entries in ${resolve(unreadableDir)}.`,
+        "",
+        "Ignored 1 file(s) that are not replay recordings:",
+        `  ✗ ${malformed}`,
+      ].join("\n"),
+    );
+
+    const missingRecordedAtDir = mkdtempSync(join(tmpdir(), "spana-cache-format-time-"));
+    writeRecording(
+      missingRecordedAtDir,
+      "valid.json",
+      validRecording({ key: "missing-time", recordedAt: "" }),
+    );
+    expect(formatCacheInspectTable(inspectReplayCache(missingRecordedAtDir))).toContain(
+      "recorded ?, key=missing-time",
     );
   });
 });
