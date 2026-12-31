@@ -19,7 +19,7 @@ import {
 } from "../schemas/selector.js";
 import type { WaitOptions } from "./auto-wait.js";
 import { isNonRetryableDomError, resolveElementAcrossChannels } from "./channel-resolver.js";
-import { findElementExtended, findElements, formatSelector } from "./element-matcher.js";
+import { findElements, findElementsExtended, formatSelector } from "./element-matcher.js";
 import type { HierarchyCache } from "./hierarchy-cache.js";
 
 export type UrlExpectation = string | RegExp | ((url: URL) => boolean);
@@ -694,8 +694,12 @@ function probeElementAttached<T extends string, R extends string>(
     }
     const raw = yield* driver.dumpHierarchy;
     const root = parse(raw);
-    if (isRelativeSelectorLike(selector)) return findElementExtended(root, selector) !== undefined;
-    return findElements(root, selector).length > 0;
+    return (
+      (isRelativeSelectorLike(selector)
+        ? findElementsExtended(root, selector)
+        : findElements(root, selector)
+      ).length > 0
+    );
   });
 }
 
@@ -861,10 +865,9 @@ function readElementCount<T extends string, R extends string>(
     }
     const raw = yield* driver.dumpHierarchy;
     const root = parse(raw);
-    if (isRelativeSelectorLike(selector)) {
-      return findElementExtended(root, selector) === undefined ? 0 : 1;
-    }
-    const matched = findElements(root, selector);
+    const matched = isRelativeSelectorLike(selector)
+      ? findElementsExtended(root, selector)
+      : findElements(root, selector);
     return visibleOnly ? matched.filter((el) => el.visible !== false).length : matched.length;
   });
 }

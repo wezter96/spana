@@ -819,15 +819,35 @@ function applyChildOfConstraint(
   return candidates.filter((el) => descendantSet.has(el) && el !== parent);
 }
 
-function findRelativeElement(root: Element, rel: RelativeSelector): Element | undefined {
-  const initial = flattenElements(root).filter(
-    (el) => el.visible !== false && isProbablyOnScreen(el) && matchesSelector(el, rel.selector),
+function resolveRelativeElements(
+  root: Element,
+  rel: RelativeSelector,
+  initial: readonly Element[],
+): Element[] {
+  if (initial.length === 0) return [];
+  const narrowed = applyDirectionalConstraints(
+    root,
+    [...initial],
+    collectDirectionalConstraints(rel),
   );
-  if (initial.length === 0) return undefined;
-  const narrowed = applyDirectionalConstraints(root, initial, collectDirectionalConstraints(rel));
-  if (!narrowed) return undefined;
-  const finalCandidates = rel.childOf
-    ? applyChildOfConstraint(root, narrowed, rel.childOf)
-    : narrowed;
-  return finalCandidates?.[0];
+  if (!narrowed) return [];
+  return (rel.childOf ? applyChildOfConstraint(root, narrowed, rel.childOf) : narrowed) ?? [];
+}
+
+function findRelativeElements(root: Element, rel: RelativeSelector): Element[] {
+  return resolveRelativeElements(root, rel, findElements(root, rel.selector));
+}
+
+function findRelativeElement(root: Element, rel: RelativeSelector): Element | undefined {
+  const initial = findElements(root, rel.selector).filter(
+    (el) => el.visible !== false && isProbablyOnScreen(el),
+  );
+  return resolveRelativeElements(root, rel, initial)[0];
+}
+
+/** Find every element structurally matching a simple or relative selector. */
+export function findElementsExtended(root: Element, selector: ExtendedSelector): Element[] {
+  return isRelativeSelector(selector)
+    ? findRelativeElements(root, selector)
+    : findElements(root, selector);
 }

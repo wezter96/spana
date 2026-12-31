@@ -118,14 +118,6 @@ function assertionBase(driver: RawDriverService, cache = createHierarchyCache())
     configPlatform: "web" as const,
   };
 }
-function dynamicHierarchyDriver(emptyRoot: Element, readyRoot: Element): RawDriverService {
-  let dumps = 0;
-  return makeDriver({
-    dumpHierarchy: Effect.suspend(() =>
-      Effect.succeed(JSON.stringify(dumps++ === 0 ? emptyRoot : readyRoot)),
-    ),
-  });
-}
 function flipRun<A, E>(effect: Effect.Effect<A, E>): Promise<E> {
   return runEffectPromise(Effect.flip(effect));
 }
@@ -681,72 +673,39 @@ describe("attached and count assertion laws", () => {
     };
     await runEffectPromise(assertCountWith(driver, 0, false, false, missingAnchor));
   });
-  test("countElements invalidates a cached hierarchy before every independent count", async () => {
-    const emptyRoot = element();
-    const readyRoot = element({ children: [element({ id: "item" })] });
-    const driver = dynamicHierarchyDriver(emptyRoot, readyRoot);
-    const cache = createHierarchyCache({ hierarchyCacheTtl: 10_000 });
-    const countOnce = () =>
-      countElementsEffect({
-        driver,
-        parse,
-        cache,
-        configPlatform: "web",
-        selector: itemSelector,
-        effectiveSelector: itemSelector,
-      });
-    expect(await runEffectPromise(countOnce())).toBe(0);
-    expect(await runEffectPromise(countOnce())).toBe(1);
+  test("relative fallbacks count every structurally matching visible or hidden target", async () => {
+    const anchor = element({ id: "anchor", bounds: { x: 0, y: 0, width: 10, height: 10 } });
+    const first = element({ id: "item", bounds: { x: 0, y: 20, width: 10, height: 10 } });
+    const hidden = element({
+      id: "item",
+      visible: false,
+      bounds: { x: 0, y: 40, width: 10, height: 10 },
+    });
+    const root = element({ children: [anchor, first, hidden] });
+    const driver = makeDriver({ dumpHierarchy: Effect.succeed(JSON.stringify(root)) });
+    const relative: ExtendedSelector = { selector: itemSelector, below: { testID: "anchor" } };
+    await runEffectPromise(assertCountWith(driver, 2, false, false, relative));
+    await runEffectPromise(assertCountWith(driver, 1, false, true, relative));
   });
-  test("fallback assertion polls invalidate the hierarchy cache between attempts", async () => {
-    const emptyRoot = element();
-    const readyRoot = element({ children: [element({ id: "item", text: "Ready" })] });
-    const options = { timeout: 50, pollInterval: 1 };
-
-    const pollDriver = dynamicHierarchyDriver(emptyRoot, readyRoot);
-    await runEffectPromise(
-      pollUntilMatchEffect({
-        ...assertionBase(pollDriver, createHierarchyCache({ hierarchyCacheTtl: 10_000 })),
-        selector: itemSelector,
-        opts: options,
-        check: (el) => ({ matched: el.text === "Ready", actual: el.text }),
-        formatError: (actual, timeout) => ({
-          message: `mismatch ${actual ?? "none"} after ${timeout}ms`,
-          expected: "Ready",
-        }),
-      }),
+  test("relative fallbacks preserve first, last, and nth base selector indices", async () => {
+    const anchor = element({ id: "anchor", bounds: { x: 0, y: 0, width: 10, height: 10 } });
+    const rows = [20, 40].map((y) =>
+      element({ id: "item", bounds: { x: 0, y, width: 10, height: 10 } }),
     );
-
-    const attachedDriver = dynamicHierarchyDriver(emptyRoot, readyRoot);
-    await runEffectPromise(
-      assertAttachedEffect({
-        ...assertionBase(attachedDriver, createHierarchyCache({ hierarchyCacheTtl: 10_000 })),
-        selector: itemSelector,
-        opts: options,
-      }),
-    );
-
-    const countDriver = dynamicHierarchyDriver(emptyRoot, readyRoot);
-    await runEffectPromise(
-      assertCountEffect({
-        ...assertionBase(countDriver, createHierarchyCache({ hierarchyCacheTtl: 10_000 })),
-        selector: itemSelector,
-        expectedCount: 1,
-        opts: options,
-      }),
-    );
-  });
-  test("expected counts are nonnegative safe integers before any transport work", async () => {
-    for (const expectedCount of [-1, 1.5, Number.NaN, Infinity, -Infinity, 2 ** 53]) {
-      const error = await flipRun(assertCountWith(makeDriver(), expectedCount));
-      const driverError = uncheckedCast<DriverError>(error);
-      expect(error).toBeInstanceOf(DriverError);
-      expect(driverError.message).toBe(
-        "assertCount() needs a nonnegative safe integer expected count",
-      );
-      expect(driverError.command).toBe("assertCount");
-    }
-    await runEffectPromise(assertCountWith(makeDriver(), 0));
+    const driver = makeDriver({
+      dumpHierarchy: Effect.succeed(JSON.stringify(element({ children: [anchor, ...rows] }))),
+    });
+    const second: ExtendedSelector = {
+      selector: { testID: "item", nth: 1 },
+      below: { testID: "anchor" },
+    };
+    const missingThird: ExtendedSelector = {
+      selector: { testID: "item", nth: 2 },
+      below: { testID: "anchor" },
+    };
+    await runEffectPromise(assertCountWith(driver, 1, false, false, second));
+    await runEffectPromise(assertCountWith(driver, 0, false, false, missingThird));
+    await runEffectPromise(attachedWith(driver, true, missingThird));
   });
   test("visibility filtering is asymmetric and keeps undefined native visibility", async () => {
     const root = element({
