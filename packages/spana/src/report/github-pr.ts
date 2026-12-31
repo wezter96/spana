@@ -3,13 +3,7 @@ import { appendFileSync, mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { FlowResult, Reporter, RunSummary } from "./types.js";
 
-function escapeHtml(value: string): string {
-  return value
-    .replaceAll("&", "&amp;")
-    .replaceAll("<", "&lt;")
-    .replaceAll(">", "&gt;")
-    .replaceAll('"', "&quot;");
-}
+const MARKDOWN_PUNCTUATION = new Set("!\"#$%&'()*+,-./:;<=>?@[\\]^_`{|}~");
 
 function stripControlSequences(value: string): string {
   let output = "";
@@ -42,7 +36,11 @@ function stripControlSequences(value: string): string {
 }
 
 function inlineMarkdownText(value: string): string {
-  return escapeHtml(stripControlSequences(value));
+  let output = "";
+  for (const char of stripControlSequences(value)) {
+    output += MARKDOWN_PUNCTUATION.has(char) ? `&#${char.charCodeAt(0)};` : char;
+  }
+  return output;
 }
 
 function codeFenceFor(value: string): string {

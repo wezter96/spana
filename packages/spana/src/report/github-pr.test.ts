@@ -65,7 +65,7 @@ describe("GitHub PR reporter, inline failure diagnostics, and layout-tolerant sc
 
     const md = formatGitHubPrMarkdown(summary, ["decision kept 2 of 20 flows, left out 18"]);
     expect(md).toContain("Spana E2E — 1 flow(s) failed");
-    expect(md).toContain("decision kept 2 of 20 flows, left out 18");
+    expect(md).toContain("decision kept 2 of 20 flows&#44; left out 18");
     expect(md).toContain("Element not found: pay-btn");
 
     const reporter = createGitHubPrReporter({
@@ -104,12 +104,14 @@ describe("GitHub PR reporter, inline failure diagnostics, and layout-tolerant sc
       ],
     });
 
-    expect(md).toContain("checkout &lt;/summary&gt;&lt;img src=x onerror=alert(1)&gt;");
+    expect(md).toContain(
+      "checkout &#60;&#47;summary&#62;&#60;img src&#61;x onerror&#61;alert&#40;1&#41;&#62;",
+    );
     expect(md).toContain(
       ["````", "before", "```", "<script>alert(1)</script>", "after", "````"].join("\n"),
     );
     expect(md).toContain(
-      "**Suggestion:** Use &quot;quotes&quot; &amp; &lt;img src=x onerror=alert(2)&gt;",
+      "**Suggestion:** Use &#34;quotes&#34; &#38; &#60;img src&#61;x onerror&#61;alert&#40;2&#41;&#62;",
     );
     expect(md).not.toContain("\u001b");
     expect(md).not.toContain("Stryker was here");
@@ -140,6 +142,40 @@ describe("GitHub PR reporter, inline failure diagnostics, and layout-tolerant sc
     expect(ansiMd).not.toContain("Stryker was here");
     expect(ansiMd).not.toContain("\u001b");
     expect(ansiMd).not.toContain("\u0007");
+  });
+
+  test("encodes markdown punctuation in contributor text without corrupting snippets", () => {
+    const md = formatGitHubPrMarkdown(
+      {
+        total: 1,
+        passed: 0,
+        failed: 1,
+        skipped: 0,
+        flaky: 0,
+        durationMs: 1,
+        platforms: ["web" as const],
+        results: [
+          {
+            name: "snippet",
+            platform: "web" as const,
+            status: "failed" as const,
+            durationMs: 1,
+            steps: [],
+            error: {
+              message: "boom",
+              category: "unknown" as const,
+              suggestion: 'Use `{ direction: "up" }`.',
+            },
+          },
+        ],
+      },
+      ["[opening](https://evil.example)"],
+    );
+
+    expect(md).not.toContain("[opening](");
+    expect(md).toContain("&#91;opening&#93;");
+    expect(md).toContain("Use &#96;&#123; direction&#58; &#34;up&#34; &#125;&#96;&#46;");
+    expect(md).not.toContain("&quot;");
   });
 
   test("strips ANSI escape and control character boundaries exactly", () => {
