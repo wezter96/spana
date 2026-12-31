@@ -668,14 +668,18 @@ describe("attached and count assertion laws", () => {
       visible: false,
       bounds: { x: 0, y: 0, width: 0, height: 0 },
     });
+    const roundedVisible = element({
+      id: "item",
+      bounds: { x: 0, y: 0, width: 0, height: 0 },
+    });
     const offscreen = element({ id: "item", bounds: { x: 0, y: -20, width: 10, height: 10 } });
     const driver = makeDriver({
       dumpHierarchy: Effect.succeed(
-        JSON.stringify(element({ children: [anchor, unlaidOut, offscreen] })),
+        JSON.stringify(element({ children: [anchor, unlaidOut, roundedVisible, offscreen] })),
       ),
     });
     const above: ExtendedSelector = { selector: itemSelector, above: { testID: "anchor" } };
-    await runEffectPromise(assertCountWith(driver, 1, false, false, above));
+    await runEffectPromise(assertCountWith(driver, 2, false, false, above));
   });
   test("relative fallbacks preserve first, last, and nth base selector indices", async () => {
     const anchor = element({ id: "anchor", bounds: { x: 0, y: 0, width: 10, height: 10 } });

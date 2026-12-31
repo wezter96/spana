@@ -821,11 +821,14 @@ function applyChildOfConstraint(
 
 function hasLayoutGeometry(element: Element): boolean {
   const bounds = element.bounds;
-  return (
-    [bounds.x, bounds.y, bounds.width, bounds.height].every(Number.isFinite) &&
-    bounds.width > 0 &&
-    bounds.height > 0
-  );
+  if (
+    ![bounds.x, bounds.y, bounds.width, bounds.height].every(Number.isFinite) ||
+    bounds.width < 0 ||
+    bounds.height < 0
+  ) {
+    return false;
+  }
+  return element.visible === true || (bounds.width > 0 && bounds.height > 0);
 }
 
 function resolveRelativeElements(
