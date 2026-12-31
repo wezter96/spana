@@ -77,7 +77,7 @@ interface WorkerCliArgsInput {
 
 function buildWorkerFilterArgs(input: WorkerCliArgsInput): string[] {
   return [
-    ...ifTruthyItems(input.tags, (tags) => tags.flatMap((t) => ["--tag", t])),
+    ...ifTruthyItems(input.tags, (tags) => ["--tag", tags.join(",")]),
     ...ifTruthyItems(input.grep, (g) => ["--grep", g]),
     ...ifTruthyItems(input.grepInvert, (g) => ["--grep-invert", g]),
     ...ifTruthyItems(input.changedSince, (v) => ["--changed-since", v]),
