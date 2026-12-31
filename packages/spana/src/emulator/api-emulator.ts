@@ -143,9 +143,13 @@ function sqliteTableKey(table: string): string {
   return table.replaceAll(/[A-Z]/g, (char) => char.toLowerCase());
 }
 
-function resourceBasePath(name: string, spec: EmulatorResourceSpec): string {
-  const trimmed = (spec.path ?? `/api/${name}`).replaceAll(/\/+/g, "/").replace(/\/+$/, "");
+function normalizeRoutePath(path: string): string {
+  const trimmed = path.replaceAll(/\/+/g, "/").replace(/\/+$/, "");
   return trimmed === "" ? "/" : trimmed;
+}
+
+function resourceBasePath(name: string, spec: EmulatorResourceSpec): string {
+  return normalizeRoutePath(spec.path ?? `/api/${name}`);
 }
 
 function ownedResourceSpec(
@@ -463,7 +467,7 @@ export function createApiEmulator(options: ApiEmulatorOptions = {}): ApiEmulator
     const table = tableNameFor(name);
     const pk = spec.primaryKey ?? "id";
 
-    if (req.path === basePath) {
+    if (normalizeRoutePath(req.path) === basePath) {
       if (req.method === "GET") {
         const denied = checkPermission(spec.permissions?.list, "list", req.actor, req);
         if (denied) return jsonResponse(denied.status, { error: denied.error });
