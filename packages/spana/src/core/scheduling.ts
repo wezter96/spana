@@ -149,6 +149,11 @@ export class ScheduleLocks {
     return new Promise((resolve) => this.listeners.push(resolve));
   }
 
+  /** Wake waiters whose scheduler was closed or drained. */
+  wake(): void {
+    this.notify();
+  }
+
   private notify(): void {
     const listeners = this.listeners;
     this.listeners = [];
@@ -349,12 +354,14 @@ export function createWorkScheduler<T>(
     takeRemaining() {
       const taken = pending.splice(0).map((p) => p.unit);
       locks.setDemand(owner, false);
+      locks.wake();
       return taken;
     },
     remaining: () => pending.length,
     close() {
       closed = true;
       locks.setDemand(owner, false);
+      locks.wake();
     },
   };
 }
