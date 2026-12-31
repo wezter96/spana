@@ -119,8 +119,9 @@ function cacheControlLifetimeMs(cc: Map<string, string | true>, age: number): nu
 function expiresLifetimeMs(h: HeaderBag, now: number, ageSeconds: number): number {
   if (h["expires"] === undefined) return 0;
   const exp = Date.parse(h["expires"]);
-  const hasDate = h["date"] !== undefined;
-  const date = hasDate ? Date.parse(h["date"]) : now;
+  const rawDate = h["date"];
+  const hasDate = rawDate !== undefined;
+  const date = hasDate ? Date.parse(rawDate) : now;
   if (!Number.isFinite(exp) || !Number.isFinite(date)) return 0;
   const freshnessStart = hasDate ? date + ageSeconds * 1000 : date;
   return exp > freshnessStart ? exp - freshnessStart : 0;
