@@ -211,14 +211,14 @@ describe("createCdpProfiler", () => {
     expect(await rejectionOf(profiler.stop())).toBe("CDP profiler was not started");
   });
 
-  test("CPU metrics present on only one side still bound the measurement", async () => {
+  test("CPU metrics missing on either side are unavailable rather than fabricated", async () => {
     const disappearing = cdpHarness(
       { deltas: [], span: 0, longTasks: [], heap: 0 },
       { ScriptDuration: 2 },
       {},
     );
     await disappearing.profiler.start();
-    expect((await disappearing.profiler.stop()).cpu?.totalCpuMs).toBe(0);
+    expect((await disappearing.profiler.stop()).cpu?.totalCpuMs).toBeUndefined();
 
     const appearing = cdpHarness(
       { deltas: [], span: 0, longTasks: [], heap: 0 },
@@ -226,7 +226,7 @@ describe("createCdpProfiler", () => {
       { ScriptDuration: 0.25 },
     );
     await appearing.profiler.start();
-    expect((await appearing.profiler.stop()).cpu?.totalCpuMs).toBe(250);
+    expect((await appearing.profiler.stop()).cpu?.totalCpuMs).toBeUndefined();
   });
 
   test("malformed CDP metric envelopes and entries are ignored fail-closed", async () => {

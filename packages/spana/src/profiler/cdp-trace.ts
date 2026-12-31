@@ -140,7 +140,7 @@ export function createCdpProfiler(options: CdpProfilerOptions): Profiler {
       let cpuSeconds = 0;
       let hasCpuMetrics = false;
       for (const key of CPU_METRICS) {
-        if (!after.has(key) && !before.has(key)) continue;
+        if (!after.has(key) || !before.has(key)) continue;
         hasCpuMetrics = true;
         cpuSeconds += Math.max(0, (after.get(key) ?? 0) - (before.get(key) ?? 0));
       }
