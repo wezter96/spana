@@ -344,7 +344,7 @@ export function createRedactor(config?: RedactorConfig): Redactor {
     return { redact: (input) => input, addSecret: () => {} };
   }
 
-  const literalSecrets = new Set<string>(config?.literals ?? []);
+  const literalSecrets = new Set<string>((config?.literals ?? []).filter((s) => s.length > 0));
   const customPatterns = config?.patterns ?? [];
 
   // Auto-detect secrets from environment variables
@@ -399,11 +399,21 @@ export function createRedactor(config?: RedactorConfig): Redactor {
   return {
     redact,
     addSecret(secret: string, force?: boolean) {
-      if (force || secret.length >= 8) {
+      if (secret.length > 0 && (force || secret.length >= 8)) {
         literalSecrets.add(secret);
       }
     },
   };
+}
+
+/** Register the exact credential bytes plus their decoded form when valid. */
+function registerUrlCredential(redactor: Redactor, credential: string): void {
+  redactor.addSecret(credential, true);
+  try {
+    redactor.addSecret(decodeURIComponent(credential), true);
+  } catch {
+    // Malformed percent escapes are still exact credential bytes in the URL.
+  }
 }
 
 /** Extract credentials from an Appium URL and register them for redaction. */
@@ -411,8 +421,8 @@ export function registerUrlSecrets(redactor: Redactor, url: string): void {
   try {
     const parsed = new URL(url);
     // URL credentials are always sensitive regardless of length
-    if (parsed.username) redactor.addSecret(decodeURIComponent(parsed.username), true);
-    if (parsed.password) redactor.addSecret(decodeURIComponent(parsed.password), true);
+    registerUrlCredential(redactor, parsed.username);
+    registerUrlCredential(redactor, parsed.password);
   } catch {
     // Not a valid URL — nothing to redact
   }
