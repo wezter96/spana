@@ -4,6 +4,7 @@ import * as path from "node:path";
 import { publicProcedure } from "../procedures.js";
 import { RecordingSessionStore, type RecordingSession } from "../recording-session.js";
 import type { Direction } from "../../smart/coordinator.js";
+import type { ProvConfig } from "../../schemas/config.js";
 import { generateFlowCode } from "../../core/flow-generator.js";
 import { getOrCreateSession } from "./inspector.js";
 
@@ -44,6 +45,8 @@ const executeParamsSchema = z.object({
   text: z.string().optional(),
   key: z.string().optional(),
   direction: directionSchema.optional(),
+  x: z.number().optional(),
+  y: z.number().optional(),
 });
 
 type RecordedActionType = z.infer<typeof actionTypeEnum>;
@@ -55,6 +58,19 @@ interface ActionExecutionInput {
   agentSession: InspectorAgentSession;
   selector: RecordedSelector | undefined;
   params: ExecuteParams;
+}
+
+function selectorWithPointFallback(
+  selector: RecordedSelector | undefined,
+  params: Record<string, unknown>,
+): RecordedSelector | undefined {
+  if (selector !== undefined) return selector;
+  const x = params["x"];
+  const y = params["y"];
+  if (typeof x === "number" && typeof y === "number" && Number.isFinite(x) && Number.isFinite(y)) {
+    return { point: { x, y } };
+  }
+  return undefined;
 }
 
 type ActionExecutor = (ctx: ActionExecutionInput) => Promise<void>;
@@ -92,6 +108,38 @@ const ACTION_EXECUTORS: Record<RecordedActionType, ActionExecutor> = {
   "expect.toHaveText": noopAction,
 };
 
+export interface RecordedActionExecutionInput {
+  readonly platform: z.infer<typeof platformEnum>;
+  readonly deviceId?: string | undefined;
+  readonly actionType: RecordedActionType;
+  readonly selector?: RecordedSelector | undefined;
+  readonly params?: Record<string, unknown> | undefined;
+}
+
+type ConnectSession = typeof getOrCreateSession;
+
+export async function executeRecordedAction(
+  input: RecordedActionExecutionInput,
+  config: ProvConfig,
+  connectSession: ConnectSession = getOrCreateSession,
+): Promise<{ selectorAlternatives: Awaited<ReturnType<InspectorAgentSession["selectors"]>> }> {
+  const parsedParams = executeParamsSchema.safeParse(input.params ?? {});
+  if (!parsedParams.success) {
+    throw new Error(`Invalid executeAction params: ${parsedParams.error.issues[0]?.message}`);
+  }
+  const params: ExecuteParams = parsedParams.data;
+  const agentSession = await connectSession(input.platform, config, input.deviceId);
+
+  await ACTION_EXECUTORS[input.actionType]({
+    agentSession,
+    selector: selectorWithPointFallback(input.selector, input.params ?? {}),
+    params,
+  });
+
+  const selectorAlternatives = await agentSession.selectors();
+  return { selectorAlternatives };
+}
+
 export const recordingRouter = {
   start: publicProcedure
     .input(
@@ -124,7 +172,11 @@ export const recordingRouter = {
       }),
     )
     .handler(async ({ input }) => {
-      const action = store.addAction(input.sessionId, input.action);
+      const selector = selectorWithPointFallback(input.action.selector, input.action.params);
+      const action = store.addAction(input.sessionId, {
+        ...input.action,
+        ...(selector === undefined ? {} : { selector }),
+      });
       if (!action) throw new Error(`Session not found: ${input.sessionId}`);
       return { actionId: action.id };
     }),
@@ -153,7 +205,9 @@ export const recordingRouter = {
       }),
     )
     .handler(async ({ input }) => {
-      store.updateSelector(input.sessionId, input.actionId, input.selector);
+      if (!store.updateSelector(input.sessionId, input.actionId, input.selector)) {
+        throw new Error(`Session or action not found: ${input.sessionId}/${input.actionId}`);
+      }
     }),
 
   getSession: publicProcedure
@@ -206,17 +260,7 @@ export const recordingRouter = {
       }),
     )
     .handler(async ({ input, context }) => {
-      const agentSession = await getOrCreateSession(input.platform, context.config, input.deviceId);
-      const parsedParams = executeParamsSchema.safeParse(input.params ?? {});
-      const params: ExecuteParams = parsedParams.success ? parsedParams.data : {};
-
-      await ACTION_EXECUTORS[input.actionType]({
-        agentSession,
-        selector: input.selector,
-        params,
-      });
-
-      const selectorAlternatives = await agentSession.selectors();
-      return { selectorAlternatives };
+      if (!store.get(input.sessionId)) throw new Error(`Session not found: ${input.sessionId}`);
+      return executeRecordedAction(input, context.config);
     }),
 };
