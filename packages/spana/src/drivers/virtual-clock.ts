@@ -408,18 +408,30 @@ function persistClockState(driver: ClockDriver, state: ClockState): Promise<void
 }
 
 /** Install or reconfigure the clock in the open page and in every page the flow opens later. */
+function isClockState(value: ClockState | null | undefined): value is ClockState {
+  return Boolean(
+    value &&
+    Number.isFinite(value.now) &&
+    Number.isFinite(value.offsetMs) &&
+    (value.mode === "running" || value.mode === "fixed" || value.mode === "paused"),
+  );
+}
+
 export async function setClock(
   driver: ClockDriver,
   ms: number | undefined,
   mode: ClockMode,
 ): Promise<void> {
+  if (ms !== undefined && !Number.isFinite(ms)) {
+    throw new TypeError(`clock time must be finite, got ${ms}`);
+  }
   const start: ClockStart =
     ms !== undefined ? { ms } : mode === "running" ? { offsetMs: 0 } : { ms: Date.now() };
   const script = buildClockScript(start, mode, ++clockVersion);
   const state = await runEffectPromise(
     driver.evaluate<ClockState | null | undefined>(script),
   ).catch(() => null);
-  if (state && typeof state.offsetMs === "number") await persistClockState(driver, state);
+  if (isClockState(state)) await persistClockState(driver, state);
   else await persistClockScript(driver, script);
 }
 
@@ -437,13 +449,18 @@ export async function callClock<T>(driver: ClockDriver, method: string, call: st
     ),
   );
   const moved =
-    after.mode === "running" ? after.offsetMs !== before.offsetMs : after.now !== before.now;
+    isClockState(before) &&
+    isClockState(after) &&
+    (after.mode === "running" ? after.offsetMs !== before.offsetMs : after.now !== before.now);
   if (moved) await persistClockState(driver, after);
   return result;
 }
 
 /** Advance `count` frames of 16 ms, or that many real ones on a page without the clock. */
 export async function advanceFrames(driver: ClockDriver, count: number): Promise<void> {
+  if (!Number.isSafeInteger(count) || count < 0) {
+    throw new TypeError(`frame count must be a non-negative safe integer, got ${count}`);
+  }
   const state = await runEffectPromise(
     driver.evaluate<ClockState | null | undefined>(
       `(async () => {
@@ -456,7 +473,7 @@ export async function advanceFrames(driver: ClockDriver, count: number): Promise
       })()`,
     ),
   );
-  if (state) await persistClockState(driver, state);
+  if (isClockState(state)) await persistClockState(driver, state);
 }
 
 /** The `callClock` call behind `fastForwardIdle()` and `flushTimers()`. */
@@ -481,7 +498,7 @@ export async function resumeClock(driver: ClockDriver): Promise<void> {
       `(() => { const clock = window.__spanaClock; return !clock || clock.resume() ? null : clock.state(); })()`,
     ),
   ).catch(() => null);
-  if (state) await persistClockState(driver, state);
+  if (isClockState(state)) await persistClockState(driver, state);
   else await persistClockScript(driver, null);
 }
 
@@ -545,6 +562,6 @@ export async function advanceRunningClock(
       })()`,
     ),
   ).catch(() => null); // A timer opened another page: there is nothing left to skip here.
-  if (state) await persistClockState(driver, state);
-  return Boolean(state);
+  if (isClockState(state)) await persistClockState(driver, state);
+  return isClockState(state);
 }
