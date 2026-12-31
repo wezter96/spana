@@ -86,7 +86,6 @@ export function buildHydratedResetScript(customReset?: string): string {
 }
 
 export function extractHttpOrigin(url: string): string | null {
-  if (!url.startsWith("http://") && !url.startsWith("https://")) return null;
   const parsed = URL.parse(url);
   if (!parsed) return null;
   return parsed.protocol === "http:" || parsed.protocol === "https:" ? parsed.origin : null;
@@ -138,9 +137,13 @@ export interface PlaywrightFulfillOptions {
 }
 
 export function buildMockResponse(response: BrowserMockResponse): PlaywrightFulfillOptions {
-  if (response.body !== undefined && response.json !== undefined) {
+  const bodyForms =
+    Number(response.body !== undefined) +
+    Number(response.bodyBase64 !== undefined) +
+    Number(response.json !== undefined);
+  if (bodyForms > 1) {
     throw new DriverError({
-      message: "mockNetwork() response cannot include both body and json.",
+      message: "mockNetwork() response cannot include multiple body forms.",
     });
   }
 
@@ -196,7 +199,7 @@ export function toHarQueryString(url: string): BrowserHARHeader[] {
 }
 
 export function timingDuration(start: number, end: number): number {
-  if (start < 0 || end < 0 || end < start) {
+  if (start < 0 || end < start) {
     return -1;
   }
 
