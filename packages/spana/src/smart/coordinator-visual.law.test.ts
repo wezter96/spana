@@ -806,22 +806,27 @@ describe("screenshot assertion laws", () => {
 
   test("review artifacts use the documented default output directory", async () => {
     const dir = testDir();
+    const flowName = `Default Output ${dir}`;
+    const safeFlowName = flowName
+      .toLowerCase()
+      .replaceAll(/[^a-z0-9]+/g, "-")
+      .replaceAll(/^-|-$/g, "");
     const outputRoot = join(process.cwd(), "spana-output");
     const outputRootExisted = existsSync(outputRoot);
-    const relativeArtifact = join("spana-output", "default-output-web-shot-actual.png");
+    const relativeArtifact = join("spana-output", `${safeFlowName}-web-shot-actual.png`);
     const artifact = join(process.cwd(), relativeArtifact);
-    rmSync(artifact, { force: true });
+    expect(existsSync(artifact)).toBe(false);
     try {
       const error = await flipRun(
         shot(
           imageDriver(png(2, 2)),
           dir,
           { baselinesDir: dir },
-          { configOutputDir: undefined, flowName: "Default Output" },
+          { configOutputDir: undefined, flowName },
         ),
       );
       expect(error.message).toContain(`Wrote the actual to ${relativeArtifact}`);
-      expect(existsSync(artifact)).toBe(true);
+      expect(readFileSync(artifact).equals(png(2, 2))).toBe(true);
     } finally {
       rmSync(artifact, { force: true });
       if (!outputRootExisted) rmSync(outputRoot, { recursive: true, force: true });
