@@ -24,14 +24,33 @@ export interface FlatElement {
 
 /** Flatten an Element tree into a list with depth and path info. */
 export function flattenTree(root: Element, depth = 0, path: number[] = []): FlatElement[] {
+  interface Frame {
+    element: Element;
+    depth: number;
+    path: number[];
+    nextIndex: number;
+  }
+
   const result: FlatElement[] = [{ element: root, depth, path }];
-  if (root.children) {
-    for (let i = 0; i < root.children.length; i++) {
-      const child = root.children[i];
-      if (child) {
-        result.push(...flattenTree(child, depth + 1, [...path, i]));
-      }
+  const stack: Frame[] = [{ element: root, depth, path, nextIndex: 0 }];
+  const active = new Set<Element>();
+  for (;;) {
+    const frame = stack.at(-1);
+    if (!frame) break;
+    const childIndex = frame.nextIndex;
+    const child = frame.element.children?.[childIndex];
+    if (child === undefined) {
+      active.delete(frame.element);
+      stack.pop();
+      continue;
     }
+    frame.nextIndex++;
+    if (active.has(child)) throw new TypeError("Element tree contains a cycle");
+    const childPath = [...frame.path, childIndex];
+    const childDepth = frame.depth + 1;
+    result.push({ element: child, depth: childDepth, path: childPath });
+    active.add(child);
+    stack.push({ element: child, depth: childDepth, path: childPath, nextIndex: 0 });
   }
   return result;
 }
