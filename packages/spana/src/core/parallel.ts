@@ -514,6 +514,7 @@ function summarizeParallelResult(
 }
 
 export async function runParallel(config: ParallelRunnerConfig): Promise<ParallelResult> {
+  if (config.workers.length === 0) throw new Error("runParallel requires at least one worker");
   const focusedFlows = focusFlows(config.flows);
   const hasRemoteQueue = Boolean(config.claimNextWorkUnit || config.claimNextFlow);
   // Group serial suites into indivisible work units BEFORE sorting by duration hints (2.5)
