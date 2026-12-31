@@ -60,18 +60,28 @@ function formatSimctlRuntime(runtime: string): string {
   return runtime.replace("com.apple.CoreSimulator.SimRuntime.", "").replaceAll("-", ".");
 }
 
+function isWellFormedDeviceId(value: string | undefined): value is string {
+  return typeof value === "string" && value.length > 0 && value.trim() === value;
+}
+
 function mapSimctlRuntimeDevices(
   runtime: string,
   devices: readonly SimctlDeviceEntry[],
 ): IOSSimulator[] {
   const runtimeName = formatSimctlRuntime(runtime);
-  return devices.map((device) => ({
-    udid: device.udid ?? "",
-    name: device.name ?? "",
-    state: device.state ?? "",
-    runtime: runtimeName,
-    isAvailable: device.isAvailable ?? true,
-  }));
+  return devices.flatMap((device) =>
+    isWellFormedDeviceId(device.udid)
+      ? [
+          {
+            udid: device.udid,
+            name: device.name ?? "",
+            state: device.state ?? "",
+            runtime: runtimeName,
+            isAvailable: device.isAvailable ?? true,
+          },
+        ]
+      : [],
+  );
 }
 
 /** Parse `xcrun simctl list devices -j` output, optionally filtering by runtime prefix (e.g. `"tvOS"`). */
@@ -397,8 +407,10 @@ function toPhysicalDevice(device: DevicectlDeviceEntry): IOSPhysicalDevice | nul
     return null;
   }
 
+  const udid = device.hardwareProperties?.udid ?? device.identifier;
+  if (!isWellFormedDeviceId(udid)) return null;
   return {
-    udid: device.hardwareProperties?.udid ?? device.identifier ?? "",
+    udid,
     name: device.deviceProperties?.name ?? "Unknown",
     connectionType: transport === "wired" ? "USB" : transport,
   };
@@ -571,7 +583,16 @@ export function firstIOSPhysicalDevice(): IOSPhysicalDevice | null {
  *
  * @returns A cleanup function to kill the iproxy process.
  */
+function assertValidNetworkPort(value: number, label: string): void {
+  if (!Number.isInteger(value) || value < 1 || value > 65_535) {
+    throw new RangeError(`${label} must be an integer between 1 and 65535 (got ${value})`);
+  }
+}
+
 export function startIproxy(udid: string, localPort: number, devicePort: number) {
+  if (!udid.trim()) throw new RangeError("iOS device UDID must not be empty");
+  assertValidNetworkPort(localPort, "iproxy localPort");
+  assertValidNetworkPort(devicePort, "iproxy devicePort");
   // Check iproxy is available
   try {
     execFileSync("which", ["iproxy"], { stdio: "ignore" });
@@ -714,6 +735,12 @@ export function pfctlSetOffline(enable: boolean): void {
  * Configures bandwidth and delay for all outbound traffic.
  */
 export function pfctlSetThrottle(throughputKbps: number, delayMs: number): void {
+  if (!Number.isFinite(throughputKbps) || throughputKbps <= 0) {
+    throw new RangeError(`throughputKbps must be a finite positive number (got ${throughputKbps})`);
+  }
+  if (!Number.isFinite(delayMs) || delayMs < 0) {
+    throw new RangeError(`delayMs must be a finite non-negative number (got ${delayMs})`);
+  }
   execFileSync(
     "sudo",
     ["dnctl", "pipe", "1", "config", "bw", `${throughputKbps}Kbit/s`, "delay", `${delayMs}ms`],
