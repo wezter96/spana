@@ -168,8 +168,8 @@ function invalidateStepModulesForReload(reloadKey: string): void {
 }
 
 async function importReloadedStepFile(absolute: string, reloadKey: string): Promise<unknown> {
+  invalidateStepModulesForReload(reloadKey);
   if (typeof Bun !== "undefined") {
-    invalidateStepModulesForReload(reloadKey);
     return import(absolute);
   }
 
