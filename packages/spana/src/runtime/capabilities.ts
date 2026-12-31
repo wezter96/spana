@@ -24,7 +24,10 @@ function isJsonObject(value: Schema.Json): value is Schema.JsonObject {
 
 function parseJsonCapabilities(raw: string): CapabilityRecord {
   const parsed = Schema.decodeSync(CapabilitiesJsonSchema)(raw);
-  return isJsonObject(parsed) ? parsed : {};
+  if (!isJsonObject(parsed)) {
+    throw new TypeError("capabilities JSON must be an object");
+  }
+  return parsed;
 }
 
 function selectPlatformCapabilities(

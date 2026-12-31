@@ -200,4 +200,35 @@ describe("resolveCapabilities", () => {
   test("throws on malformed --caps-json", async () => {
     await rejectionOf(resolveCapabilities({}, { capsJson: "{bad json" }));
   });
+  test("rejects valid JSON capabilities that are not objects", async () => {
+    for (const raw of ["[]", "null", '"text"', "1", "true"]) {
+      expect(await rejectionOf(resolveCapabilities({}, { capsJson: raw }))).toContain(
+        "capabilities JSON must be an object",
+      );
+    }
+  });
+
+  test("selects android platform capabilities exactly and ignores them for non-mobile platforms", async () => {
+    const config = {
+      platformCapabilities: {
+        android: { "appium:automationName": "UiAutomator2" },
+        ios: { "appium:automationName": "XCUITest" },
+      },
+    };
+
+    expect(await resolveCapabilities(config, { platform: "android" })).toEqual({
+      "appium:automationName": "UiAutomator2",
+    });
+    expect(await resolveCapabilities(config, { platform: "ios" })).toEqual({
+      "appium:automationName": "XCUITest",
+    });
+    expect(await resolveCapabilities(config, { platform: "web" })).toEqual({});
+    expect(await resolveCapabilities(config, {})).toEqual({});
+  });
+
+  test("ignores launch device state for non-mobile platforms and tolerates omitted device state", async () => {
+    const launchOptions = { deviceState: { language: "fr", locale: "fr_CA" } };
+    expect(await resolveCapabilities({}, { platform: "web", launchOptions })).toEqual({});
+    expect(await resolveCapabilities({}, { platform: "ios", launchOptions: {} })).toEqual({});
+  });
 });
