@@ -2,9 +2,10 @@ import { Predicate } from "effect";
 import type { compileFeature as CompileFeatureFn } from "../gherkin/compiler.js";
 import { clearWorldFactory } from "../gherkin/world.js";
 import { ifTruthy } from "./compact.js";
+import { existsSync } from "node:fs";
 import { readdir, readFile, stat } from "node:fs/promises";
 import { createRequire } from "node:module";
-import { join, resolve, sep } from "node:path";
+import { dirname, join, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { isRecord } from "./type-guards.js";
 import type { FlowDefinition, FlowSkipCondition } from "../api/flow.js";
@@ -147,14 +148,29 @@ export interface LoadStepFilesOptions {
 // Bun exposes dynamically imported TS/ESM files in require.cache. Reload through that host cache:
 // ModuleGraph shares parsed dependency code by path, so it cannot pick up edited relative imports.
 const moduleRequire = createRequire(import.meta.url);
-const runtimeRoot = fileURLToPath(new URL("..", import.meta.url));
+
+function findPackageRoot(startDir: string): string {
+  let dir = startDir;
+  for (;;) {
+    if (existsSync(join(dir, "package.json"))) return dir;
+    const parent = dirname(dir);
+    if (parent === dir) return startDir;
+    dir = parent;
+  }
+}
+
+const runtimePackageRoot = findPackageRoot(fileURLToPath(new URL(".", import.meta.url)));
+const runtimeRoots = [
+  join(runtimePackageRoot, "src") + sep,
+  join(runtimePackageRoot, "dist") + sep,
+];
 let invalidatedReloadKey: string | undefined;
 
 function isUserModuleCachePath(path: string): boolean {
   return (
     !path.includes("/node_modules/") &&
     !path.includes("\\node_modules\\") &&
-    !path.startsWith(runtimeRoot)
+    !runtimeRoots.some((root) => path.startsWith(root))
   );
 }
 
