@@ -8,7 +8,7 @@ describe("chromium binary laws", () => {
     const prefix = fc.constantFrom("", "/opt/", "C:\\browsers\\", "nested/");
     fc.assert(
       fc.property(basename, prefix, (name, pathPrefix) => {
-        const expected = /^(chrome-)?headless[-_]shell(\.exe)?$/i.test(name);
+        const expected = /headless[-_]shell(\.exe)?$/i.test(name);
         expect(isHeadlessShellPath(`${pathPrefix}${name}`)).toBe(expected);
       }),
     );

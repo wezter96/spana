@@ -229,10 +229,10 @@ function findCachedChrome(): string | undefined {
   return findSpanaInstalledBrowser("chrome") ?? findPlaywrightCachedChromium();
 }
 
-/** True for a `chrome-headless-shell` (or legacy `headless_shell`) binary path. */
+/** True for a path whose binary name ends like a `chrome-headless-shell` or legacy `headless_shell`. */
 export function isHeadlessShellPath(executablePath: string): boolean {
   const basename = executablePath.split(/[\\/]/).at(-1) ?? executablePath;
-  return /^(chrome-)?headless[-_]shell(\.exe)?$/i.test(basename);
+  return /headless[-_]shell(\.exe)?$/i.test(basename);
 }
 
 /**

@@ -335,8 +335,9 @@ describe("headless shell launch args", () => {
     expect(isHeadlessShellPath("/c/chrome-linux/headless_shell")).toBe(true);
     expect(isHeadlessShellPath("/c/headless-shell-evil")).toBe(false);
     expect(isHeadlessShellPath("/c/chrome-linux64/chrome")).toBe(false);
-    expect(isHeadlessShellPath("/c/notheadless-shell")).toBe(false);
-    expect(isHeadlessShellPath("notheadless-shell")).toBe(false);
+    expect(isHeadlessShellPath("/c/custom-headless-shell")).toBe(true);
+    expect(isHeadlessShellPath("/c/notheadless-shell")).toBe(true);
+    expect(isHeadlessShellPath("notheadless-shell")).toBe(true);
     const shell = buildDirectChromiumLaunchArgs({ userDataDir: "/tmp/x", headlessShell: true });
     expect(shell).toContain("--site-per-process");
     expect(buildDirectChromiumLaunchArgs({ userDataDir: "/tmp/x" })).not.toContain(
