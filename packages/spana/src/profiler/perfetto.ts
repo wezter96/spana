@@ -219,6 +219,12 @@ export function createAndroidProfiler(options: AndroidProfilerOptions): Profiler
           }
           await sleep(100);
         }
+        if (!exited) {
+          exited = await shell("kill", "-0", perfettoPid).then(
+            () => false,
+            () => true,
+          );
+        }
         perfettoPid = undefined;
         if (!exited) {
           warnings.push(

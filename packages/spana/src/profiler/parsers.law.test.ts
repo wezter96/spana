@@ -579,6 +579,41 @@ describe("Android profiler error-path contracts", () => {
     }
   });
 
+  test("a recorder exiting during the final stop wait is still collected", async () => {
+    jest.useFakeTimers();
+    try {
+      let livenessChecks = 0;
+      const profiler = createAndroidProfiler({
+        serial: "s",
+        packageName: "com.app",
+        perfetto: true,
+        outputPath: "/tmp/final-exit.perfetto-trace",
+        exec: async (args) => {
+          const cmd = args.join(" ");
+          if (cmd.includes("perfetto --background")) return "123";
+          if (cmd.endsWith("framestats")) return "Total frames rendered: 1";
+          if (cmd.includes("kill -0")) {
+            livenessChecks++;
+            if (livenessChecks <= 50) return "";
+            throw new Error("process is gone");
+          }
+          return "";
+        },
+      });
+      await profiler.start();
+      const stopping = profiler.stop();
+      for (let elapsed = 0; elapsed < 5_000; elapsed += 100) {
+        for (let tick = 0; tick < 20; tick++) await Promise.resolve();
+        jest.advanceTimersByTime(100);
+      }
+      for (let tick = 0; tick < 20; tick++) await Promise.resolve();
+      const report = await stopping;
+      expect(report.rawTracePath).toBe("/tmp/final-exit.perfetto-trace");
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
   test("missing frames and missing memory become warnings or omissions, never throw", async () => {
     const profiler = createAndroidProfiler({
       serial: "s",
