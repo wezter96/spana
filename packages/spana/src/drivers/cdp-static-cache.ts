@@ -11,8 +11,8 @@
  *  - GET requests for scripts, stylesheets, fonts and images, without Authorization, Range,
  *    or a request that bypasses caches (`Cache-Control: no-cache`/`no-store`, `Pragma: no-cache`,
  *    which is what DevTools' "disable cache" sends);
- *  - 200 responses with explicit freshness of at least a minute (`max-age`/`s-maxage` or a
- *    future `Expires`; `immutable` never creates freshness by itself);
+ *  - 200 responses with explicit freshness of at least a minute (`max-age` or a future
+ *    `Expires`; `immutable` never creates freshness by itself);
  *  - never a response with `Set-Cookie`, `no-store`, `no-cache`, `private`, or a `Vary` on
  *    anything but `Accept-Encoding` (so never `Vary: Cookie` / `Origin`).
  *
@@ -111,9 +111,7 @@ function numericCacheDirective(value: string | true | undefined): number {
 }
 
 function cacheControlLifetimeMs(cc: Map<string, string | true>, age: number): number | undefined {
-  const sMaxAge = numericCacheDirective(cc.get("s-maxage"));
   const maxAge = numericCacheDirective(cc.get("max-age"));
-  if (sMaxAge > 0) return Math.max(0, sMaxAge - age) * 1000;
   if (cc.has("max-age")) return maxAge > 0 ? Math.max(0, maxAge - age) * 1000 : 0;
   return undefined;
 }

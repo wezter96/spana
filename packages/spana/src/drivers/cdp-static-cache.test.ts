@@ -19,7 +19,8 @@ describe("fresh cache warm: what may be reused", () => {
     expect(life({ "Cache-Control": "public, max-age=31536000, immutable" })).toBe(31536000_000);
     expect(life({ "cache-control": "max-age=600" })).toBe(600_000);
     expect(life({ "cache-control": "max-age=600", age: "100" })).toBe(500_000);
-    expect(life({ "cache-control": "s-maxage=60, max-age=0" })).toBe(60_000);
+    expect(life({ "cache-control": "s-maxage=60, max-age=0" })).toBe(0);
+    expect(life({ "cache-control": "s-maxage=120, max-age=30, immutable" })).toBe(30_000);
     expect(
       life({ expires: "Thu, 01 Jan 2026 01:00:00 GMT", date: "Thu, 01 Jan 2026 00:00:00 GMT" }),
     ).toBe(3600_000);
@@ -86,7 +87,7 @@ describe("fresh cache warm: what may be reused", () => {
     expect(life({ "cache-control": "max-age=" })).toBe(0);
     expect(life({ "cache-control": "s-maxage=" })).toBe(0);
     expect(life({ "cache-control": "max-age=600", age: "0" })).toBe(600_000);
-    expect(life({ "cache-control": "s-maxage=60", age: "30" })).toBe(30_000);
+    expect(life({ "cache-control": "s-maxage=60", age: "30" })).toBe(0);
     expect(life({ "cache-control": " max-age = 600 " })).toBe(600_000);
     expect(life({ "cache-control": 'max-age="600' })).toBe(0);
     expect(life({ "cache-control": 'max-age=600"' })).toBe(0);
