@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, jest, test } from "bun:test";
 import * as fc from "fast-check";
 import { rejectionOf } from "../testing/rejection-of.js";
 import {
@@ -539,6 +539,44 @@ describe("Android profiler error-path contracts", () => {
     expect(report.rawTracePath).toBe("/tmp/expired.perfetto-trace");
     await profiler.start();
     await profiler.stop();
+  });
+
+  test("a recorder still alive after the stop wait is not pulled or deleted", async () => {
+    jest.useFakeTimers();
+    try {
+      const seen: string[] = [];
+      const profiler = createAndroidProfiler({
+        serial: "s",
+        packageName: "com.app",
+        perfetto: true,
+        outputPath: "/tmp/live.perfetto-trace",
+        exec: async (args) => {
+          const cmd = args.join(" ");
+          seen.push(cmd);
+          if (cmd.includes("perfetto --background")) return "123";
+          if (cmd.endsWith("framestats")) return "Total frames rendered: 1";
+          if (cmd.includes("kill -0")) return "";
+          return "";
+        },
+      });
+      await profiler.start();
+      const stopping = profiler.stop();
+      for (let elapsed = 0; elapsed < 5_000; elapsed += 100) {
+        for (let tick = 0; tick < 20; tick++) await Promise.resolve();
+        jest.advanceTimersByTime(100);
+      }
+      for (let tick = 0; tick < 20; tick++) await Promise.resolve();
+      const report = await stopping;
+      expect(report.rawTracePath).toBeUndefined();
+      expect(report.warnings).toEqual([
+        "perfetto did not exit within 5s; leaving the incomplete trace on the device",
+        "gfxinfo framestats were unavailable; fps comes from the summary and is 0",
+      ]);
+      expect(seen.some((cmd) => cmd.includes(" pull "))).toBe(false);
+      expect(seen.some((cmd) => cmd.includes("shell rm -f"))).toBe(false);
+    } finally {
+      jest.useRealTimers();
+    }
   });
 
   test("missing frames and missing memory become warnings or omissions, never throw", async () => {

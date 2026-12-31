@@ -207,30 +207,40 @@ export function createAndroidProfiler(options: AndroidProfilerOptions): Profiler
           if (alive) throw error;
         }
         // Perfetto writes the trace on exit; wait (up to 5 s) until the process is gone.
+        let exited = false;
         for (let i = 0; i < 50; i++) {
           const alive = await shell("kill", "-0", perfettoPid).then(
             () => true,
             () => false,
           );
-          if (!alive) break;
+          if (!alive) {
+            exited = true;
+            break;
+          }
           await sleep(100);
         }
         perfettoPid = undefined;
-        const localPath =
-          options.outputPath ??
-          join(tmpdir(), `spana-${packageName}-${startedAtMs}.perfetto-trace`);
-        // A lost trace must not throw away the frames and memory already read.
-        try {
-          await exec(["-s", serial, "pull", devicePath, localPath]);
-          rawTracePath = localPath;
-        } catch (error) {
-          warnings.push(`could not pull the Perfetto trace: ${String(error)}`);
-        }
-        if (rawTracePath) {
+        if (!exited) {
+          warnings.push(
+            "perfetto did not exit within 5s; leaving the incomplete trace on the device",
+          );
+        } else {
+          const localPath =
+            options.outputPath ??
+            join(tmpdir(), `spana-${packageName}-${startedAtMs}.perfetto-trace`);
+          // A lost trace must not throw away the frames and memory already read.
           try {
-            await shell("rm", "-f", devicePath);
+            await exec(["-s", serial, "pull", devicePath, localPath]);
+            rawTracePath = localPath;
           } catch (error) {
-            warnings.push(`could not remove the device Perfetto trace: ${String(error)}`);
+            warnings.push(`could not pull the Perfetto trace: ${String(error)}`);
+          }
+          if (rawTracePath) {
+            try {
+              await shell("rm", "-f", devicePath);
+            } catch (error) {
+              warnings.push(`could not remove the device Perfetto trace: ${String(error)}`);
+            }
           }
         }
       }
