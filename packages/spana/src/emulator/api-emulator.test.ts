@@ -151,6 +151,9 @@ describe("createApiEmulator resources", () => {
         },
       }),
     ).toThrow('Emulator resources "todo-items" and "todo_items" collide in SQLite table storage');
+    expect(() => createApiEmulator({ resources: { Todos: {}, todos: {} } })).toThrow(
+      'Emulator resources "Todos" and "todos" collide in SQLite table storage',
+    );
     expect(() => createApiEmulator({ resources: { "": {} } })).toThrow(
       "Emulator resource names must not be empty",
     );

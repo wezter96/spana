@@ -139,6 +139,10 @@ function tableNameFor(resource: string): string {
   return `_spana_res_${safe}`;
 }
 
+function sqliteTableKey(table: string): string {
+  return table.replaceAll(/[A-Z]/g, (char) => char.toLowerCase());
+}
+
 function resourceBasePath(name: string, spec: EmulatorResourceSpec): string {
   const trimmed = (spec.path ?? `/api/${name}`).replace(/\/+$/, "");
   return trimmed === "" ? "/" : trimmed;
@@ -340,13 +344,13 @@ export function createApiEmulator(options: ApiEmulatorOptions = {}): ApiEmulator
   for (const name of Object.keys(resources)) {
     if (!name) throw new Error("Emulator resource names must not be empty");
     const table = tableNameFor(name);
-    const owner = tableOwners.get(table);
+    const owner = tableOwners.get(sqliteTableKey(table));
     if (owner !== undefined) {
       throw new Error(
         `Emulator resources "${owner}" and "${name}" collide in SQLite table storage`,
       );
     }
-    tableOwners.set(table, name);
+    tableOwners.set(sqliteTableKey(table), name);
   }
   const pathOwners = new Map<string, string>();
   for (const [name, spec] of Object.entries(resources)) {
