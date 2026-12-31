@@ -32,11 +32,12 @@ function killLive(): void {
     // Nothing in a folder we delete needs an orderly shutdown, which would write to it meanwhile.
     killProcessTree(child, "SIGKILL");
     try {
-      rmSync(tempDir, { recursive: true, force: true, maxRetries: 3, retryDelay: 20 });
+      rmSync(tempDir, { recursive: true, maxRetries: 3, retryDelay: 20 });
     } catch {
       // The system cleans its temporary folder up later.
     }
   }
+  live.clear();
 }
 
 function killLiveOnSignal(signal: NodeJS.Signals): void {
