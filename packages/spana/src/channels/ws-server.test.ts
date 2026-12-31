@@ -229,6 +229,8 @@ describe("startMinimalWsServer", () => {
       ]),
     );
     await expectProtocolClose(maskedFrame(0x9, Buffer.from("x"), false));
+    await expectProtocolClose(Buffer.from([0x09, 0x81, 1, 2, 3, 4]));
+    await expectProtocolClose(Buffer.from([0x88, 0xfe, 0, 126, 1, 2, 3, 4]));
     await expectProtocolClose(maskedFrame(0x8, Buffer.from([0])));
     await expectProtocolClose(maskedFrame(0xb, Buffer.from("reserved")));
   });

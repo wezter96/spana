@@ -85,6 +85,13 @@ function decodeNextWsFrame(buffer: Buffer): DecodedWsFrame | null {
   const lengthHeader = readWsPayloadLength(buffer, secondByte & 0x7f);
   if (!lengthHeader) return null;
 
+  if (
+    opcode >= 0x8 &&
+    (!fin || lengthHeader.payloadLen > 125 || (opcode === 0x8 && lengthHeader.payloadLen === 1))
+  ) {
+    throw new Error("invalid WebSocket frame");
+  }
+
   const maskLen = masked ? 4 : 0;
   const payloadStart = lengthHeader.offset + maskLen;
   const frameEnd = payloadStart + lengthHeader.payloadLen;
@@ -92,9 +99,6 @@ function decodeNextWsFrame(buffer: Buffer): DecodedWsFrame | null {
 
   const payload = Buffer.from(buffer.subarray(payloadStart, frameEnd));
   unmaskWsPayload(payload, buffer.subarray(lengthHeader.offset, payloadStart));
-  if (opcode >= 0x8 && (!fin || payload.length > 125 || (opcode === 0x8 && payload.length === 1))) {
-    throw new Error("invalid WebSocket frame");
-  }
 
   return {
     fin,
