@@ -14,8 +14,8 @@ export function runInRetryScope<T>(kind: string, fn: () => T): T {
 /** Warn (once per action and retry kind per process) when an action runs in a retry block. */
 export function warnIfInRetryScope(action: string): void {
   const kind = scope.getStore();
-  if (!kind) return;
-  const key = `${kind}:${action}`;
+  if (kind === undefined) return;
+  const key = JSON.stringify([kind, action]);
   if (warned.has(key)) return;
   warned.add(key);
   console.warn(

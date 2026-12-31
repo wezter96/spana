@@ -2,7 +2,7 @@ import { afterEach, describe, expect, spyOn, test } from "bun:test";
 import { Effect } from "effect";
 import { createPromiseApp } from "./app.js";
 import { createPromiseExpect } from "./expect.js";
-import { resetRetryScopeWarnings } from "./retry-scope.js";
+import { resetRetryScopeWarnings, runInRetryScope, warnIfInRetryScope } from "./retry-scope.js";
 import type { RawDriverService } from "../drivers/raw-driver.js";
 import { DriverError } from "../errors.js";
 import type { Element } from "../schemas/element.js";
@@ -54,6 +54,78 @@ const config: CoordinatorConfig = {
 };
 
 afterEach(() => resetRetryScopeWarnings());
+
+describe("retry scope warning contracts", () => {
+  test("does not warn at all outside a retry block", () => {
+    const warn = spyOn(console, "warn");
+    try {
+      warnIfInRetryScope("tapXY");
+      expect(warn).not.toHaveBeenCalled();
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  test("emits the exact warning once per kind and action", () => {
+    const warn = spyOn(console, "warn");
+    try {
+      runInRetryScope("expect(fn).toPass()", () => {
+        warnIfInRetryScope("tapXY");
+        warnIfInRetryScope("tapXY");
+      });
+      expect(warn).toHaveBeenCalledTimes(1);
+      expect(warn).toHaveBeenCalledWith(
+        "spana: app.tapXY() runs inside expect(fn).toPass(). expect(fn).toPass() runs its callback again after each failed check, " +
+          "so if the first tapXY worked but the check ran too early, the retry runs it again " +
+          "(a wizard skips a step, an item is added twice). Run app.tapXY() once before expect(fn).toPass() and " +
+          "keep only the check inside it; the check already waits.",
+      );
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  test("keeps colon-bearing kind/action warning keys distinct", () => {
+    const warn = spyOn(console, "warn");
+    try {
+      runInRetryScope("a:b", () => warnIfInRetryScope("c"));
+      runInRetryScope("a", () => warnIfInRetryScope("b:c"));
+      expect(warn).toHaveBeenCalledTimes(2);
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  test("restores the outer scope after a nested retry block", () => {
+    const warn = spyOn(console, "warn");
+    try {
+      runInRetryScope("outer", () => {
+        runInRetryScope("inner", () => warnIfInRetryScope("tapXY"));
+        warnIfInRetryScope("tapXY");
+      });
+      const messages = warn.mock.calls.map((call) => String(call[0]));
+      expect(messages).toHaveLength(2);
+      expect(messages[0]).toContain("inside inner.");
+      expect(messages[1]).toContain("inside outer.");
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  test("preserves retry scope across async boundaries", async () => {
+    const warn = spyOn(console, "warn");
+    try {
+      await runInRetryScope("async-kind", async () => {
+        await Promise.resolve();
+        warnIfInRetryScope("inputText");
+      });
+      expect(warn).toHaveBeenCalledTimes(1);
+      expect(String(warn.mock.calls[0]?.[0])).toContain("inside async-kind.");
+    } finally {
+      warn.mockRestore();
+    }
+  });
+});
 
 describe("tap inside toPass", () => {
   test("warns once that a retried tap can apply twice", async () => {
