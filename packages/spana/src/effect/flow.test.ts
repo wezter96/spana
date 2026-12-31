@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { Deferred, Effect } from "effect";
 import type { FlowContext } from "../api/flow.js";
-import { registerNativeFlowRuntime } from "../api/native-runtime.js";
+import { isInterruptibleFlow, registerNativeFlowRuntime } from "../api/native-runtime.js";
 import { uncheckedCast } from "../core/unchecked-generic.js";
 import type { RawDriverService } from "../drivers/raw-driver.js";
 import { rejectionOf } from "../testing/rejection-of.js";
@@ -52,9 +52,40 @@ describe("effect flow definition", () => {
       }),
     );
     expect(definition.config).toEqual({ tags: ["smoke"] });
+    expect(isInterruptibleFlow(definition.fn)).toBe(true);
+    expect(FlowInfo.key).toBe("spana-test/effect/FlowInfo");
 
     await definition.fn(flowContext(uncheckedCast<RawDriverService>({})));
     expect(seen).toEqual({ name: "metadata", platform: "web", workerIndex: 3, parallelIndex: 2 });
+  });
+
+  test("runner aborts interrupt the body and run scoped finalizers", async () => {
+    const controller = new AbortController();
+    let finalized = false;
+    let bodyStarted!: () => void;
+    const started = new Promise<void>((resolve) => {
+      bodyStarted = resolve;
+    });
+    const definition = flow(
+      "abortable",
+      Effect.gen(function* () {
+        yield* Effect.addFinalizer(() =>
+          Effect.sync(() => {
+            finalized = true;
+          }),
+        );
+        bodyStarted();
+        return yield* Effect.never;
+      }),
+    );
+    const ctx = flowContext(uncheckedCast<RawDriverService>({}));
+    Object.assign(ctx, { signal: controller.signal });
+
+    const running = definition.fn(ctx);
+    await started;
+    controller.abort();
+    await rejectionOf(running);
+    expect(finalized).toBe(true);
   });
 
   test("fails explicitly without native runner registration", async () => {
