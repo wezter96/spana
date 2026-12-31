@@ -142,6 +142,24 @@ describe("worker pool adversarial contracts", () => {
     }
   });
 
+  it("does not give snapshot creation to a claimant that already exited", async () => {
+    const queue = await startSharedFlowQueueServer(["f"]);
+    try {
+      expect(await postSnapshot(queue.url, "acquire", "login", "1")).toEqual({ status: "create" });
+      const zombie = postSnapshot(queue.url, "acquire", "login", "2");
+      queue.releaseClaimant(2);
+      queue.releaseClaimant(1);
+      expect(await within(postSnapshot(queue.url, "acquire", "login", "3"), 500)).toEqual({
+        status: "create",
+      });
+      await postSnapshot(queue.url, "fail", "login", "1");
+      await zombie;
+    } finally {
+      await postSnapshot(queue.url, "fail", "login", "1");
+      await queue.close();
+    }
+  });
+
   it("identifies snapshot creators by their queue claimant", async () => {
     const queue = await startSharedFlowQueueServer(["f"]);
     const savedClaimant = process.env["SPANA_QUEUE_CLAIMANT"];

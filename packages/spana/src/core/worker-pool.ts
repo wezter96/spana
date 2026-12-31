@@ -113,6 +113,7 @@ function createSharedSnapshotStore() {
     string,
     { promise: Promise<void>; resolve: () => void; claimant?: string }
   >();
+  const releasedClaimants = new Set<string>();
   let closed = false;
   const settle = (key: string) => {
     const wait = inFlight.get(key);
@@ -125,6 +126,7 @@ function createSharedSnapshotStore() {
       if (saved.has(key)) return { status: "hit", snapshot: saved.get(key) };
       const wait = inFlight.get(key);
       if (!wait) {
+        if (claimant !== undefined && releasedClaimants.has(claimant)) return { status: "create" };
         let resolve = () => {};
         const promise = new Promise<void>((r) => {
           resolve = r;
@@ -159,6 +161,7 @@ function createSharedSnapshotStore() {
     res.end();
   };
   const releaseClaimant = (claimant: string) => {
+    releasedClaimants.add(claimant);
     for (const [key, wait] of inFlight) {
       if (wait.claimant === claimant) settle(key);
     }
