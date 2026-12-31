@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { Deferred, Effect } from "effect";
 import type { FlowContext } from "../api/flow.js";
-import { registerNativeFlowRuntime } from "../api/native-runtime.js";
+import { isInterruptibleFlow, registerNativeFlowRuntime } from "../api/native-runtime.js";
 import { uncheckedCast } from "../core/unchecked-generic.js";
 import type { RawDriverService } from "../drivers/raw-driver.js";
 import { rejectionOf } from "../testing/rejection-of.js";
@@ -62,6 +62,29 @@ describe("effect flow definition", () => {
     expect(await rejectionOf(definition.fn(uncheckedCast({ platform: "web" })))).toContain(
       'spana-test/effect flow("bare") must be run by the spana flow runner (no native runtime on its context)',
     );
+  });
+
+  test("marks the generated runner function interruptible", () => {
+    const definition = flow("interruptible", Effect.void);
+    expect(isInterruptibleFlow(definition.fn)).toBe(true);
+  });
+
+  test("passes the runner abort signal into the Effect runtime", async () => {
+    const controller = new AbortController();
+    controller.abort();
+    let ran = false;
+    const definition = flow(
+      "aborted",
+      Effect.gen(function* () {
+        yield* Effect.yieldNow;
+        ran = true;
+      }),
+    );
+    const ctx = flowContext(uncheckedCast<RawDriverService>({}));
+    Object.assign(ctx, { signal: controller.signal });
+
+    await rejectionOf(definition.fn(ctx));
+    expect(ran).toBe(false);
   });
 
   test("skipFlow dies with the exact skip reason", async () => {
