@@ -4,6 +4,8 @@ import { flow } from "../../api/flow.js";
 import {
   buildDeviceSelectionArgs,
   countFlowsByPlatform,
+  killActiveChildren,
+  launchBackgroundTestRun,
   createStdoutEventHandler,
   mapAttachments as mapAttachmentsForTest,
   processStreamedLine as processStreamedLineForTest,
@@ -110,6 +112,14 @@ describe("streamed Studio run contracts", () => {
       android: 3,
     });
   });
+  test("does not launch a worker after Studio shutdown begins", () => {
+    killActiveChildren();
+    const run = activeRun();
+    launchBackgroundTestRun(run, ["web"], { platforms: ["web"] }, {});
+    expect(run.status).toBe("completed");
+    expect(run.failure).toBe("Studio is shutting down; test run was not started");
+  });
+
   test("processes a final JSON event even when stdout has no trailing newline", () => {
     const run = activeRun();
     const handler = createStdoutEventHandler(run, ["web"]);

@@ -135,8 +135,10 @@ const DiscoveredFlowsJsonSchema = Schema.fromJsonString(
 // Active child process tracking (for cleanup on shutdown)
 
 const activeChildren = new Set<ChildProcess>();
+let shutdownRequested = false;
 
 export function killActiveChildren() {
+  shutdownRequested = true;
   for (const child of activeChildren) {
     child.kill("SIGTERM");
   }
@@ -406,7 +408,7 @@ function buildTestCliArgs(
   return args;
 }
 
-function launchBackgroundTestRun(
+export function launchBackgroundTestRun(
   run: ActiveRun,
   platforms: Platform[],
   input: RunRequestInput,
@@ -414,6 +416,11 @@ function launchBackgroundTestRun(
   configPath?: string,
 ): void {
   const flowDir = input.flowDir ?? originalConfig.flowDir ?? "./flows";
+  if (shutdownRequested) {
+    run.status = "completed";
+    run.failure = "Studio is shutting down; test run was not started";
+    return;
+  }
   try {
     const argv1 = process.argv[1];
     if (!argv1) throw new Error("Unable to resolve CLI entry point from process.argv[1]");
