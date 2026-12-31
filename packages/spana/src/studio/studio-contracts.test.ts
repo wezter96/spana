@@ -119,6 +119,8 @@ function fakeRecordingAgent() {
     longPress: async (selector: unknown) =>
       void events.push(`longPress:${JSON.stringify(selector)}`),
     inputText: async (text: string) => void events.push(`inputText:${text}`),
+    tapXY: async (x: number, y: number) => void events.push(`tapXY:${x},${y}`),
+    longPressXY: async (x: number, y: number) => void events.push(`longPressXY:${x},${y}`),
     scroll: async (direction: string) => void events.push(`scroll:${direction}`),
     swipe: async (direction: string) => void events.push(`swipe:${direction}`),
     pressKey: async (key: string) => void events.push(`pressKey:${key}`),
@@ -165,7 +167,7 @@ describe("recording execution contracts", () => {
       uncheckedCast<never>({}),
       fake.connect,
     );
-    expect(fake.events).toEqual(['tap:{"point":{"x":25,"y":40}}']);
+    expect(fake.events).toEqual(["tapXY:25,40"]);
   });
 
   test("prefers an explicit selector over point params", async () => {
@@ -357,9 +359,9 @@ describe("recording action contracts", () => {
     });
 
     const session = await getSession({ input: { sessionId }, context });
-    expect(session.actions[0]?.selector).toEqual({ point: { x: 25, y: 40 } });
+    expect(session.actions[0]?.selector).toBeUndefined();
     const generated = await generate({ input: { sessionId, flowName: "Point tap" }, context });
-    expect(generated.code).toContain("await app.tap({ point: { x: 25, y: 40 } });");
+    expect(generated.code).toContain("await app.tapXY(25, 40);");
   });
 });
 

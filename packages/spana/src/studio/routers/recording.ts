@@ -60,15 +60,11 @@ interface ActionExecutionInput {
   params: ExecuteParams;
 }
 
-function selectorWithPointFallback(
-  selector: RecordedSelector | undefined,
-  params: Record<string, unknown>,
-): RecordedSelector | undefined {
-  if (selector !== undefined) return selector;
+function pointFromParams(params: Record<string, unknown>): { x: number; y: number } | undefined {
   const x = params["x"];
   const y = params["y"];
   if (typeof x === "number" && typeof y === "number" && Number.isFinite(x) && Number.isFinite(y)) {
-    return { point: { x, y } };
+    return { x, y };
   }
   return undefined;
 }
@@ -78,14 +74,32 @@ type ActionExecutor = (ctx: ActionExecutionInput) => Promise<void>;
 const noopAction: ActionExecutor = async () => undefined;
 
 const ACTION_EXECUTORS: Record<RecordedActionType, ActionExecutor> = {
-  tap: async ({ agentSession, selector }) => {
-    if (selector) await agentSession.tap(selector);
+  tap: async ({ agentSession, selector, params }) => {
+    if (selector) {
+      await agentSession.tap(selector);
+      return;
+    }
+    const point = pointFromParams(params);
+    if (point) await agentSession.tapXY(point.x, point.y);
   },
-  doubleTap: async ({ agentSession, selector }) => {
-    if (selector) await agentSession.doubleTap(selector);
+  doubleTap: async ({ agentSession, selector, params }) => {
+    if (selector) {
+      await agentSession.doubleTap(selector);
+      return;
+    }
+    const point = pointFromParams(params);
+    if (point) {
+      await agentSession.tapXY(point.x, point.y);
+      await agentSession.tapXY(point.x, point.y);
+    }
   },
-  longPress: async ({ agentSession, selector }) => {
-    if (selector) await agentSession.longPress(selector);
+  longPress: async ({ agentSession, selector, params }) => {
+    if (selector) {
+      await agentSession.longPress(selector);
+      return;
+    }
+    const point = pointFromParams(params);
+    if (point) await agentSession.longPressXY(point.x, point.y);
   },
   inputText: async ({ agentSession, params }) => {
     await agentSession.inputText(params.text ?? "");
@@ -132,7 +146,7 @@ export async function executeRecordedAction(
 
   await ACTION_EXECUTORS[input.actionType]({
     agentSession,
-    selector: selectorWithPointFallback(input.selector, input.params ?? {}),
+    selector: input.selector,
     params,
   });
 
@@ -172,11 +186,7 @@ export const recordingRouter = {
       }),
     )
     .handler(async ({ input }) => {
-      const selector = selectorWithPointFallback(input.action.selector, input.action.params);
-      const action = store.addAction(input.sessionId, {
-        ...input.action,
-        ...(selector === undefined ? {} : { selector }),
-      });
+      const action = store.addAction(input.sessionId, input.action);
       if (!action) throw new Error(`Session not found: ${input.sessionId}`);
       return { actionId: action.id };
     }),
