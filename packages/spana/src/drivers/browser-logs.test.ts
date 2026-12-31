@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { Effect } from "effect";
 import { secret } from "../api/agent-fixture.js";
 import { createBrowserLogs } from "./browser-logs.js";
 
@@ -28,6 +29,73 @@ test("console levels and uncaught errors evict independently in arrival order", 
   logs.error({ message: "new" });
   expect(checkpoint.getConsoleLogs()).toEqual([]);
   expect(checkpoint.getJSErrors()).toEqual([{ message: "new" }]);
+});
+
+test("assert console entries use the important eviction bucket", () => {
+  const logs = createBrowserLogs();
+  const all = logs.driver.watch();
+  logs.log({ type: "assert", text: "important assertion" });
+  for (let i = 0; i < 500; i++) logs.log({ type: "debug", text: String(i) });
+  expect(all.getConsoleLogs()[0]?.text).toBe("important assertion");
+});
+
+test("root driver effects return every retained diagnostic while watches start at their checkpoint", () => {
+  const logs = createBrowserLogs();
+  logs.log({ type: "error", text: "before checkpoint" });
+  logs.error({ message: "before error" });
+  const watch = logs.driver.watch();
+  logs.log({ type: "info", text: "after checkpoint" });
+  logs.error({ message: "after error" });
+
+  expect(Effect.runSync(logs.driver.getConsoleLogs()).map((log) => log.text)).toEqual([
+    "before checkpoint",
+    "after checkpoint",
+  ]);
+  expect(Effect.runSync(logs.driver.getJSErrors()).map((error) => error.message)).toEqual([
+    "before error",
+    "after error",
+  ]);
+  expect(watch.getConsoleLogs().map((log) => log.text)).toEqual(["after checkpoint"]);
+  expect(watch.getJSErrors().map((error) => error.message)).toEqual(["after error"]);
+});
+
+test("returned entries cannot mutate retained diagnostics", () => {
+  const logs = createBrowserLogs();
+  const watch = logs.driver.watch();
+  const log = logs.log({
+    type: "info",
+    text: "retained log",
+    location: { url: "https://app.test/script.js", lineNumber: 3 },
+  });
+  if (!log.location) throw new Error("expected copied location");
+  log.text = "corrupted log";
+  log.location.url = "https://evil.test/corrupted.js";
+  const error = logs.error({ message: "retained error", stack: "retained stack" });
+  error.message = "corrupted error";
+  error.stack = "corrupted stack";
+
+  expect(watch.getConsoleLogs()).toMatchObject([
+    { text: "retained log", location: { url: "https://app.test/script.js", lineNumber: 3 } },
+  ]);
+  expect(watch.getJSErrors()).toEqual([{ message: "retained error", stack: "retained stack" }]);
+});
+
+test("location URLs and error metadata are masked before retention", () => {
+  const logs = createBrowserLogs();
+  const jwt = "eyJhbGciOiJIUzI1NiJ9.payload.signature";
+  const log = logs.log({
+    type: "error",
+    text: "safe",
+    location: { url: `https://app.test/script.js?token=${jwt}` },
+  });
+  expect(log.location?.url).toBe("https://app.test/script.js?token=***");
+  const error = logs.error({
+    name: `token ${jwt}`,
+    message: "safe",
+    stack: `token ${jwt}\n    at page.js:1:1`,
+  });
+  expect(error.name).toBe("token ***");
+  expect(error.stack).toBe("token ***\n    at page.js:1:1");
 });
 
 test("JSON-encoded credentials are masked before reaching console assertions", () => {
