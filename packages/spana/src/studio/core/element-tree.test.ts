@@ -60,6 +60,16 @@ describe("flattenTree", () => {
     expect(() => flattenTree(indirect)).toThrow("cycle");
   });
 
+  it("skips sparse child slots without dropping later siblings", () => {
+    const first = makeElement({ bounds: { x: 0, y: 0, width: 1, height: 1 } });
+    const second = makeElement({ bounds: { x: 0, y: 0, width: 1, height: 1 } });
+    const children: Element[] = [];
+    children[0] = first;
+    children[2] = second;
+    const root = makeElement({ bounds: { x: 0, y: 0, width: 1, height: 1 }, children });
+    expect(flattenTree(root).map(({ path }) => path)).toEqual([[], [0], [2]]);
+  });
+
   it("allows a shared subtree when it is not cyclic", () => {
     const shared = makeElement({ bounds: { x: 0, y: 0, width: 1, height: 1 } });
     const root = makeElement({

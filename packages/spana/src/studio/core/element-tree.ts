@@ -22,13 +22,15 @@ export function flattenTree(root: Element, depth = 0, path: number[] = []): Flat
     const frame = stack.at(-1);
     if (!frame) break;
     const childIndex = frame.nextIndex;
-    const child = frame.element.children?.[childIndex];
-    if (child === undefined) {
+    const children = frame.element.children;
+    if (!children || childIndex >= children.length) {
       active.delete(frame.element);
       stack.pop();
       continue;
     }
     frame.nextIndex++;
+    const child = children[childIndex];
+    if (child === undefined) continue;
     if (active.has(child)) throw new TypeError("Element tree contains a cycle");
     const childPath = [...frame.path, childIndex];
     const childDepth = frame.depth + 1;
