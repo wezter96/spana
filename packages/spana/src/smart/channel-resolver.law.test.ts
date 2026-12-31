@@ -86,17 +86,28 @@ describe("WebView frame laws", () => {
         fc.integer({ min: 1, max: 1000 }),
         fc.boolean(),
         (aw, ah, bw, bh, flip) => {
+          fc.pre(aw * ah !== bw * bh);
           const a = webViewElement(0, 0, aw, ah);
           const b = webViewElement(0, 0, bw, bh);
           const root: Element = {
             bounds: { x: 0, y: 0, width: 1, height: 1 },
             children: flip ? [a, b] : [b, a],
           };
-          const expected = aw * ah >= bw * bh ? a.bounds : b.bounds;
+          const expected = aw * ah > bw * bh ? a.bounds : b.bounds;
           expect(findWebViewFrame(root)).toEqual(expected);
         },
       ),
     );
+  });
+
+  test("keeps document order between equal-area WebViews", () => {
+    const first = webViewElement(0, 0, 7, 4);
+    const second = webViewElement(0, 0, 4, 7);
+    const root: Element = {
+      bounds: { x: 0, y: 0, width: 1, height: 1 },
+      children: [first, second],
+    };
+    expect(findWebViewFrame(root)).toEqual(first.bounds);
   });
 });
 
