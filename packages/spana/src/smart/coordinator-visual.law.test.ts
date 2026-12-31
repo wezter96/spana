@@ -831,3 +831,34 @@ describe("screenshot assertion laws", () => {
     expect(readFileSync(actual).equals(png(2, 2))).toBe(true);
   });
 });
+
+describe("visual mutation boundary contracts", () => {
+  test("omitted axe filters do not synthesize phantom rules or tags", async () => {
+    const scripts: string[] = [];
+    const driver = makeDriver((script) => {
+      scripts.push(script);
+      return { violations: [] };
+    });
+    await runEffectPromise(axeRun(driver, {}));
+    expect(scripts[0]).not.toContain('"rules"');
+    expect(scripts[0]).not.toContain('"runOnly"');
+    expect(scripts[0]).toContain("axe.run(document,");
+  });
+
+  test("an already available axe result is not mistaken for the reinjection sentinel", async () => {
+    const scripts: string[] = [];
+    let loads = 0;
+    const driver = makeDriver((script) => {
+      scripts.push(script);
+      return { violations: [] };
+    });
+    await runEffectPromise(
+      axeRun(driver, {}, { hasInjectedAxe: true }, () => {
+        loads += 1;
+        return Promise.resolve("AXE_SOURCE");
+      }),
+    );
+    expect(scripts).toHaveLength(1);
+    expect(loads).toBe(0);
+  });
+});
