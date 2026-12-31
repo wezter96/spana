@@ -19,23 +19,32 @@ export interface DebugReplContext {
 
 let didStartDebugRepl = false;
 
+type SuggestedElementSelector = {
+  suggestedSelector: Selector;
+  elementType: string | undefined;
+  text: string | undefined;
+  accessibilityLabel: string | undefined;
+  bounds: Element["bounds"];
+  id: string | undefined;
+};
+
 function toSuggestedSelectors(root: Element) {
-  return flattenElements(root)
-    .filter((el) => el.visible !== false && (el.id || el.text || el.accessibilityLabel))
-    .map((el) => ({
-      suggestedSelector: el.id
-        ? { testID: el.id }
-        : el.accessibilityLabel
-          ? { accessibilityLabel: el.accessibilityLabel }
-          : el.text
-            ? { text: el.text }
-            : "",
+  return flattenElements(root).flatMap((el): SuggestedElementSelector[] => {
+    if (el.visible === false) return [];
+    const details = {
       elementType: el.elementType,
       text: el.text,
       accessibilityLabel: el.accessibilityLabel,
       bounds: el.bounds,
       id: el.id,
-    }));
+    };
+    if (el.id) return [{ suggestedSelector: { testID: el.id }, ...details }];
+    if (el.accessibilityLabel) {
+      return [{ suggestedSelector: { accessibilityLabel: el.accessibilityLabel }, ...details }];
+    }
+    if (el.text) return [{ suggestedSelector: { text: el.text }, ...details }];
+    return [];
+  });
 }
 
 export async function runDebugReplOnce(context: DebugReplContext): Promise<boolean> {

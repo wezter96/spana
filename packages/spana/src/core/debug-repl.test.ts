@@ -50,7 +50,9 @@ function harnessScript(stdinTty: boolean, stdoutTty: boolean, flowName = "checko
     '  platform: "web",',
     "  parseHierarchy: (raw) => JSON.parse(raw),",
     "};",
-    "const first = await runDebugReplOnce(context);",
+    "const firstPromise = runDebugReplOnce(context);",
+    'globalThis.afterReplStart = "visible-if-global";',
+    "const first = await firstPromise;",
     "const second = await runDebugReplOnce(context);",
     "console.log(`RESULTS:${first}:${second}`);",
   ].join("\n");
@@ -77,6 +79,7 @@ function runHarness(
 }
 
 const interactiveInput = [
+  'console.log("GLOBAL:"+typeof afterReplStart)',
   'console.log("HIERARCHY:"+JSON.stringify((await hierarchy()).id))',
   'console.log("SELECTORS:"+JSON.stringify(await selectors()))',
   'console.log("BINDINGS:"+[platform,flowName,error.message,app.marker].join(","))',
@@ -108,6 +111,7 @@ describe("runDebugReplOnce", () => {
     expect(stdout).toContain(
       "Available bindings: app, expect, driver, platform, flowName, error, hierarchy(), selectors(), help()",
     );
+    expect(stdout).toContain("GLOBAL:undefined");
     expect(stdout).toContain('HIERARCHY:"root"');
     expect(stdout).toContain("BINDINGS:web,checkout,boom,app-marker");
     expect(stdout).toContain('EXPECT:{"text":"Login"}');
