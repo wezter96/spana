@@ -119,6 +119,28 @@ describe("DOM channel serialization laws", () => {
     );
   });
 
+  test("unsupported evaluation arguments serialize as the undefined literal", () => {
+    expect(serializeEvaluateArg(() => 1)).toBe("undefined");
+    expect(serializeEvaluateArg(Symbol("hostile"))).toBe("undefined");
+  });
+
+  test("nested arrays remain arrays with exact length, holes, and ordering", () => {
+    const sparse: unknown[] = [];
+    sparse.length = 4;
+    sparse[1] = "one";
+    sparse[3] = undefined;
+    const output = uncheckedCast<{ list: unknown[] }>(
+      evaluate(serializeEvaluateArg({ list: sparse })),
+    );
+    expect(Array.isArray(output.list)).toBe(true);
+    expect(output.list).toHaveLength(4);
+    expect(0 in output.list).toBe(false);
+    expect(output.list[1]).toBe("one");
+    expect(2 in output.list).toBe(false);
+    expect(3 in output.list).toBe(true);
+    expect(output.list[3]).toBeUndefined();
+  });
+
   test("regex literals containing return are not mistaken for top-level returns", () => {
     const source = "/return/.test('return')";
     expect(buildEvaluateExpression(source)).toBe(source);
@@ -213,11 +235,99 @@ describe("DOM channel serialization laws", () => {
     );
   });
 
+  test("embedded statement wrapping trims outer whitespace exactly", () => {
+    expect(buildEmbeddedEvaluateExpression("  const x = 1; x;  ")).toBe(
+      "(function(){ const x = 1; x; })()",
+    );
+  });
+
+  test("already parenthesized object expressions remain direct expressions", () => {
+    const source = "({ title: document.title })";
+    expect(buildEvaluateExpression(source)).toBe(source);
+  });
+
+  test("returns nested inside function values do not count as function-body returns", () => {
+    for (const source of [
+      "const f = function () { return 1; }; f()",
+      "const f = () => { return 1; }; f()",
+      "function f() { return 1; } f()",
+    ]) {
+      expect(buildEvaluateExpression(source)).toBe(source);
+    }
+  });
+
+  test("a leading expression does not make later statements expression-only", () => {
+    const source = "document.title; const marker = 1;";
+    expect(buildEmbeddedEvaluateExpression(source)).toBe(`(function(){ ${source} })()`);
+  });
+
+  test("object-looking blocks followed by real statements keep program semantics", () => {
+    for (const source of ["{ title: document.title }; document.URL;", "{ let x = 1; }"]) {
+      expect(buildEvaluateExpression(source)).toBe(source);
+    }
+  });
+
+  test("top-level returns are wrapped even after leading function or async syntax", () => {
+    for (const source of ["(function () {})(); return 1;", "async function load() {} return 1;"]) {
+      expect(buildEvaluateExpression(source)).toBe(`(function(){ ${source} })()`);
+    }
+  });
+
+  test("embedded evaluation handles functions, whitespace, returns, and arguments exactly", () => {
+    const fn = ((value: unknown) => value) as (...args: never[]) => unknown;
+    expect(buildEmbeddedEvaluateExpression(fn, [1])).toBe(buildEvaluateExpression(fn, [1]));
+    expect(buildEmbeddedEvaluateExpression("  document.title;  ")).toBe("document.title");
+    expect(buildEmbeddedEvaluateExpression("const x = 1; return x;")).toBe(
+      "(function(){ const x = 1; return x; })()",
+    );
+    expect(buildEmbeddedEvaluateExpression("return arguments[0];", [{ x: 1 }])).toBe(
+      '(function(){ return arguments[0]; })({["x"]:1})',
+    );
+  });
+
+  test("top-level await returns remain function-body returns", () => {
+    const source = "return await value;";
+    expect(buildEvaluateExpression(source)).toBe(`(function(){ ${source} })()`);
+  });
+
+  test("direct evaluation trims function-body whitespace exactly", () => {
+    expect(buildEvaluateExpression("  return 1;  ")).toBe("(function(){ return 1; })()");
+  });
+
+  test("string-body evaluation serializes multiple arguments in order", () => {
+    const source = "return [arguments[0], arguments[1]];";
+    expect(buildEvaluateExpression(source, ["first", 2])).toBe(
+      '(function(){ return [arguments[0], arguments[1]]; })("first", 2)',
+    );
+    expect(buildEmbeddedEvaluateExpression(source, ["first", 2])).toBe(
+      '(function(){ return [arguments[0], arguments[1]]; })("first", 2)',
+    );
+  });
+
   test("frame string bodies receive serialized evaluation arguments", () => {
     const frame = buildDomFrameEvaluateScript({ css: "iframe" }, "return arguments[0].title;", [
       { title: true },
     ]);
     expect(frame).toContain(')({["title"]:true})');
+  });
+
+  test("frame function invocation preserves exact receiver and argument boundaries", () => {
+    const fn = ((_doc: never, _win: never, first: never, second: never) => [first, second]) as (
+      doc: never,
+      win: never,
+      ...args: never[]
+    ) => unknown;
+    const withArgs = buildDomFrameEvaluateScript({ css: "iframe" }, fn, ["first", 2]);
+    expect(withArgs).toContain(`(${fn.toString()})(fDoc, fWin, "first", 2)`);
+
+    const noArgs = buildDomFrameEvaluateScript({ css: "iframe" }, fn);
+    expect(noArgs).toContain(`(${fn.toString()})(fDoc, fWin)`);
+    expect(noArgs).not.toContain("(fDoc, fWin,");
+  });
+
+  test("frame string invocation serializes multiple arguments in order", () => {
+    const frame = buildDomFrameEvaluateScript({ css: "iframe" }, "return arguments;", ["first", 2]);
+    expect(frame).toContain('})("first", 2)');
   });
 
   test("embedded evaluation preserves expression values and wraps statement bodies", () => {
@@ -290,6 +400,65 @@ describe("DOM channel serialization laws", () => {
     expect(Object.getOwnPropertyDescriptor(serialized ?? {}, "__proto__")?.value).toEqual({
       testID: "payload",
     });
+  });
+
+  test("selector object keys omit unsupported and undefined values exactly", () => {
+    const serialized = serializeSelectorForDom({
+      absent: undefined,
+      fn: () => 1,
+      symbol: Symbol("hostile"),
+      bigint: 1n,
+      nested: { text: "ready" },
+    });
+    expect(Object.keys(uncheckedCast<Record<string, unknown>>(serialized)).toSorted()).toEqual([
+      "nested",
+    ]);
+  });
+
+  test("selector serialization preserves shared DAG objects without confusing them for cycles", () => {
+    const shared = { css: ".shared" };
+    const serialized = serializeSelectorForDom({ first: shared, second: shared });
+    expect(serialized).toEqual({
+      first: { css: ".shared" },
+      second: { css: ".shared" },
+    });
+  });
+
+  test("selector serialization writes ordinary mutable data descriptors", () => {
+    const serialized = serializeSelectorForDom({ within: { text: "ready" } });
+    const descriptor = Object.getOwnPropertyDescriptor(
+      uncheckedCast<Record<string, unknown>>(serialized),
+      "within",
+    );
+    expect(descriptor?.enumerable).toBe(true);
+    expect(descriptor?.configurable).toBe(true);
+    expect(descriptor?.writable).toBe(true);
+  });
+
+  test("selector serialization rejects non-finite top-level numbers and serializes top-level regexps", () => {
+    expect(() => serializeSelectorForDom(Number.NaN)).toThrow("finite");
+    expect(() => serializeSelectorForDom(Infinity)).toThrow("finite");
+    expect(serializeSelectorForDom(/x/y)).toEqual({ __spanaRegex: "x", flags: "y" });
+  });
+
+  test("finite selector numbers do not throw and empty arrays stay empty", () => {
+    expect(serializeSelectorForDom({ point: { x: 0, y: 1 }, items: [] })).toEqual({
+      point: { x: 0, y: 1 },
+      items: [],
+    });
+  });
+
+  test("selector arrays preserve holes while unsupported values become explicit undefined", () => {
+    const items: unknown[] = [];
+    items.length = 3;
+    items[1] = () => 1;
+    const serialized = serializeSelectorForDom({ items });
+    const output = uncheckedCast<{ items: unknown[] }>(serialized);
+    expect(output.items).toHaveLength(3);
+    expect(0 in output.items).toBe(false);
+    expect(1 in output.items).toBe(true);
+    expect(output.items[1]).toBeUndefined();
+    expect(2 in output.items).toBe(false);
   });
 
   test("deep selector chains serialize without recursive stack usage", () => {

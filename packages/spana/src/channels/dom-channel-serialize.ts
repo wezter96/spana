@@ -45,9 +45,6 @@ export function domMatchToElement(match: DomElementMatch, screenBounds?: Bounds)
  * as well as `NaN`, `Infinity`, `-0`, `bigint`, `Date`, and `RegExp`.
  */
 function serializeNumberArg(val: number): string {
-  if (Number.isNaN(val)) return "NaN";
-  if (val === Infinity) return "Infinity";
-  if (val === -Infinity) return "-Infinity";
   if (Object.is(val, -0)) return "-0";
   return String(val);
 }
@@ -77,14 +74,12 @@ function serializeObjectArg(val: object, seen: WeakSet<object>): string {
 }
 
 function serializeScalarArg(val: boolean | number | bigint | string): string {
-  if (Predicate.isBoolean(val)) return val ? "true" : "false";
   if (Predicate.isNumber(val)) return serializeNumberArg(val);
   if (Predicate.isBigInt(val)) return `${val.toString()}n`;
   return JSON.stringify(val).replaceAll("\u2028", "\\u2028").replaceAll("\u2029", "\\u2029");
 }
 
 export function serializeEvaluateArg(val: unknown, seen: WeakSet<object> = new WeakSet()): string {
-  if (val === undefined) return "undefined";
   if (val === null) return "null";
   if (
     Predicate.isBoolean(val) ||
@@ -136,7 +131,7 @@ function expressionBlockRange(
   const candidate = code.slice(first.start, first.end);
   try {
     const reparsed = parse(`(${candidate})`, { ecmaVersion: "latest" });
-    const statement = reparsed.body.length === 1 ? reparsed.body[0] : undefined;
+    const statement = reparsed.body[0];
     if (
       statement?.type === "ExpressionStatement" &&
       statement.expression.type === "ObjectExpression"
@@ -199,7 +194,7 @@ export function buildEvaluateExpression(
   }
   const trimmed = script.trim();
   const analysis = analyzeScript(trimmed);
-  if (!trimmed.startsWith("(") && !trimmed.startsWith("async") && analysis.hasFunctionBodyReturn) {
+  if (analysis.hasFunctionBodyReturn) {
     const serializedArgs = args.map((a) => serializeEvaluateArg(a)).join(", ");
     return `(function(){ ${trimmed} })(${serializedArgs})`;
   }
@@ -221,7 +216,6 @@ export function buildEmbeddedEvaluateExpression(
   if (typeof script === "function") return buildEvaluateExpression(script, args);
   const trimmed = script.trim();
   const analysis = analyzeScript(trimmed);
-  if (analysis.hasFunctionBodyReturn) return buildEvaluateExpression(trimmed, args);
   if (analysis.expressionStart >= 0) {
     return trimmed.slice(analysis.expressionStart, analysis.expressionEnd);
   }
@@ -369,7 +363,15 @@ function serializeObjectGraph(rootValue: object): SerializedDomValue {
     const entries = Object.entries(value);
     for (let index = entries.length - 1; index >= 0; index--) {
       const entry = entries[index];
-      if (!entry || entry[1] === undefined) continue;
+      if (
+        !entry ||
+        entry[1] === undefined ||
+        typeof entry[1] === "function" ||
+        typeof entry[1] === "symbol" ||
+        typeof entry[1] === "bigint"
+      ) {
+        continue;
+      }
       const [key, childValue] = entry;
       tasks.push({
         type: "value",
@@ -397,7 +399,6 @@ export function serializeSelectorForDom(sel: unknown): SerializedDomValue {
     throw new TypeError("selector numeric values must be finite");
   }
   if (isSerializedDomPrimitive(sel)) return sel;
-  if (Predicate.isRegExp(sel)) return serializeRegexForDom(sel);
   if (typeof sel === "object" && sel !== null) return serializeObjectGraph(sel);
   return undefined;
 }
