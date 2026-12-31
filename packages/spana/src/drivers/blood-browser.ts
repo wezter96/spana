@@ -9,12 +9,12 @@ import { spawn, type ChildProcessByStdio } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
   chmodSync,
-  existsSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
   renameSync,
   rmSync,
+  statSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -69,15 +69,23 @@ export function bloodBrowserInstallDir(): string {
   return join(spanaBrowsersDir(), `blood-browser-${BLOOD_BROWSER_VERSION}`);
 }
 
+function isFile(path: string): boolean {
+  try {
+    return statSync(path).isFile();
+  } catch {
+    return false;
+  }
+}
+
 /** Locate the `blood-browser` binary: env override, Spana cache, then `PATH`. */
 export function findBloodBrowserBinary(): string | undefined {
   const envOverride = process.env["SPANA_BLOOD_BROWSER_PATH"];
-  if (envOverride && existsSync(envOverride)) return envOverride;
+  if (envOverride && isFile(envOverride)) return envOverride;
   const installed = join(bloodBrowserInstallDir(), BLOOD_BROWSER_BINARY_NAME);
-  if (existsSync(installed)) return installed;
+  if (isFile(installed)) return installed;
   for (const dir of (process.env["PATH"] ?? "").split(delimiter)) {
     const candidate = dir && join(dir, BLOOD_BROWSER_BINARY_NAME);
-    if (candidate && existsSync(candidate)) return candidate;
+    if (candidate && isFile(candidate)) return candidate;
   }
   return undefined;
 }
@@ -105,7 +113,7 @@ export async function installBloodBrowser(
   }
   const target = bloodBrowserInstallDir();
   const exe = join(target, BLOOD_BROWSER_BINARY_NAME);
-  if (existsSync(exe)) {
+  if (isFile(exe)) {
     return { version: BLOOD_BROWSER_VERSION, executablePath: exe, alreadyInstalled: true };
   }
 
@@ -151,7 +159,7 @@ function parseDevToolsActivePort(
   if (!portRaw || !wsPath) return null;
   if (!/^\d+$/.test(portRaw)) return null;
   const port = Number(portRaw);
-  if (!Number.isSafeInteger(port) || port <= 0 || port > 65_535 || !wsPath.startsWith("/")) {
+  if (!Number.isSafeInteger(port) || port <= 0 || port > 65_535 || !/^\/\S+$/.test(wsPath)) {
     return null;
   }
   return {
@@ -165,8 +173,10 @@ function parseDevToolsStderr(
 ): { httpEndpoint: string; browserWsUrl: string } | null {
   const match = /DevTools listening on (ws:\/\/127\.0\.0\.1:(\d+)(\/\S*))/.exec(stderr);
   if (!match?.[1] || !match[2]) return null;
+  const port = Number(match[2]);
+  if (!Number.isSafeInteger(port) || port <= 0 || port > 65_535) return null;
   return {
-    httpEndpoint: `http://127.0.0.1:${match[2]}`,
+    httpEndpoint: `http://127.0.0.1:${port}`,
     browserWsUrl: match[1],
   };
 }
@@ -180,9 +190,9 @@ function tryReadActivePort(activePortFile: string): string | undefined {
   }
 }
 
-function nonnegativeFiniteOption(name: string, value: number): number {
-  if (!Number.isFinite(value) || value < 0) {
-    throw new RangeError(`${name} must be a non-negative finite number, got ${String(value)}`);
+function positiveFiniteOption(name: string, value: number): number {
+  if (!Number.isFinite(value) || value <= 0) {
+    throw new RangeError(`${name} must be a positive finite number, got ${String(value)}`);
   }
   return value;
 }
@@ -243,7 +253,7 @@ export async function launchBloodBrowser(
       'engine "blood-browser": the blood-browser binary was not found. Run `npx spana install blood-browser`, or put `blood-browser` on PATH.',
     );
   }
-  const timeoutMs = nonnegativeFiniteOption("launchTimeout", options.launchTimeout ?? 20_000);
+  const timeoutMs = positiveFiniteOption("launchTimeout", options.launchTimeout ?? 20_000);
   const userDataDir = mkdtempSync(join(tmpdir(), "spana-blood-browser-"));
   const activePortFile = join(userDataDir, "DevToolsActivePort");
   const child = spawn(
