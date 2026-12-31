@@ -2,7 +2,7 @@ import { ifTruthy, ifDefined } from "../../core/compact.js";
 import { StringDecoder } from "node:string_decoder";
 import { Option, Predicate, Schema } from "effect";
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
-import { relative, resolve, sep } from "node:path";
+import { isAbsolute, relative, resolve, sep } from "node:path";
 import * as z from "zod";
 import type { FlowDefinition } from "../../api/flow.js";
 import {
@@ -23,7 +23,7 @@ import type { ProvConfig } from "../../schemas/config.js";
 import type { Platform } from "../../schemas/selector.js";
 import { publicProcedure } from "../procedures.js";
 
-function mapAttachments(root: string, attachments?: readonly Attachment[]) {
+export function mapAttachments(root: string, attachments?: readonly Attachment[]) {
   return (
     attachments?.flatMap((a) => {
       if (
@@ -32,7 +32,8 @@ function mapAttachments(root: string, attachments?: readonly Attachment[]) {
       )
         return [];
       const path = relative(root, resolve(a.path));
-      if (path.startsWith("..")) return [];
+      if (path === "" || path === ".." || path.startsWith(`..${sep}`) || isAbsolute(path))
+        return [];
       return [{ ...a, url: "/artifacts/" + path.split(sep).map(encodeURIComponent).join("/") }];
     }) ?? []
   );
@@ -144,7 +145,7 @@ export function killActiveChildren() {
 
 // In-memory run tracking
 
-interface ActiveRun {
+export interface ActiveRun {
   root: string;
   failure?: string;
   id: string;
@@ -294,20 +295,36 @@ function toFlowError(err: StreamedFlowEvent["error"]): FlowError | undefined {
   return err ? { ...err } : undefined;
 }
 
+function nonNegativeTimings(timings: Record<string, number>): Record<string, number> {
+  return Object.fromEntries(Object.entries(timings).filter(([, value]) => value >= 0));
+}
+
 function toStepResults(root: string, steps: StreamedFlowEvent["steps"]): StepResult[] | undefined {
   return steps?.map(({ attachments, timings, ...step }) => ({
     ...step,
-    ...ifTruthy(timings, (values) => ({ timings: { ...values } })),
+    durationMs: step.durationMs >= 0 ? step.durationMs : 0,
+    ...ifTruthy(timings, (values) => ({ timings: nonNegativeTimings(values) })),
     ...ifTruthy(mapAttachments(root, attachments), (mapped) => ({ attachments: mapped })),
   }));
+}
+
+function defaultStreamedStatus(event: StreamedFlowEvent["event"]): "passed" | "failed" | "skipped" {
+  switch (event) {
+    case "flowPass":
+      return "passed";
+    case "flowSkip":
+      return "skipped";
+    default:
+      return "failed";
+  }
 }
 
 function applyStreamedFlowResult(run: ActiveRun, event: StreamedFlowEvent): void {
   run.results.push({
     name: event.name ?? "Unnamed flow",
     platform: event.platform ?? "web",
-    status: event.status ?? (event.event === "flowPass" ? "passed" : "failed"),
-    durationMs: event.durationMs ?? 0,
+    status: event.status ?? defaultStreamedStatus(event.event),
+    durationMs: event.durationMs !== undefined && event.durationMs >= 0 ? event.durationMs : 0,
     ...ifDefined(toFlowError(event.error), (value) => ({ error: value })),
     ...ifDefined(toStepResults(run.root, event.steps), (value) => ({ steps: value })),
     attachments: mapAttachments(run.root, event.attachments),
@@ -319,19 +336,22 @@ function applyStreamedRunComplete(
   event: StreamedFlowEvent,
   platforms: Platform[],
 ): void {
+  const count = (value: number | undefined, fallback: number) =>
+    value !== undefined && Number.isInteger(value) && value >= 0 ? value : fallback;
+  const results = run.results;
   run.summary = {
-    total: event.total ?? run.results.length,
-    passed: event.passed ?? 0,
-    failed: event.failed ?? 0,
-    skipped: event.skipped ?? 0,
-    flaky: event.flaky ?? 0,
-    durationMs: event.durationMs ?? 0,
-    results: run.results,
+    total: count(event.total, results.length),
+    passed: count(event.passed, results.filter((r) => r.status === "passed").length),
+    failed: count(event.failed, results.filter((r) => r.status === "failed").length),
+    skipped: count(event.skipped, results.filter((r) => r.status === "skipped").length),
+    flaky: count(event.flaky, 0),
+    durationMs: event.durationMs !== undefined && event.durationMs >= 0 ? event.durationMs : 0,
+    results,
     platforms,
   };
 }
 
-function processStreamedLine(run: ActiveRun, line: string, platforms: Platform[]): void {
+export function processStreamedLine(run: ActiveRun, line: string, platforms: Platform[]): void {
   if (!line.trim()) return;
   const decoded = Schema.decodeOption(StreamedFlowEventJsonSchema)(line);
   if (Option.isNone(decoded)) return;
@@ -344,16 +364,29 @@ function processStreamedLine(run: ActiveRun, line: string, platforms: Platform[]
   }
 }
 
-function createStdoutEventHandler(run: ActiveRun, platforms: Platform[]): (chunk: Buffer) => void {
+export function createStdoutEventHandler(
+  run: ActiveRun,
+  platforms: Platform[],
+): { data: (chunk: Buffer) => void; end: () => void } {
   const decoder = new StringDecoder("utf8");
   let stdout = "";
-  return (chunk: Buffer) => {
-    stdout += decoder.write(chunk);
-    const lines = stdout.split("\n");
-    stdout = lines.pop() ?? ""; // keep incomplete last line
-    for (const line of lines) {
-      processStreamedLine(run, line, platforms);
-    }
+  let ended = false;
+  return {
+    data(chunk: Buffer) {
+      stdout += decoder.write(chunk);
+      const lines = stdout.split("\n");
+      stdout = lines.pop() ?? ""; // keep incomplete last line
+      for (const line of lines) {
+        processStreamedLine(run, line, platforms);
+      }
+    },
+    end() {
+      if (ended) return;
+      ended = true;
+      stdout += decoder.end();
+      if (stdout.trim()) processStreamedLine(run, stdout, platforms);
+      stdout = "";
+    },
   };
 }
 
@@ -408,9 +441,12 @@ function launchBackgroundTestRun(
       const msg = chunk.toString().trim();
       if (msg) console.log("[studio:test]", msg);
     });
-    child.stdout.on("data", createStdoutEventHandler(run, platforms));
+    const stdoutEvents = createStdoutEventHandler(run, platforms);
+    child.stdout.on("data", stdoutEvents.data);
+    child.stdout.on("end", stdoutEvents.end);
 
     child.on("close", (code) => {
+      stdoutEvents.end();
       if (code !== 0) {
         console.error("[studio:test] Process exited with code", code);
       }
@@ -434,6 +470,28 @@ function launchBackgroundTestRun(
   }
 }
 
+interface PlatformCountFilter {
+  tags?: string[] | undefined;
+  grep?: string | undefined;
+  platforms?: Array<"web" | "android" | "ios"> | undefined;
+}
+
+export function countFlowsByPlatform(
+  flows: FlowDefinition[],
+  input: PlatformCountFilter,
+  platforms: readonly Platform[],
+): Partial<Record<Platform, number>> {
+  const totals: Partial<Record<Platform, number>> = {};
+  for (const platform of platforms) {
+    totals[platform] = filterFlows(flows, {
+      tags: input.tags,
+      grep: input.grep,
+      platforms: [platform],
+    }).length;
+  }
+  return totals;
+}
+
 async function populatePlatformTotals(
   run: ActiveRun,
   platforms: readonly Platform[],
@@ -442,16 +500,7 @@ async function populatePlatformTotals(
 ): Promise<void> {
   try {
     const flows = await discoverAndLoad(flowDir);
-    const filtered = filterFlows(flows, {
-      tags: input.tags,
-      grep: input.grep,
-      platforms: input.platforms,
-    });
-    const totals: Partial<Record<Platform, number>> = {};
-    for (const p of platforms) {
-      totals[p] = filtered.length;
-    }
-    run.platformTotals = totals;
+    run.platformTotals = countFlowsByPlatform(flows, input, platforms);
   } catch {
     // If discovery fails, progress just won't show percentages
   }
