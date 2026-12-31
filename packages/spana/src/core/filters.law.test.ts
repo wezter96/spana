@@ -117,6 +117,7 @@ describe("filter path and git laws", () => {
       ['"vertical\\vname.ts"', "vertical\vname.ts"],
       ['"bell\\aname.ts"', "bell\x07name.ts"],
       ['"quote\\"name.ts"', 'quote"name.ts'],
+      ['"emoji😀\\"name.ts"', 'emoji😀"name.ts'],
       ['"unknown\\qname.ts"', "unknownqname.ts"],
       ['"octal\\101name.ts"', "octalAname.ts"],
       ['"octal\\1018name.ts"', "octalA8name.ts"],

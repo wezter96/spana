@@ -188,7 +188,11 @@ function decodeGitPath(value: string): string {
   for (let i = 1; i < value.length - 1; i++) {
     const char = value[i];
     if (char !== "\\") {
-      if (char) pushChar(char);
+      const codePoint = value.codePointAt(i);
+      if (codePoint !== undefined) {
+        pushChar(String.fromCodePoint(codePoint));
+        if (codePoint > 0xffff) i += 1;
+      }
       continue;
     }
     const next = value[++i];
