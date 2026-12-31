@@ -592,14 +592,16 @@ function matchBidiChildContext(
   if (probe.src) {
     const exact = children.find((c) => c.url === probe.src);
     if (exact) return exact;
+  }
+  if (probe.iframeIndex >= 0 && probe.iframeIndex < children.length) {
+    return children[probe.iframeIndex];
+  }
+  if (probe.src) {
     const normalizedSrc = probe.src.replace(/\/$/, "");
     const loose = children.find((c) =>
       isSameOrDescendantUrl(c.url.replace(/\/$/, ""), normalizedSrc),
     );
     if (loose) return loose;
-  }
-  if (probe.iframeIndex >= 0 && probe.iframeIndex < children.length) {
-    return children[probe.iframeIndex];
   }
   return children.length === 1 ? children[0] : undefined;
 }

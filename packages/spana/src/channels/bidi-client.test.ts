@@ -716,6 +716,18 @@ describe("BidiDomChannel cross-origin frame resolution", () => {
     expect(indexed.contexts).toEqual(["second"]);
   });
 
+  it("prefers the selected iframe index over an ambiguous redirected sibling URL", async () => {
+    const ambiguous = frameChannel(
+      { ...baseProbe, src: "https://frame.test/?a=1", iframeIndex: 0 },
+      [
+        child("selected", "https://redirected.test/"),
+        child("sibling", "https://frame.test/?a=1&b=2"),
+      ],
+    );
+    await ambiguous.channel.query({ css: "button", frame: "iframe" });
+    expect(ambiguous.contexts).toEqual(["selected"]);
+  });
+
   it("does not confuse URL-prefix siblings, out-of-range indexes, or pending frames with targets", async () => {
     const evilPrefix = frameChannel({ ...baseProbe, src: "https://frame.test", iframeIndex: -1 }, [
       child("evil", "https://frame.test.evil/"),
