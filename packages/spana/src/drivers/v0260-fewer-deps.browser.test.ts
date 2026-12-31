@@ -164,7 +164,12 @@ describe("0.26 HAR on Direct CDP", () => {
 
 describe("0.26 ARIA snapshot on Direct CDP", () => {
   // Byte-identical to Playwright 1.65's locator.ariaSnapshot() (also checked on 25 public sites).
-  for (const fixture of ["aria-basic.html", "aria-names.html", "aria-shadow.html"]) {
+  for (const fixture of [
+    "aria-basic.html",
+    "aria-names.html",
+    "aria-shadow.html",
+    "aria-css.html",
+  ]) {
     test(`${fixture} matches the Playwright engine exactly`, async () => {
       const url = `${base}/fixtures/${fixture}`;
       const mine = await snapAria(requireDriver(cdp, "cdp"), url);

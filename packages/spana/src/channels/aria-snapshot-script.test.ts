@@ -22,6 +22,11 @@ interface AriaHelpers {
   readonly yamlValue: (value: string) => string;
   readonly snapWs: (value: unknown) => string;
   readonly renderAria: (nodes: ReadonlyArray<string | AriaYamlNode>) => string;
+  readonly parseCssContent: (
+    element: { getAttribute: (name: string) => string | null },
+    value: string,
+    isPseudo: boolean,
+  ) => string | undefined;
 }
 
 function hasYamlControlChar(value: string): boolean {
@@ -35,7 +40,7 @@ function hasYamlControlChar(value: string): boolean {
 function loadAriaHelpers(): AriaHelpers {
   const context = createContext({});
   runInContext(
-    `${ARIA_SNAPSHOT_HELPERS}\n;this.__helpers = { yamlKey, yamlValue, snapWs, renderAria };`,
+    `${ARIA_SNAPSHOT_HELPERS}\n;this.__helpers = { yamlKey, yamlValue, snapWs, renderAria, parseCssContent };`,
     context,
   );
   const holder = uncheckedCast<Record<string, unknown>>(context);
@@ -97,6 +102,44 @@ describe("ARIA snapshot YAML helpers", () => {
         expect(keyIsPlain || (key.startsWith("'") && key.endsWith("'"))).toBe(true);
         expect(valueIsPlain || (value.startsWith('"') && value.endsWith('"'))).toBe(true);
         expect(hasYamlControlChar(value)).toBe(false);
+      }),
+    );
+  });
+
+  test("decodes CSS string escapes using CSS token semantics", () => {
+    const element = { getAttribute: () => null };
+    expect(helpers.parseCssContent(element, '"\\41"', true)).toBe("A");
+    expect(helpers.parseCssContent(element, '"\\000041"', true)).toBe("A");
+    expect(helpers.parseCssContent(element, '"\\41  x"', true)).toBe("A x");
+    expect(helpers.parseCssContent(element, '"\\a x"', true)).toBe("\nx");
+    expect(helpers.parseCssContent(element, '"x\\\ny"', true)).toBe("xy");
+    expect(helpers.parseCssContent(element, '"x\\\r\ny"', true)).toBe("xy");
+    expect(helpers.parseCssContent(element, '"\\""', true)).toBe('"');
+    expect(helpers.parseCssContent(element, '"\\\\"', true)).toBe("\\");
+    expect(helpers.parseCssContent(element, '"\\0"', true)).toBe("�");
+    expect(helpers.parseCssContent(element, '"\\110000"', true)).toBe("�");
+  });
+
+  test("decodes every valid hexadecimal CSS escape to its code point", () => {
+    const element = { getAttribute: () => null };
+    fc.assert(
+      fc.property(
+        fc.integer({ min: 1, max: 0x10ffff }).filter((cp) => cp < 0xd800 || cp > 0xdfff),
+        (codePoint) => {
+          expect(helpers.parseCssContent(element, `"\\${codePoint.toString(16)} "`, true)).toBe(
+            String.fromCodePoint(codePoint),
+          );
+        },
+      ),
+    );
+  });
+
+  test("never throws for malformed CSS content strings", () => {
+    const element = { getAttribute: () => null };
+    fc.assert(
+      fc.property(fc.string(), (input) => {
+        const result = helpers.parseCssContent(element, input, true);
+        expect(result === undefined || typeof result === "string").toBe(true);
       }),
     );
   });

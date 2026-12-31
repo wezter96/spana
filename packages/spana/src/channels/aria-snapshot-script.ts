@@ -223,7 +223,49 @@ export const ARIA_SNAPSHOT_HELPERS = String.raw`
         var j = i + 1;
         var str = "";
         while (j < value.length && value.charAt(j) !== ch) {
-          if (value.charAt(j) === "\\") j++;
+          if (value.charAt(j) === "\\") {
+            var esc = j + 1;
+            if (esc >= value.length) {
+              str += "\uFFFD";
+              j = esc;
+              continue;
+            }
+            var escaped = value.charAt(esc);
+            if (escaped === "\n" || escaped === "\f") {
+              j = esc + 1;
+              continue;
+            }
+            if (escaped === "\r") {
+              if (value.charAt(esc + 1) === "\n") esc++;
+              j = esc + 1;
+              continue;
+            }
+            if (/[0-9a-fA-F]/.test(escaped)) {
+              var hex = "";
+              while (esc < value.length && hex.length < 6 && /[0-9a-fA-F]/.test(value.charAt(esc))) {
+                hex += value.charAt(esc);
+                esc++;
+              }
+              if (
+                value.charAt(esc) === " " ||
+                value.charAt(esc) === "\t" ||
+                value.charAt(esc) === "\n" ||
+                value.charAt(esc) === "\f"
+              ) {
+                esc++;
+              } else if (value.charAt(esc) === "\r") {
+                esc++;
+                if (value.charAt(esc) === "\n") esc++;
+              }
+              var codePoint = parseInt(hex, 16);
+              str += codePoint === 0 || codePoint > 0x10ffff ? "\uFFFD" : String.fromCodePoint(codePoint);
+              j = esc;
+              continue;
+            }
+            str += escaped;
+            j = esc + 1;
+            continue;
+          }
           str += value.charAt(j);
           j++;
         }
