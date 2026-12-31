@@ -72,10 +72,11 @@ export function assertProfileBudget(report: ProfileReport, budget: ProfileBudget
   for (const [key, metric, read, unit] of BUDGET_CHECKS) {
     const limit = budget[key];
     if (limit === undefined) continue;
+    if (!Number.isFinite(limit)) throw new Error(`${key} must be a finite number`);
     checked++;
-    const actual = read(report);
+    const actual = read(report) ?? Number.NaN;
     const isMin = key.startsWith("min");
-    if (actual === undefined) {
+    if (!Number.isFinite(actual)) {
       breaches.push(`${metric} was not measured by ${report.source} (${key}: ${limit}${unit})`);
     } else if (isMin ? actual < limit : actual > limit) {
       breaches.push(
