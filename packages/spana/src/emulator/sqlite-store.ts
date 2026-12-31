@@ -391,11 +391,15 @@ export class SlotDbManager {
     if (existing) return existing;
     const db = this.openDb();
     try {
-      if (this.baseSnapshot) {
+      if (this.baseSnapshot && db.backend === "bun:sqlite") {
         db.restore(this.baseSnapshot);
       } else {
         this.initDb(db);
-        this.baseSnapshot = db.serialize();
+        if (this.baseSnapshot && db.backend !== "bun:sqlite") {
+          db.restore(this.baseSnapshot);
+        } else if (!this.baseSnapshot) {
+          this.baseSnapshot = db.serialize();
+        }
       }
     } catch (error) {
       try {

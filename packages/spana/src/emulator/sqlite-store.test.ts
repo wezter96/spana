@@ -365,17 +365,29 @@ describe("SlotDbManager", () => {
     }
   });
 
-  test("restores the base seed without rerunning initialization for later memory slots", () => {
-    let initCount = 0;
-    const manager = new SlotDbManager((db) => {
-      initCount += 1;
-      createItemsTable(db);
-      insertItem(db, "seed", "{}", 1, 1);
-    }, openMemoryFallbackDb);
+  test("initializes later memory slots before restoring their logical base snapshot", () => {
+    const events: string[] = [];
+    const manager = new SlotDbManager(
+      (db) => {
+        events.push("init");
+        createItemsTable(db);
+        insertItem(db, "seed", "{}", 1, 1);
+      },
+      () => {
+        const inner = openMemoryFallbackDb();
+        return {
+          ...inner,
+          restore(bytes) {
+            events.push("restore");
+            inner.restore(bytes);
+          },
+        };
+      },
+    );
     try {
       manager.getSlot();
       const worker = manager.getSlot("worker-memory");
-      expect(initCount).toBe(1);
+      expect(events).toEqual(["init", "init", "restore"]);
       expect(worker.get('SELECT id FROM "_spana_res_items" WHERE id = ?', ["seed"])).toMatchObject({
         id: "seed",
       });
