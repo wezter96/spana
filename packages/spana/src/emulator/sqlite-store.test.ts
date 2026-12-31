@@ -159,6 +159,33 @@ describe("memory sqlite fallback", () => {
     }
   });
 
+  test("returned rows are copies isolated from later caller mutation", () => {
+    const db = openMemoryFallbackDb();
+    try {
+      createItemsTable(db);
+      insertItem(db, "one", '{"value":1}', 10, 11);
+      const row = db.get('SELECT data FROM "_spana_res_items" WHERE id = ?', ["one"]);
+      expect(row).toMatchObject({ data: '{"value":1}' });
+      if (!row) throw new Error("expected memory row");
+      row["data"] = "corrupt";
+      row["created_at"] = 99;
+
+      const allRows = db.all('SELECT data FROM "_spana_res_items"');
+      expect(allRows[0]).toMatchObject({ data: '{"value":1}' });
+      if (!allRows[0]) throw new Error("expected memory rows");
+      allRows[0]["data"] = "corrupt-again";
+
+      expect(db.get('SELECT data FROM "_spana_res_items" WHERE id = ?', ["one"])).toEqual({
+        id: "one",
+        data: '{"value":1}',
+        created_at: 10,
+        updated_at: 11,
+      });
+    } finally {
+      db.close();
+    }
+  });
+
   test("restore ignores malformed tables and rows deterministically", () => {
     const db = openMemoryFallbackDb();
     try {
@@ -179,6 +206,35 @@ describe("memory sqlite fallback", () => {
       expect(db.all('SELECT data FROM "_spana_res_items"')).toEqual([
         { id: "valid", data: "{}", created_at: 2, updated_at: 3 },
       ]);
+    } finally {
+      db.close();
+    }
+  });
+
+  test("restore ignores corrupt rows and invalid table names", () => {
+    const db = openMemoryFallbackDb();
+    try {
+      db.restore(
+        new TextEncoder().encode(
+          JSON.stringify({
+            _spana_res_items: [
+              { id: "valid", data: "{}", created_at: 2, updated_at: 3 },
+              { id: "corrupt", data: 42, created_at: "bad", updated_at: null },
+            ],
+            "not-a-resource": [{ id: "invalid", data: "{}", created_at: 1, updated_at: 1 }],
+            "_spana_res_bad-hyphen": [{ id: "invalid", data: "{}", created_at: 1, updated_at: 1 }],
+          }),
+        ),
+      );
+
+      expect(db.get('SELECT data FROM "_spana_res_items" WHERE id = ?', ["corrupt"])).toBeNull();
+      expect(db.get('SELECT data FROM "_spana_res_items" WHERE id = ?', ["valid"])).toMatchObject({
+        id: "valid",
+      });
+      const serialized = uncheckedCast<Record<string, unknown>>(
+        JSON.parse(new TextDecoder().decode(db.serialize())),
+      );
+      expect(Object.keys(serialized)).toEqual(["_spana_res_items"]);
     } finally {
       db.close();
     }
@@ -222,6 +278,7 @@ describe("node sqlite fallback", () => {
         "  db.restore(snapshot);",
         "  const result = {",
         "    backend: db.backend,",
+        '    seed: db.get(\'SELECT id FROM "_spana_res_items" WHERE id = ?\', ["seed"]),',
         '    after: db.get(\'SELECT id FROM "_spana_res_items" WHERE id = ?\', ["after"]),',
         "    extraRows: db.all('SELECT data FROM \"_spana_res_extra\"'),",
         "  };",
@@ -243,16 +300,39 @@ describe("node sqlite fallback", () => {
 
   test("restores snapshots by removing rows created afterward in every resource table", () => {
     expect({ status, stderr }).toEqual({ status: 0, stderr: "" });
-    const result = uncheckedCast<{ backend: string; after: unknown; extraRows: unknown[] }>(
-      JSON.parse(stdout.trim()),
-    );
+    const result = uncheckedCast<{
+      backend: string;
+      seed: unknown;
+      after: unknown;
+      extraRows: unknown[];
+    }>(JSON.parse(stdout.trim()));
     expect(["node:sqlite", "memory"]).toContain(result.backend);
+    expect(result.seed).toMatchObject({ id: "seed" });
     expect({ after: result.after, extraRows: result.extraRows }).toEqual({
       after: null,
       extraRows: [],
     });
   });
 });
+
+function closeTrackingMemoryDb(closeError?: Error): {
+  readonly db: SqliteDb;
+  readonly closeCounts: { count: number };
+} {
+  const inner = openMemoryFallbackDb();
+  const closeCounts = { count: 0 };
+  return {
+    closeCounts,
+    db: {
+      ...inner,
+      close() {
+        closeCounts.count += 1;
+        if (closeError) throw closeError;
+        inner.close();
+      },
+    },
+  };
+}
 
 describe("SlotDbManager", () => {
   test("initializes once from the base snapshot and isolates worker slots", () => {
@@ -283,6 +363,65 @@ describe("SlotDbManager", () => {
     } finally {
       manager.closeAll();
     }
+  });
+
+  test("restores the base seed without rerunning initialization for later memory slots", () => {
+    let initCount = 0;
+    const manager = new SlotDbManager((db) => {
+      initCount += 1;
+      createItemsTable(db);
+      insertItem(db, "seed", "{}", 1, 1);
+    }, openMemoryFallbackDb);
+    try {
+      manager.getSlot();
+      const worker = manager.getSlot("worker-memory");
+      expect(initCount).toBe(1);
+      expect(worker.get('SELECT id FROM "_spana_res_items" WHERE id = ?', ["seed"])).toMatchObject({
+        id: "seed",
+      });
+    } finally {
+      manager.closeAll();
+    }
+  });
+
+  test("closes a newly opened slot when initialization fails", () => {
+    const tracking = closeTrackingMemoryDb();
+    const manager = new SlotDbManager(
+      () => {
+        throw new Error("seed failed");
+      },
+      () => tracking.db,
+    );
+
+    expect(() => manager.getSlot()).toThrow("seed failed");
+    expect(tracking.closeCounts.count).toBe(1);
+    expect(manager.listSlots()).toEqual([]);
+  });
+
+  test("closeAll cleans every slot and clears manager state even when one close fails", () => {
+    const closeError = new Error("close failed");
+    const first = closeTrackingMemoryDb(closeError);
+    const second = closeTrackingMemoryDb();
+    const queue = [first.db, second.db];
+    const manager = new SlotDbManager(
+      (db) => {
+        createItemsTable(db);
+      },
+      () => {
+        const next = queue.shift();
+        if (!next) throw new Error("unexpected extra slot");
+        return next;
+      },
+    );
+    manager.getSlot();
+    manager.getSlot("worker-close");
+    manager.snapshot("before-close");
+
+    expect(() => manager.closeAll()).toThrow("close failed");
+    expect(first.closeCounts.count).toBe(1);
+    expect(second.closeCounts.count).toBe(1);
+    expect(manager.listSlots()).toEqual([]);
+    expect(manager.hasSnapshot("before-close")).toBe(false);
   });
 
   test("resets slots to the base seed and restores named snapshots exactly", () => {
