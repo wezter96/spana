@@ -167,7 +167,7 @@ export function formatByteSize(bytes: number): string {
 }
 
 const WASM_TRAP_RE =
-  /(WebAssembly\.(RuntimeError|CompileError|LinkError)|wasm-function\[|memory access out of bounds|table index is out of bounds|integer divide by zero|integer overflow|unreachable executed|indirect call type mismatch|out of bounds memory access|null function or function signature mismatch)/i;
+  /((?:WebAssembly\.)?(?:RuntimeError|CompileError|LinkError)|wasm-function\[|memory access out of bounds|table index is out of bounds|integer divide by zero|integer overflow|unreachable executed|indirect call type mismatch|out of bounds memory access|null function or function signature mismatch)/i;
 
 /** Detect whether an error name/message/stack represents a WebAssembly trap or link/compile error. */
 export function isWasmTrapError(err: { name?: string; message?: string; stack?: string }): boolean {
@@ -191,7 +191,7 @@ export const SPANA_WASM_HOOK_SCRIPT = `(function() {
     traps: []
   };
   var nextId = 1;
-  var WASM_RE = /(WebAssembly\\.(RuntimeError|CompileError|LinkError)|wasm-function\\[|memory access out of bounds|table index is out of bounds|integer divide by zero|unreachable|indirect call type mismatch|out of bounds memory access)/i;
+  var WASM_RE = /((?:WebAssembly\\.)?(?:RuntimeError|CompileError|LinkError)|wasm-function\\[|memory access out of bounds|table index is out of bounds|integer divide by zero|unreachable|indirect call type mismatch|out of bounds memory access)/i;
 
   function trackMemory(mem) {
     if (!mem || typeof mem !== "object" || !(mem.buffer instanceof ArrayBuffer || (typeof SharedArrayBuffer !== "undefined" && mem.buffer instanceof SharedArrayBuffer))) {

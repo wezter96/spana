@@ -26,7 +26,7 @@ describe("WASM utility laws", () => {
       WebAssembly: {
         compile: async (source: unknown) => {
           if (options.failCompile) {
-            throw Object.assign(new Error("bad magic"), { name: "WebAssembly.CompileError" });
+            throw Object.assign(new Error("bad magic"), { name: "CompileError" });
           }
           return { compiled: source };
         },
@@ -167,7 +167,7 @@ describe("WASM utility laws", () => {
     expect(metrics.pendingCount).toBe(0);
     expect(metrics.moduleCount).toBe(0);
     expect(metrics.traps).toHaveLength(1);
-    expect(metrics.traps[0]?.name).toBe("WebAssembly.CompileError");
+    expect(metrics.traps[0]?.name).toBe("CompileError");
   });
 
   test("ships the WASM instrumentation hooks needed for memory metrics and traps", () => {
@@ -189,6 +189,7 @@ describe("WASM utility laws", () => {
       { name: "Error", message: "memory access out of bounds" },
       { name: "Error", message: "ordinary", stack: "wasm-function[12]:0x123" },
       { name: "WebAssembly.CompileError", message: "bad magic" },
+      { name: "CompileError", message: "bad magic" },
       { name: "Error", message: "integer divide by zero" },
     ]) {
       expect(isWasmTrapError(err)).toBe(true);
