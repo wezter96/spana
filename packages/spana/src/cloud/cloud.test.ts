@@ -54,6 +54,9 @@ beforeAll(async () => {
       } else if (req.url === "/empty-error") {
         res.writeHead(400, { "content-type": "application/json" });
         res.end(JSON.stringify({}));
+      } else if (req.url === "/empty-strings") {
+        res.writeHead(400, { "content-type": "application/json" });
+        res.end(JSON.stringify({ message: "", error: "" }));
       } else {
         res.writeHead(500, { "content-type": "text/plain" });
         res.end("not json");
@@ -87,6 +90,10 @@ describe("cloud common helpers", () => {
     expect(() => readOptionRecord("bad", "test:options")).toThrow(
       "test:options must be an object.",
     );
+    expect(() => readOptionRecord(null, "test:options")).toThrow("test:options must be an object.");
+    const nullPrototypeOption = Object.create(null);
+    const nullPrototypeRecord = { "null-prototype": nullPrototypeOption };
+    expect(readOptionRecord(nullPrototypeRecord, "test:options")).toBe(nullPrototypeRecord);
     expect(() => readOptionRecord({ fn: () => true }, "test:options")).toThrow(
       "test:options must be an object.",
     );
@@ -149,6 +156,12 @@ describe("cloud common helpers", () => {
     expect(parsed.url.hostname).toBe("hub.example.test");
     expect(() =>
       parseAppiumCredentials("https://user-only@hub.example.test/wd/hub", "Test Cloud"),
+    ).toThrow("Test Cloud helper features require credentials in execution.appium.serverUrl.");
+    expect(() => parseAppiumCredentials("not a url", "Test Cloud")).toThrow(
+      "Test Cloud helper features require a valid URL in execution.appium.serverUrl.",
+    );
+    expect(() =>
+      parseAppiumCredentials("https://user%ZZ:pass@hub.example.test/wd/hub", "Test Cloud"),
     ).toThrow("Test Cloud helper features require credentials in execution.appium.serverUrl.");
   });
 
@@ -216,6 +229,16 @@ describe("cloud common helpers", () => {
         }),
       ),
     ).toBe("Upload request failed with 400: {}");
+    expect(
+      await rejectionOf(
+        uploadMultipartJson({
+          url: `${uploadUrl}/empty-strings`,
+          auth: "Basic auth",
+          fileField: "file",
+          filePath: uploadFilePath,
+        }),
+      ),
+    ).toBe('Upload request failed with 400: {"message":"","error":""}');
   });
 
   test("rejects managed process spawn and premature-exit failures with exact diagnostics", async () => {
