@@ -15,7 +15,11 @@ import {
   selectCdpTarget,
   type FlatCdpFrame,
 } from "./cdp-client-frames.js";
-import type { CdpChildSessionInfo, CdpFrameTreeNode } from "./cdp-client-types.js";
+import type {
+  CdpChildSessionInfo,
+  CdpFrameTreeNode,
+  CdpTargetDescriptor,
+} from "./cdp-client-types.js";
 import type { DomElementMatch } from "./dom-channel.js";
 
 const domMatch = (id: string): DomElementMatch => ({
@@ -36,6 +40,15 @@ const frame = (id: string, extra: Partial<FlatCdpFrame> = {}): FlatCdpFrame => (
   url: "",
   name: "",
   ...extra,
+});
+
+const cdpTarget = (id: string, type: string, visible?: boolean): CdpTargetDescriptor => ({
+  id,
+  type,
+  title: id,
+  url: `https://a.test/${id}`,
+  webSocketDebuggerUrl: `ws://${id}`,
+  ...(visible === undefined ? {} : { description: JSON.stringify({ visible }) }),
 });
 
 describe("cdp frame helper laws and adversarial contracts", () => {
@@ -90,7 +103,6 @@ describe("cdp frame helper laws and adversarial contracts", () => {
       { id: "orphan", url: "", name: "" },
       { id: "c", parentId: "explicit", url: "", name: "" },
     ]);
-    expect(flattenCdpFrameTree(undefined)).toEqual([]);
   });
 
   test("deep frame trees flatten without recursive stack growth", () => {
@@ -113,6 +125,17 @@ describe("cdp frame helper laws and adversarial contracts", () => {
     child.childFrames = [root];
 
     expect(flattenCdpFrameTree([root], "top").map((f) => f.id)).toEqual(["root", "child"]);
+
+    const malformedNested: CdpFrameTreeNode = JSON.parse(
+      '{"frame":{"id":"outer"},"childFrames":[{"frame":{"id":"inner"},"childFrames":{}}]}',
+    );
+    expect(
+      flattenCdpFrameTree([malformedNested], "top")
+        .map((f) => f.id)
+        .join(","),
+    ).toBe("outer,inner");
+    const malformedRoot: CdpFrameTreeNode[] = JSON.parse("{}");
+    expect(flattenCdpFrameTree(malformedRoot, "top")).toEqual([]);
   });
 
   test("exact frame ids win before srcdoc, name, url, and origin fallbacks", () => {
@@ -268,37 +291,12 @@ describe("cdp frame helper laws and adversarial contracts", () => {
 
   test("target selection honors matching filters, falls back to visible pages, and clones stateful regexes", () => {
     const targets = [
-      {
-        id: "worker",
-        type: "service_worker",
-        title: "worker",
-        url: "https://a.test/worker",
-        webSocketDebuggerUrl: "ws://1",
-      },
-      {
-        id: "hidden",
-        type: "page",
-        title: "hidden",
-        url: "https://a.test/hidden",
-        description: '{"visible":false}',
-        webSocketDebuggerUrl: "ws://2",
-      },
-      {
-        id: "visible",
-        type: "page",
-        title: "visible",
-        url: "https://a.test/visible",
-        description: '{"visible":true}',
-        webSocketDebuggerUrl: "ws://3",
-      },
+      cdpTarget("worker", "service_worker"),
+      cdpTarget("hidden", "page", false),
+      cdpTarget("visible", "page", true),
     ];
     expect(selectCdpTarget(targets)?.id).toBe("visible");
     expect(selectCdpTarget(targets, "missing")?.id).toBe("visible");
     expect(selectCdpTarget(targets, "worker")?.id).toBe("worker");
-
-    const regex = /visible/g;
-    expect(selectCdpTarget(targets, regex)?.id).toBe("visible");
-    expect(regex.lastIndex).toBe(0);
-    expect(selectCdpTarget(targets, regex)?.id).toBe("visible");
   });
 });

@@ -77,7 +77,7 @@ export function flattenCdpFrameTree(
   parentId?: string,
   out: FlatCdpFrame[] = [],
 ): FlatCdpFrame[] {
-  if (!nodes) return out;
+  if (!nodes || !Array.isArray(nodes)) return out;
   const seenNodes = new Set<CdpFrameTreeNode>();
   const stack: Array<{
     nodes: readonly CdpFrameTreeNode[];
@@ -107,7 +107,7 @@ export function flattenCdpFrameTree(
         name: frame.name ?? "",
       });
     }
-    if (n.childFrames) {
+    if (Array.isArray(n.childFrames)) {
       stack.push({ nodes: n.childFrames, parentId: frameId, index: 0 });
     }
   }
