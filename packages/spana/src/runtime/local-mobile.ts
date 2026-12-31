@@ -7,6 +7,7 @@ import {
   adbShell,
   ensureAndroidDevice,
   setAndroidAnimations,
+  type AndroidDevice,
 } from "../device/android.js";
 import { firstHarmonyTarget, hdcInstall, hdcRport, hdcRportRemove } from "../device/harmony.js";
 import {
@@ -57,7 +58,38 @@ import {
   buildONegativeRuntime,
 } from "./local.js";
 
-function resolveAndroidTargetDevice(targetDevice: DiscoveredDevice | null) {
+type AndroidConnectRuntime = (params: {
+  config: ProvConfig;
+  serial: string;
+  packageName: string;
+  resolveFromConfig: (p: string) => string;
+}) => Promise<RuntimeResult | null>;
+
+/** Replaceable Android runtime boundaries used by integration tests. */
+export interface LocalAndroidRuntimeDeps {
+  readonly ensureAndroidDevice?: () => AndroidDevice | null;
+  readonly setAndroidAnimations?: (serial: string, enabled: boolean) => void;
+  readonly adbShell?: (serial: string, command: string) => string;
+  readonly adbInstall?: (serial: string, apkPath: string) => void;
+  readonly connectRuntime?: AndroidConnectRuntime;
+}
+
+/** Parse exact package IDs from `pm list packages` output. */
+export function parseAndroidPackageList(output: string): string[] {
+  const packages: string[] = [];
+  for (const rawLine of output.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line.startsWith("package:")) continue;
+    const packageName = line.slice("package:".length);
+    if (packageName) packages.push(packageName);
+  }
+  return packages;
+}
+
+function resolveAndroidTargetDevice(
+  targetDevice: DiscoveredDevice | null,
+  deps?: LocalAndroidRuntimeDeps,
+) {
   if (targetDevice?.platform === "android") {
     return {
       serial: targetDevice.id,
@@ -65,7 +97,7 @@ function resolveAndroidTargetDevice(targetDevice: DiscoveredDevice | null) {
       type: targetDevice.type === "emulator" ? ("emulator" as const) : ("device" as const),
     };
   }
-  return ensureAndroidDevice();
+  return (deps?.ensureAndroidDevice ?? ensureAndroidDevice)();
 }
 
 function ensureAndroidAppInstalled(
@@ -73,16 +105,17 @@ function ensureAndroidAppInstalled(
   packageName: string,
   androidAppPath: string | undefined,
   resolveFromConfig: (p: string) => string,
+  deps?: LocalAndroidRuntimeDeps,
 ): void {
   if (!androidAppPath || !packageName) return;
   try {
-    const output = adbShell(serial, `pm list packages ${packageName}`);
-    if (output.includes(packageName)) return;
+    const output = (deps?.adbShell ?? adbShell)(serial, `pm list packages ${packageName}`);
+    if (parseAndroidPackageList(output).includes(packageName)) return;
   } catch {
     // Fall through to install when `pm list packages` fails.
   }
   console.log(`Installing ${packageName} on Android device...`);
-  adbInstall(serial, resolveFromConfig(androidAppPath));
+  (deps?.adbInstall ?? adbInstall)(serial, resolveFromConfig(androidAppPath));
 }
 
 function tryReverseAndroidBridgePort(serial: string, port: number | null): void {
@@ -321,6 +354,7 @@ export async function buildLocalAndroidRuntime(
   config: ProvConfig,
   targetDevice: DiscoveredDevice | null,
   resolveFromConfig: (p: string) => string,
+  deps?: LocalAndroidRuntimeDeps,
 ): Promise<RuntimeResult | null> {
   const packageName = config.apps?.android?.packageName ?? "";
   const customAdapter = resolveDriverAdapter("android");
@@ -382,22 +416,23 @@ export async function buildLocalAndroidRuntime(
     );
   }
 
-  const device = resolveAndroidTargetDevice(targetDevice);
+  const device = resolveAndroidTargetDevice(targetDevice, deps);
   if (!device) {
     console.log("No Android device/emulator available. Skipping android platform.");
     return null;
   }
   if (config.apps?.android?.disableAnimations || config.defaults?.disableAnimations) {
-    setAndroidAnimations(device.serial, false);
+    (deps?.setAndroidAnimations ?? setAndroidAnimations)(device.serial, false);
   }
   ensureAndroidAppInstalled(
     device.serial,
     packageName,
     config.apps?.android?.appPath,
     resolveFromConfig,
+    deps,
   );
 
-  return connectAndroidDriverRuntime({
+  return (deps?.connectRuntime ?? connectAndroidDriverRuntime)({
     config,
     serial: device.serial,
     packageName,
