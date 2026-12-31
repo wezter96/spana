@@ -227,7 +227,11 @@ test("entity decoding, controls, and quoting decide script URLs exactly", () => 
     ['<a href="&#x0;javascript:x">x</a>', '<a href="#">x</a>'],
     ['<a href="\x7fjavascript:x">x</a>', '<a href="\x7fjavascript:x">x</a>'],
     ['<a href="&#x110000;javascript:x">x</a>', '<a href="&#x110000;javascript:x">x</a>'],
+    ['<a href="data:text&sol;html,x">x</a>', '<a href="#">x</a>'],
+    ['<a href="&#106;avascript&colon;x">x</a>', '<a href="#">x</a>'],
+    ['<a href="javascript:', '<a href="#"'],
     ["<a href='javascript:x'>x</a>", '<a href="#">x</a>'],
+    ["<a href='j a v a script:x'>x</a>", '<a href="#">x</a>'],
     ["<a href=javascript:x>x</a>", '<a href="#">x</a>'],
     ["<a href=\"javascript:x'>x</a>", '<a href="#"'],
   ]);
@@ -247,6 +251,13 @@ test("alphabetic tag starts and HTML whitespace forms control attribute scanning
     ["<img onclick\r=x>", "<img data-spana-blocked-onclick\r=x>"],
     ['<img src="a>b" onclick="x">', '<img src="a>b" data-spana-blocked-onclick="x">'],
   ]);
+});
+
+test("every HTML whitespace form still terminates dangerous tag names", () => {
+  for (const ws of [" ", "\t", "\n", "\r", "\f"]) {
+    const input = `<script${ws}>x</script${ws}>`;
+    expect(sanitizeSnapshotHtml(input)).toBe(`&lt;script${ws}>x&lt;/script${ws}>`);
+  }
 });
 
 test("comments, doctype, and unclosed input remain inert byte-for-byte", () => {
@@ -276,18 +287,46 @@ test("style escaping handles quotes, escapes, newlines, and unterminated constru
       "<style>.a{content:'unclosed\\3c script>}</style>",
     ],
     ["<style>.a{/*unclosed<script>}</style>", "<style>.a{/*unclosed\\3c script>}</style>"],
+    ['<style >.p{content:"<x"}</style>', '<style >.p{content:"\\3c x"}</style>'],
   ]);
 });
 
-test("iframe restoration decodes decimal and hex srcdoc entities exactly", () => {
+test("iframe restoration decodes decimal, hex, and quote srcdoc entities exactly", () => {
   const expected =
     '<iframe data-spana-iframe="1" srcdoc="&lt;p data-x=&quot;A&amp;B&quot;&gt;x&lt;/p&gt;"></iframe>';
   for (const encoded of [
     "&#60;p data-x=&#34;A&#38;B&#34;&#62;x&#60;/p&#62;",
     "&#x3c;p data-x=&#x22;A&#x26;B&#x22;&#x3e;x&#x3c;/p&#x3e;",
+    "&lt;p data-x=&quot;A&amp;B&quot;&gt;x&lt;/p&gt;",
   ]) {
     const store = createDomSnapshotStore();
     const input = `<iframe data-spana-iframe="1" data-spana-srcdoc="${encoded}"></iframe>`;
+    const id = store.add(rawSnapshot(input, { baseURI: undefined }), 1).id ?? "";
+    expect(store.snapshots[id]?.html).toBe(expected);
+  }
+
+  const apostrophe = createDomSnapshotStore();
+  const input =
+    '<iframe data-spana-iframe="1" data-spana-srcdoc="&lt;p data-x=&apos;A&apos;&gt;x&lt;/p&gt;"></iframe>';
+  const id = apostrophe.add(rawSnapshot(input, { baseURI: undefined }), 1).id ?? "";
+  expect(apostrophe.snapshots[id]?.html).toBe(
+    '<iframe data-spana-iframe="1" srcdoc="&lt;p data-x=\'A\'&gt;x&lt;/p&gt;"></iframe>',
+  );
+});
+
+test("unterminated iframe srcdoc quotes keep mismatched trailing text exactly", () => {
+  const cases: readonly [string, string][] = [
+    [
+      '<iframe data-spana-iframe="1" data-spana-srcdoc="',
+      '<iframe data-spana-iframe="1" srcdoc=""',
+    ],
+    [
+      '<iframe data-spana-iframe="1" data-spana-srcdoc="x\'',
+      '<iframe data-spana-iframe="1" srcdoc="x\'"',
+    ],
+  ];
+  for (const [input, expected] of cases) {
+    const store = createDomSnapshotStore();
     const id = store.add(rawSnapshot(input, { baseURI: undefined }), 1).id ?? "";
     expect(store.snapshots[id]?.html).toBe(expected);
   }
@@ -307,6 +346,10 @@ test("iframe promotion requires the exact marker but keeps comments inert", () =
     [
       `<iframe DATA-SPANA-IFRAME="1" DATA-SPANA-SRCDOC="${inner}"></iframe>`,
       '<iframe DATA-SPANA-IFRAME="1" srcdoc="&lt;p&gt;x&lt;/p&gt;"></iframe>',
+    ],
+    [
+      `<iframe data-owner="1" data-spana-srcdoc="${inner}"></iframe>`,
+      '<iframe data-owner="1" ></iframe>',
     ],
     [
       `<!-- <iframe data-spana-iframe="1" data-spana-srcdoc="${inner}"></iframe> -->`,
@@ -488,6 +531,12 @@ test("store drops negative byte and clock metadata instead of storing corrupt en
     expect(store.add(raw, mutation.timestampMs ?? 1)).toEqual({});
     expect(Object.keys(store.snapshots)).toEqual([]);
   }
+});
+
+test("an omitted zero-byte snapshot keeps its exact zero byte count", () => {
+  const store = createDomSnapshotStore();
+  const id = store.add({ ...rawSnapshot(undefined), bytes: 0 }, 1).id ?? "";
+  expect(store.snapshots[id]).toMatchObject({ bytes: 0, truncated: true });
 });
 
 test("truncated snapshot ids include their byte sizes", () => {

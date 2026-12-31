@@ -374,8 +374,8 @@ const DANGEROUS_TAGS = new Set([
   "frame",
   "applet",
 ]);
-const ENTITY = /&(?:#x([0-9a-f]+)|#(\d+)|(tab|newline|colon));?/gi;
-const NAMED_ENTITY: Record<string, string> = { tab: "\t", newline: "\n", colon: ":" };
+const ENTITY = /&(?:#x([0-9a-f]+)|#(\d+)|(tab|newline|colon|sol));?/gi;
+const NAMED_ENTITY: Record<string, string> = { tab: "\t", newline: "\n", colon: ":", sol: "/" };
 const HTML_ATTR_ENTITY = /&(?:#x([0-9a-f]+)|#(\d+)|(amp|lt|gt|quot|apos));/gi;
 const HTML_NAMED_ENTITY: Record<string, string> = {
   amp: "&",
