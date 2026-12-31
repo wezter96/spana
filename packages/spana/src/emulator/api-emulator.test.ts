@@ -165,6 +165,14 @@ describe("createApiEmulator resources", () => {
         },
       }),
     ).toThrow('Emulator resources "first" and "second" collide on route path "/api/shared"');
+    expect(() =>
+      createApiEmulator({
+        resources: {
+          first: { path: "/api/shared" },
+          second: { path: "/api//shared" },
+        },
+      }),
+    ).toThrow('Emulator resources "first" and "second" collide on route path "/api/shared"');
   });
 
   test("supports a resource mounted at the root path", async () => {

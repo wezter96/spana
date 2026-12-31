@@ -144,7 +144,7 @@ function sqliteTableKey(table: string): string {
 }
 
 function resourceBasePath(name: string, spec: EmulatorResourceSpec): string {
-  const trimmed = (spec.path ?? `/api/${name}`).replace(/\/+$/, "");
+  const trimmed = (spec.path ?? `/api/${name}`).replaceAll(/\/+/g, "/").replace(/\/+$/, "");
   return trimmed === "" ? "/" : trimmed;
 }
 
