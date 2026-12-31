@@ -198,6 +198,7 @@ describe("WASM utility laws", () => {
     for (const err of [
       {},
       { name: "TypeError", message: "not a function" },
+      { name: "Error", message: "IntentionalChaosRuntimeError" },
       { name: "Error", message: "timeout", stack: "at test.ts:1" },
     ]) {
       expect(isWasmTrapError(err)).toBe(false);
