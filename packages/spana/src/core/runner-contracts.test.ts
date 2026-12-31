@@ -69,6 +69,8 @@ Given(${JSON.stringify(`${prefix} `)} + suffix, async () => {});
 
       await writeDep("one");
       await writeSteps("first");
+      // Preload the dependency so reload cannot rely on observing it as a new cache entry.
+      await import(join(stepsDir, "dep.ts"));
       globalRegistry.clear();
       await loadStepFiles([stepPath]);
       await loadStepFiles([stepPath]);

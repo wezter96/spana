@@ -147,7 +147,6 @@ export interface LoadStepFilesOptions {
 // ModuleGraph shares parsed dependency code by path, so it cannot pick up edited relative imports.
 const moduleRequire = createRequire(import.meta.url);
 const runtimeRoot = fileURLToPath(new URL("..", import.meta.url));
-const trackedStepModulePaths = new Set<string>();
 let invalidatedReloadKey: string | undefined;
 
 function isUserModuleCachePath(path: string): boolean {
@@ -158,25 +157,10 @@ function isUserModuleCachePath(path: string): boolean {
   );
 }
 
-function trackNewlyLoadedStepModules(before: ReadonlySet<string>): void {
-  for (const path of Object.keys(moduleRequire.cache)) {
-    if (!before.has(path) && isUserModuleCachePath(path)) trackedStepModulePaths.add(path);
-  }
-}
-
-async function importStepModule(absolute: string): Promise<unknown> {
-  const before = new Set(Object.keys(moduleRequire.cache));
-  try {
-    return await import(absolute);
-  } finally {
-    trackNewlyLoadedStepModules(before);
-  }
-}
-
 function invalidateStepModulesForReload(reloadKey: string): void {
   if (invalidatedReloadKey === reloadKey) return;
-  for (const path of trackedStepModulePaths) {
-    delete moduleRequire.cache[path];
+  for (const path of Object.keys(moduleRequire.cache)) {
+    if (isUserModuleCachePath(path)) delete moduleRequire.cache[path];
   }
   invalidatedReloadKey = reloadKey;
 }
@@ -184,7 +168,7 @@ function invalidateStepModulesForReload(reloadKey: string): void {
 async function importReloadedStepFile(absolute: string, reloadKey: string): Promise<unknown> {
   if (typeof Bun !== "undefined") {
     invalidateStepModulesForReload(reloadKey);
-    return importStepModule(absolute);
+    return import(absolute);
   }
 
   const fileStat = await stat(absolute);
@@ -200,7 +184,7 @@ async function loadStepFile(path: string, reloadKey?: string): Promise<void> {
   const absolute = resolve(path);
   const stepModule: unknown =
     reloadKey === undefined
-      ? await importStepModule(absolute)
+      ? await import(absolute)
       : await importReloadedStepFile(absolute, reloadKey);
   if (stepModule === null) {
     throw new Error(`Invalid step module: ${path}`);
