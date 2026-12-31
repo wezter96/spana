@@ -1007,16 +1007,19 @@ const INDEX_RESOLUTIONS = RESOLVE_EXTENSIONS.filter((ext) => ext.startsWith("/in
 function resolveLocalImport(fromFileAbs: string, specifier: string): string | null {
   const baseDir = dirname(fromFileAbs);
   const rawTarget = resolve(baseDir, specifier);
-  try {
-    if (statSync(rawTarget).isDirectory()) {
-      for (const ext of INDEX_RESOLUTIONS) {
-        const full = rawTarget + ext;
-        if (existsSync(full) && statSync(full).isFile()) return full;
+  const explicitDirectory = specifier === "." || specifier === ".." || specifier.endsWith("/");
+  if (explicitDirectory) {
+    try {
+      if (statSync(rawTarget).isDirectory()) {
+        for (const ext of INDEX_RESOLUTIONS) {
+          const full = rawTarget + ext;
+          if (existsSync(full) && statSync(full).isFile()) return full;
+        }
+        return null;
       }
-      return null;
+    } catch {
+      // Missing or unreadable targets fall through to file-extension resolution.
     }
-  } catch {
-    // Missing or unreadable targets fall through to file-extension resolution.
   }
   // Handle TS ESM `.js` -> `.ts` / `.tsx` extension rewriting
   const withoutJs = rawTarget.replace(/\.m?js$/, "");

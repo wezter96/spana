@@ -323,6 +323,20 @@ describe("deterministic rule and import-graph laws", () => {
       expect(deps.has(path)).toBe(true);
     }
 
+    const shadowedDirectoryCwd = fixture({
+      "flow.ts": 'import "./helpers";',
+      "helpers.ts": "",
+      "helpers/index.ts": "",
+    });
+    const shadowedDirectoryDeps = collectTransitiveImports(
+      join(shadowedDirectoryCwd, "flow.ts"),
+      shadowedDirectoryCwd,
+      12,
+      new Map(),
+    );
+    expect(shadowedDirectoryDeps).toContain("helpers.ts");
+    expect(shadowedDirectoryDeps).not.toContain("helpers/index.ts");
+
     const depthCwd = fixture({
       "flow.ts": 'import "./one";',
       "one.ts": 'import "./two";',
