@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import * as fc from "fast-check";
 import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, join, sep } from "node:path";
 import {
   applyTestFilters,
   collectGitChanges,
@@ -63,11 +63,12 @@ const fixture = (files: Record<string, string>): string => {
 
 describe("filter path and git laws", () => {
   test("path normalization, git status parsing, and byte-exact diff truncation", () => {
-    for (const path of "package.json bun.lock bun.lockb package-lock.json pnpm-lock.yaml yarn.lock spana.config.ts spana.config.prod.mjs src/package.json .\\config\\spana.config.js ./spana.config.mts".split(
+    for (const path of "package.json bun.lock bun.lockb package-lock.json pnpm-lock.yaml yarn.lock spana.config.ts spana.config.prod.mjs src/package.json ./spana.config.mts".split(
       " ",
     )) {
       expect(isConfigOrLockfile(path)).toBe(true);
     }
+    expect(isConfigOrLockfile(".\\config\\spana.config.js")).toBe(sep === "\\");
     for (const path of "spana.config.json spana.config..ts xspana.config.ts spana.config.prod.extra.ts package.json5 src/yarn.lockfile".split(
       " ",
     )) {
@@ -81,15 +82,19 @@ describe("filter path and git laws", () => {
       seen.push(args);
       if (args[0] === "merge-base") throw new Error("missing object");
       if (args[1] === "--name-status") {
-        return "\nA\t./src\\added.ts\nD\tsrc/deleted.ts\nC100\tsrc/copy-from.ts\tsrc/copy-to.ts\nR100\tsrc/only-two.ts\n";
+        return '\nA\t./src\\added.ts\nD\tsrc/deleted.ts\nC100\tsrc/copy-from.ts\tsrc/copy-to.ts\nR100\tsrc/only-two.ts\nM\t"literal\\\\backslash.ts"\n';
       }
       return "1234567890";
     });
     expect(seen[1]?.[2]).toBe("base");
+    const addedPath = sep === "\\" ? "src/added.ts" : "src\\added.ts";
+    const backslashPath = sep === "\\" ? "literal/backslash.ts" : "literal\\backslash.ts";
     expect(out.entries.map((e) => `${e.status}:${e.path}`).join("|")).toBe(
-      "A:src/added.ts|D:src/deleted.ts|C:src/copy-to.ts|R:src/only-two.ts",
+      `A:${addedPath}|D:src/deleted.ts|C:src/copy-to.ts|R:src/only-two.ts|M:${backslashPath}`,
     );
-    expect(out.files.join("|")).toBe("src/added.ts|src/deleted.ts|src/copy-to.ts|src/only-two.ts");
+    expect(out.files.join("|")).toBe(
+      `${addedPath}|src/deleted.ts|src/copy-to.ts|src/only-two.ts|${backslashPath}`,
+    );
     expect(out.truncated).toBe(false);
     expect(out.diffBytes).toBe(10);
 

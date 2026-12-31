@@ -2,7 +2,7 @@ import { Option, Predicate, Schema } from "effect";
 import { whenObj, ifDefined, ifTruthy } from "./compact.js";
 import { execFileSync } from "node:child_process";
 import { readFileSync, existsSync, statSync } from "node:fs";
-import { basename, dirname, relative, resolve } from "node:path";
+import { basename, dirname, relative, resolve, sep } from "node:path";
 import { StringDecoder } from "node:string_decoder";
 import type { FlowDefinition } from "../api/flow.js";
 import type { Platform } from "../schemas/selector.js";
@@ -100,7 +100,7 @@ const DEFAULT_LOCKFILES = new Set([
 const DEFAULT_MAX_DIFF_BYTES = 60 * 1024; // 60 kB fail-open safety ceiling
 
 function normalizePath(p: string): string {
-  return p.replaceAll("\\", "/").replace(/^\.\//, "");
+  return (sep === "\\" ? p.replaceAll("\\", "/") : p).replace(/^\.\//, "");
 }
 
 export function isConfigOrLockfile(filePath: string, configPath?: string): boolean {
