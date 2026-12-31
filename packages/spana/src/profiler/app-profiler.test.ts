@@ -68,7 +68,7 @@ describe("createAppProfiler", () => {
     expect(evaluateCalls).toBe(4);
   });
 
-  test("keeps a failed stop active so it can be retried", async () => {
+  test("releases a failed stop so a fresh capture can replace it", async () => {
     let evaluateCalls = 0;
     const profiler = createAppProfiler(
       context(async () => {
@@ -80,12 +80,13 @@ describe("createAppProfiler", () => {
 
     await profiler.start();
     expect(await rejectionOf(profiler.stop())).toContain("stop failed");
+    await profiler.start();
     await profiler.stop();
-    expect(evaluateCalls).toBe(3);
+    expect(evaluateCalls).toBe(4);
     expect(await rejectionOf(profiler.stop())).toContain("no profile is running");
   });
 
-  test("rejects a concurrent stop instead of stopping the same profile twice", async () => {
+  test("does not stop the same profile twice", async () => {
     let evaluateCalls = 0;
     let releaseStop = () => {};
     const stopGate = new Promise<void>((resolve) => {
@@ -101,9 +102,7 @@ describe("createAppProfiler", () => {
 
     await profiler.start();
     const firstStop = profiler.stop();
-    expect(await rejectionOf(profiler.stop())).toBe(
-      "app.profiler.stop(): stop is already in progress",
-    );
+    expect(await rejectionOf(profiler.stop())).toContain("no profile is running");
     releaseStop();
     await firstStop;
     expect(evaluateCalls).toBe(2);

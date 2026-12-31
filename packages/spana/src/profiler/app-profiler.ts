@@ -79,20 +79,6 @@ export function shouldUsePageEvaluateForIdle(
 export function createAppProfiler(ctx: AppProfilerContext): AppProfiler {
   let active: Profiler | undefined;
   let starting = false;
-  let stopping: Profiler | undefined;
-  const stopProfiler = async (profiler: Profiler) => {
-    if (stopping === profiler) {
-      throw new Error("app.profiler.stop(): stop is already in progress");
-    }
-    stopping = profiler;
-    try {
-      const report = await profiler.stop();
-      active = undefined;
-      return report;
-    } finally {
-      stopping = undefined;
-    }
-  };
   return {
     async start(opts = {}) {
       if (active || starting)
@@ -108,7 +94,8 @@ export function createAppProfiler(ctx: AppProfilerContext): AppProfiler {
         // A flow that ends without stop() must not leave xctrace or perfetto running.
         ctx.registerCleanup?.(async () => {
           if (active !== profiler) return;
-          await stopProfiler(profiler).then(ignoreBestEffortFailure, ignoreBestEffortFailure);
+          active = undefined;
+          await profiler.stop().then(ignoreBestEffortFailure, ignoreBestEffortFailure);
         });
       } finally {
         starting = false;
@@ -118,7 +105,8 @@ export function createAppProfiler(ctx: AppProfilerContext): AppProfiler {
       const profiler = active;
       if (!profiler)
         throw new Error("app.profiler.stop(): no profile is running; call start() first");
-      return stopProfiler(profiler);
+      active = undefined;
+      return profiler.stop();
     },
     async waitForIdle(opts = {}) {
       const onWeb = shouldUsePageEvaluateForIdle(opts, (await ctx.device()).platform);
