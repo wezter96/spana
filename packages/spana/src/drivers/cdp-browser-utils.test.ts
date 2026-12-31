@@ -594,7 +594,7 @@ describe("CDP browser utility contracts", () => {
         cdpUrl: "ws://127.0.0.1:9222/devtools/browser/abc",
         useBrowserContexts: false,
       }).useContexts,
-    ).toBe(false);
+    ).toBe(true);
     expect(
       resolveInitialDriverConfig({
         cdpUrl: "ws://127.0.0.1:9222/devtools/browser/abc",

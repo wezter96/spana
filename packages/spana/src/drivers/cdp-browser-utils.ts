@@ -322,10 +322,10 @@ function resolveWarmAssetList(
 function resolveEndpointConfig(options: LightweightCdpDriverOptions): EndpointConfig {
   const isBrowserWs = options.cdpUrl.includes("/devtools/browser/");
   const useContexts =
+    Boolean(options.useBrowserContexts) ||
     Boolean(options.freshContextPerFlow) ||
     options.contextIsolation !== undefined ||
-    options.useBrowserContexts === true ||
-    (options.useBrowserContexts === undefined && isBrowserWs);
+    isBrowserWs;
   const effectiveFreshContextPerFlow =
     options.freshContextPerFlow ?? options.contextIsolation !== undefined;
   const isWs = options.cdpUrl.startsWith("ws://") || options.cdpUrl.startsWith("wss://");
