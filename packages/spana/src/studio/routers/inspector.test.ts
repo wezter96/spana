@@ -122,6 +122,36 @@ describe("InspectorSessionManager", () => {
     expect(connectCalls).toBe(2);
   });
 
+  test("does not close an in-flight replacement when resetting an older session", async () => {
+    const firstDisconnects: number[] = [];
+    const replacementDisconnects: number[] = [];
+    const oldSession = controllableSession(firstDisconnects);
+    const replacement = controllableSession(replacementDisconnects);
+    let connectCalls = 0;
+    let release = () => {};
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const manager = new InspectorSessionManager(async () => {
+      connectCalls += 1;
+      if (connectCalls === 2) await gate;
+      return connectCalls === 1 ? oldSession : replacement;
+    });
+    const config = uncheckedCast<ProvConfig>({});
+
+    expect(await manager.getOrCreateSession("web", config)).toBe(oldSession);
+    await manager.disconnectSession("web");
+    const reconnecting = manager.getOrCreateSession("web", config);
+    const resetting = manager.disconnectSessionIfCurrent("web", undefined, oldSession);
+    release();
+    await resetting;
+    expect(await reconnecting).toBe(replacement);
+    expect(replacementDisconnects).toEqual([]);
+
+    await manager.disconnectSessionIfCurrent("web", undefined, replacement);
+    expect(replacementDisconnects).toEqual([1]);
+  });
+
   test("coalesces concurrent disconnects and does not cache failed connections", async () => {
     const disconnects: number[] = [];
     const session = controllableSession(disconnects);
