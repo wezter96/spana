@@ -4,6 +4,7 @@ import { orpc, client } from "@/lib/client";
 import { elementsAtPoint } from "@/lib/element-tree";
 import { Square, Circle, Trash2, Copy } from "lucide-react";
 import { studioTestId, toStudioTestIdSegment } from "@/lib/test-ids";
+import { toast } from "sonner";
 
 type Platform = "web" | "android" | "ios";
 type RecorderState = "idle" | "recording" | "stopped";
@@ -650,6 +651,7 @@ export function RecorderPage() {
         await refreshSession();
       } catch (err) {
         console.error("Failed to add action:", err);
+        toast.error("Could not record the selected action.");
       }
     },
     [sessionId, hierarchyData, platform, refreshSession],
@@ -670,8 +672,9 @@ export function RecorderPage() {
           },
         });
         await refreshSession();
-      } catch {
-        // ignore
+      } catch (err) {
+        console.error("Failed to add action:", err);
+        toast.error("Could not record the selected action.");
       }
     },
     [sessionId, refreshSession],
