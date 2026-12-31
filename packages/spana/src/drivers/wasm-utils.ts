@@ -338,7 +338,6 @@ export const SPANA_WASM_HOOK_SCRIPT = `(function() {
         return Promise.resolve(original.apply(WebAssembly, arguments)).then(
           function(module) {
             state.pendingCount = Math.max(0, state.pendingCount - 1);
-            state.moduleCount += 1;
             var elapsed = Math.round((typeof performance !== "undefined" ? performance.now() : Date.now()) - t0);
             state.modules.push({
               id: nextId++,

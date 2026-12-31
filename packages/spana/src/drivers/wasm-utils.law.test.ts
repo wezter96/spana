@@ -46,6 +46,7 @@ describe("WASM utility laws", () => {
       compile: sandbox.WebAssembly.compile,
       compileStreaming: sandbox.WebAssembly.compileStreaming,
       metrics: () => api.getMetrics(),
+      isReady: (minModules) => api.isReady(minModules),
     };
   }
 
@@ -149,8 +150,9 @@ describe("WASM utility laws", () => {
     expect(streamed).toEqual({ compiled: { body: true } });
 
     const metrics = harness.metrics();
-    expect(metrics.moduleCount).toBe(2);
+    expect(metrics.moduleCount).toBe(0);
     expect(metrics.pendingCount).toBe(0);
+    expect(harness.isReady(1)).toBe(false);
     expect(metrics.modules).toHaveLength(2);
     expect(metrics.modules[0]?.compileMs).toBe(0);
     expect(metrics.modules[0]?.sizeBytes).toBe(3);
