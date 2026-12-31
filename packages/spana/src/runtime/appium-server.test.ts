@@ -56,6 +56,7 @@ function makeFakeAppium(
     | "port-busy"
     | "port-busy-noisy-once"
     | "stale-port-error"
+    | "legacy-status"
     | "bad-status",
 ): string {
   const dir = mkdtempSync(join(tmpdir(), "spana-fake-appium-"));
@@ -103,11 +104,15 @@ const server = http.createServer((req, res) => {
   if (req.url === "/status") {
     res.writeHead(200, { "Content-Type": "application/json" });
     if (${JSON.stringify(behavior)} === "bad-status") {
-      const responses = ["not json", "{}", JSON.stringify({ value: { ready: false } })];
+      const responses = ["not json", JSON.stringify({ value: { ready: false } })];
       res.end(responses[statusRequests++ % responses.length]);
       return;
     }
-    res.end(JSON.stringify({ value: { ready: true, build: { version: "fake" } } }));
+    res.end(
+      ${JSON.stringify(behavior)} === "legacy-status"
+        ? JSON.stringify({ value: { build: { version: "2.0.1" } } })
+        : JSON.stringify({ value: { ready: true, build: { version: "fake" } } }),
+    );
     return;
   }
   res.writeHead(404);
@@ -218,6 +223,14 @@ describe("startLocalAppium", () => {
       /^Local Appium server at http:\/\/127\.0\.0\.1:\d+ did not become ready within 500ms\. Check that `.+` is installed and that required drivers \(xcuitest, uiautomator2\) are installed\.$/,
     );
     await waitForFakeFile(binary, "sigterm");
+  });
+
+  test("accepts Appium 2.0 status responses that omit the ready field", async () => {
+    const binary = makeFakeAppium("legacy-status");
+    const started = await startLocalAppium({ binary, readyTimeout: 1_000 });
+    const res = await fetch(`${started.url}/status`);
+    expect(res.ok).toBe(true);
+    await started.stop();
   });
 
   test("does not treat malformed status JSON as readiness", async () => {

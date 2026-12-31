@@ -145,7 +145,7 @@ async function isAppiumReady(url: string): Promise<boolean> {
   const text = await res.text().catch(() => "");
   const parsed = Schema.decodeOption(AppiumStatusJsonSchema)(text);
   if (Option.isNone(parsed)) return false;
-  return parsed.value.value?.ready === true;
+  return parsed.value.value?.ready !== false;
 }
 
 async function pollUntilReady(
