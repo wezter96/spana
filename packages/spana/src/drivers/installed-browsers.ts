@@ -68,7 +68,9 @@ function readCacheEntries(root: string): readonly string[] | undefined {
 
 function versionParts(directory: string, kind: InstallableBrowser): readonly number[] | undefined {
   const parts = directory.slice(kind.length + 1).split(".");
-  return parts.every((part) => /^\d+$/.test(part)) ? parts.map(Number) : undefined;
+  return parts.length === 4 && parts.every((part) => /^\d+$/.test(part))
+    ? parts.map(Number)
+    : undefined;
 }
 
 /** Newest installed build of `kind` in spana's cache. */

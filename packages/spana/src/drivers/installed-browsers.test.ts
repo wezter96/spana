@@ -94,11 +94,12 @@ describe("installed browser cache", () => {
     expect(findSpanaInstalledBrowser("chrome")).toBe(newest);
   });
 
-  test("compares missing numeric components as zero and keeps browser kinds isolated", () => {
-    const shorter = installFake("chrome", "100.0");
+  test("requires four-part versions and keeps browser kinds isolated", () => {
+    installFake("chrome", "100.0");
     installFake("chrome", "100");
+    const chrome = installFake("chrome", "100.0.0.0");
     installFake("headless-shell", "101.0.0.0");
-    expect(findSpanaInstalledBrowser("chrome")).toBe(shorter);
+    expect(findSpanaInstalledBrowser("chrome")).toBe(chrome);
     expect(findSpanaInstalledBrowser("headless-shell")).toContain("headless-shell-101.0.0.0");
   });
 
