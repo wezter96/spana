@@ -3,6 +3,56 @@ import { appendFileSync, mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { FlowResult, Reporter, RunSummary } from "./types.js";
 
+function escapeHtml(value: string): string {
+  return value
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;");
+}
+
+function stripControlSequences(value: string): string {
+  let output = "";
+  let index = 0;
+  while (index < value.length) {
+    const code = value.charCodeAt(index);
+    if (code === 27) {
+      const next = value.charCodeAt(index + 1);
+      if (next === 91) {
+        let end = index + 2;
+        while (end < value.length) {
+          const endCode = value.charCodeAt(end);
+          end++;
+          if (endCode >= 64 && endCode <= 126) break;
+        }
+        index = end;
+        continue;
+      }
+      index += (next >= 64 && next <= 90) || (next >= 92 && next <= 95) ? 2 : 1;
+      continue;
+    }
+    if (code <= 8 || code === 11 || code === 12 || (code >= 14 && code <= 31) || code === 127) {
+      index++;
+      continue;
+    }
+    output += value[index];
+    index++;
+  }
+  return output;
+}
+
+function inlineMarkdownText(value: string): string {
+  return escapeHtml(stripControlSequences(value));
+}
+
+function codeFenceFor(value: string): string {
+  let longestRun = 0;
+  for (const match of value.matchAll(/`+/g)) {
+    longestRun = Math.max(longestRun, match[0].length);
+  }
+  return "`".repeat(Math.max(3, longestRun + 1));
+}
+
 export interface GitHubPrReporterOptions {
   /** Directory where `github-pr-summary.md` is written (default: `./spana-output`). */
   outputDir?: string;
@@ -14,7 +64,11 @@ export interface GitHubPrReporterOptions {
 
 function formatFilterSavings(filterSummaries: readonly string[]): string[] {
   if (filterSummaries.length === 0) return [];
-  return ["", "**CI Filter Savings:**", ...filterSummaries.map((note) => `- \`${note}\``)];
+  return [
+    "",
+    "**CI Filter Savings:**",
+    ...filterSummaries.map((note) => `- <code>${inlineMarkdownText(note)}</code>`),
+  ];
 }
 
 function formatPlatformBreakdown(results: readonly FlowResult[]): string[] {
@@ -37,7 +91,7 @@ function formatPlatformBreakdown(results: readonly FlowResult[]): string[] {
     const p = platformResults.filter((r) => r.status === "passed").length;
     const f = platformResults.filter((r) => r.status === "failed").length;
     const s = platformResults.filter((r) => r.status === "skipped").length;
-    lines.push(`| \`${platform}\` | ${p} | ${f} | ${s} |`);
+    lines.push(`| <code>${inlineMarkdownText(platform)}</code> | ${p} | ${f} | ${s} |`);
   }
   return lines;
 }
@@ -48,15 +102,20 @@ function formatFailuresSection(results: readonly FlowResult[]): string[] {
 
   const lines = ["", "### Failures"];
   for (const f of failures) {
+    const message = stripControlSequences(f.error?.message ?? "Unknown failure");
+    const fence = codeFenceFor(message);
     lines.push(
       "",
       `<details>`,
-      `<summary>❌ <code>${f.platform}</code> — ${f.name} (${f.durationMs}ms)</summary>`,
+      `<summary>❌ <code>${inlineMarkdownText(f.platform)}</code> — ${inlineMarkdownText(f.name)} (${f.durationMs}ms)</summary>`,
       "",
-      "```text",
-      f.error?.message ?? "Unknown failure",
-      "```",
-      ...ifTruthyItems(f.error?.suggestion, (suggestion) => ["", `**Suggestion:** ${suggestion}`]),
+      fence,
+      message,
+      fence,
+      ...ifTruthyItems(f.error?.suggestion, (suggestion) => [
+        "",
+        `**Suggestion:** ${inlineMarkdownText(suggestion)}`,
+      ]),
       `</details>`,
     );
   }
