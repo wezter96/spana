@@ -2,6 +2,7 @@ import { afterAll, describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { uncheckedCast } from "../core/unchecked-generic.js";
 import { globalRegistry } from "../gherkin/registry.js";
 import { discoverAndFilterFlows } from "./test-command-discovery.js";
@@ -133,7 +134,7 @@ describe("watch mode filesystem snapshots", () => {
     const root = fixture("gherkin-reload");
     const stepsDir = join(root, "steps");
     mkdirSync(stepsDir, { recursive: true });
-    const gherkinMod = join(process.cwd(), "packages/spana/src/gherkin/index.ts");
+    const gherkinMod = fileURLToPath(new URL("../gherkin/index.ts", import.meta.url));
 
     write(
       join(root, "smoke.feature"),

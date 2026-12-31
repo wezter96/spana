@@ -1,9 +1,11 @@
 import { describe, expect, it } from "bun:test";
-import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import type { FlowDefinition } from "../api/flow.js";
-import { discoverStepFiles, filterFlows } from "./runner.js";
+import { globalRegistry } from "../gherkin/registry.js";
+import { discoverStepFiles, filterFlows, loadStepFiles } from "./runner.js";
 
 function makeFlow(name: string): FlowDefinition {
   return { name, config: {}, fn: async () => {} };
@@ -35,6 +37,55 @@ describe("runner adversarial contracts", () => {
       }
     },
   );
+
+  it("reloads changed step entries without losing relative imports or registry sharing", async () => {
+    const root = await mkdtemp(join(tmpdir(), "spana-runner-reload-"));
+    try {
+      const stepsDir = join(root, "steps");
+      await mkdir(stepsDir, { recursive: true });
+      const gherkinModule = fileURLToPath(new URL("../gherkin/index.ts", import.meta.url));
+      const stepPath = join(stepsDir, "main.steps.ts");
+      const evaluationsPath = join(root, "evaluations.log");
+      await writeFile(
+        join(stepsDir, "dep.ts"),
+        `export const suffix = "step";
+`,
+      );
+      const writeSteps = async (prefix: string) => {
+        await writeFile(
+          stepPath,
+          `import { appendFileSync } from "node:fs";
+import { Given } from ${JSON.stringify(gherkinModule)};
+import { suffix } from "./dep.ts";
+appendFileSync(${JSON.stringify(evaluationsPath)}, ${JSON.stringify(`${prefix}\n`)});
+Given(${JSON.stringify(`${prefix} `)} + suffix, async () => {});
+`,
+        );
+      };
+
+      await writeSteps("first");
+      globalRegistry.clear();
+      await loadStepFiles([stepPath]);
+      await loadStepFiles([stepPath]);
+      expect(globalRegistry.getSteps().map((step) => step.pattern)).toEqual(["first step"]);
+      expect((await Bun.file(evaluationsPath).text()).trim().split("\n")).toEqual(["first"]);
+
+      globalRegistry.clear();
+      await writeSteps("second");
+      await loadStepFiles([stepPath], { reloadKey: "watch-1" });
+      expect(globalRegistry.getSteps().map((step) => step.pattern)).toEqual(["second step"]);
+      expect((await Bun.file(evaluationsPath).text()).trim().split("\n")).toEqual([
+        "first",
+        "second",
+      ]);
+      expect((await readdir(stepsDir)).filter((name) => name.startsWith(".spana-reload-"))).toEqual(
+        [],
+      );
+    } finally {
+      globalRegistry.clear();
+      await rm(root, { recursive: true, force: true });
+    }
+  });
 
   it("does not treat stepsmith directories as step-definition directories", async () => {
     const root = await mkdtemp(join(tmpdir(), "spana-runner-steps-"));

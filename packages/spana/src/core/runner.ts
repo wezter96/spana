@@ -1,9 +1,9 @@
 import { Predicate } from "effect";
+import { randomUUID } from "node:crypto";
 import type { compileFeature as CompileFeatureFn } from "../gherkin/compiler.js";
 import { ifTruthy } from "./compact.js";
-import { readdir, readFile, stat } from "node:fs/promises";
-import { join, resolve, sep } from "node:path";
-import { pathToFileURL } from "node:url";
+import { copyFile, readdir, readFile, stat, unlink } from "node:fs/promises";
+import { dirname, join, resolve, sep } from "node:path";
 import { isRecord } from "./type-guards.js";
 import type { FlowDefinition, FlowSkipCondition } from "../api/flow.js";
 import type { Platform } from "../schemas/selector.js";
@@ -138,7 +138,7 @@ async function loadFeatureFile(filePath: string): Promise<FlowDefinition[]> {
 }
 
 export interface LoadStepFilesOptions {
-  /** When set, bypass the ESM module cache once per key so watch reruns reload step files cleanly. */
+  /** When set, bypass the ESM module cache so watch reruns reload step files cleanly. */
   reloadKey?: string | undefined;
 }
 
@@ -146,14 +146,22 @@ export interface LoadStepFilesOptions {
  * Load step definition files so their Given/When/Then registrations
  * are available before feature compilation.
  */
+async function importReloadedStepFile(absolute: string): Promise<unknown> {
+  // Bun's module cache ignores URL queries, and a fresh ModuleGraph would also isolate the
+  // registry module. A sibling `.mts` copy reloads the entry while preserving relative imports.
+  const copyPath = join(dirname(absolute), `.spana-reload-${randomUUID()}.mts`);
+  await copyFile(absolute, copyPath);
+  try {
+    return await import(copyPath);
+  } finally {
+    await unlink(copyPath).catch(() => {});
+  }
+}
+
 async function loadStepFile(path: string, reloadKey?: string): Promise<void> {
   const absolute = resolve(path);
-  let specifier = absolute;
-  if (reloadKey !== undefined) {
-    const fileStat = await stat(absolute);
-    specifier = `${pathToFileURL(absolute).href}?spana_reload=${encodeURIComponent(reloadKey)}-${fileStat.mtimeMs}-${fileStat.size}`;
-  }
-  const stepModule: unknown = await import(specifier);
+  const stepModule: unknown =
+    reloadKey === undefined ? await import(absolute) : await importReloadedStepFile(absolute);
   if (stepModule === null) {
     throw new Error(`Invalid step module: ${path}`);
   }
