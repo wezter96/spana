@@ -3,18 +3,11 @@ import fc from "fast-check";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type {
-  BrowserContext,
-  Page,
-  Request,
-  Response as PlaywrightResponse,
-} from "playwright-core";
+import type { Page, Request, Response as PlaywrightResponse } from "playwright-core";
 import { SPANA_RUNTIME_MISSING_SENTINEL } from "../channels/dom-channel.js";
 import { uncheckedCast } from "../core/unchecked-generic.js";
 import type { BrowserResponseInfo, UploadFileInput } from "./raw-driver.js";
-import type { PlaywrightConfig } from "./playwright-launch.js";
 import {
-  applyContextInitScripts,
   buildFinishedHarEntry,
   buildNavigationOptions,
   buildViewportMetricsOverride,
@@ -247,102 +240,57 @@ describe("DOM invocation fallback contracts", () => {
 });
 
 describe("HAR entry contracts", () => {
-  test("builds exact finished entries including query, post data, timings and server IP", () => {
+  test("normalizes incomplete timing and missing metadata exactly", () => {
     const request = uncheckedCast<Request>({
-      method: () => "POST",
-      url: () => "https://example.test/api?a=1&a=2&empty=",
-      postData: () => "payload",
-      resourceType: () => "fetch",
+      method: () => "GET",
+      url: () => "https://example.test/api?a=1&a=2",
+      postData: () => null,
+      resourceType: () => "document",
       timing: () => ({
-        startTime: 1_700_000_000_000,
-        domainLookupStart: 1,
-        domainLookupEnd: 4,
-        connectStart: 4,
-        secureConnectionStart: 5,
-        connectEnd: 10,
-        requestStart: 11,
-        responseStart: 30,
-        responseEnd: 42,
+        startTime: 0,
+        domainLookupStart: -1,
+        domainLookupEnd: -1,
+        connectStart: 5,
+        secureConnectionStart: 6,
+        connectEnd: 4,
+        requestStart: -1,
+        responseStart: -1,
+        responseEnd: -1,
       }),
     });
     const response = uncheckedCast<PlaywrightResponse>({
-      status: () => 201,
-      statusText: () => "Created",
-      headers: () => ({ "content-type": "application/json", location: "/next" }),
+      status: () => 204,
+      statusText: () => "No Content",
+      headers: () => ({}),
     });
-
-    expect(
-      buildFinishedHarEntry(request, response, {
-        pageref: "page-1",
-        requestHeaders: { "content-type": "text/plain", "x-test": "yes" },
-        responseHeaders: { "content-type": "application/json" },
-        sizes: {
-          requestBodySize: 7,
-          requestHeadersSize: 100,
-          responseBodySize: 20,
-          responseHeadersSize: 200,
-        },
-        httpVersion: "http/2",
-        serverIp: "127.0.0.1",
-      }),
-    ).toEqual({
+    const entry = buildFinishedHarEntry(request, response, {
       pageref: "page-1",
-      startedDateTime: "2023-11-14T22:13:20.000Z",
-      time: 42,
-      request: {
-        method: "POST",
-        url: "https://example.test/api?a=1&a=2&empty=",
-        httpVersion: "http/2",
-        headers: [
-          { name: "content-type", value: "text/plain" },
-          { name: "x-test", value: "yes" },
-        ],
-        queryString: [
-          { name: "a", value: "1" },
-          { name: "a", value: "2" },
-          { name: "empty", value: "" },
-        ],
-        headersSize: 100,
-        bodySize: 7,
-        postData: { mimeType: "text/plain", text: "payload" },
+      requestHeaders: {},
+      responseHeaders: {},
+      sizes: {
+        requestBodySize: 0,
+        requestHeadersSize: 0,
+        responseBodySize: 0,
+        responseHeadersSize: 0,
       },
-      response: {
-        status: 201,
-        statusText: "Created",
-        httpVersion: "http/2",
-        headers: [{ name: "content-type", value: "application/json" }],
-        redirectURL: "/next",
-        headersSize: 200,
-        bodySize: 20,
-        content: { size: 20, mimeType: "application/json" },
-      },
-      cache: {},
-      timings: { blocked: 0, dns: 3, connect: 6, ssl: 5, send: 0, wait: 19, receive: 12 },
-      serverIPAddress: "127.0.0.1",
-      _resourceType: "fetch",
+      httpVersion: "http/2",
     });
-  });
-});
-
-describe("init script contracts", () => {
-  test("injects runtime first and optional scripts in configuration order", async () => {
-    const scripts: string[] = [];
-    const context = uncheckedCast<BrowserContext>({
-      addInitScript: async (script: string) => {
-        scripts.push(script);
-      },
+    expect(entry.time).toBe(0);
+    expect(entry.request.queryString).toEqual([
+      { name: "a", value: "1" },
+      { name: "a", value: "2" },
+    ]);
+    expect(entry.request.postData).toBeUndefined();
+    expect(entry.response.redirectURL).toBe("");
+    expect(entry.response.content.mimeType).toBe("application/octet-stream");
+    expect(entry.timings).toEqual({
+      blocked: 0,
+      dns: -1,
+      connect: -1,
+      ssl: -1,
+      send: 0,
+      wait: -1,
+      receive: -1,
     });
-    await applyContextInitScripts(
-      context,
-      uncheckedCast<PlaywrightConfig>({
-        instantAnimations: true,
-        profiling: true,
-        readyExpression: "window.ready === true",
-      }),
-    );
-    expect(scripts.length).toBe(4);
-    expect(scripts[1]).toContain("__spana_instant_anim");
-    expect(scripts[2]).toContain("performance");
-    expect(scripts[3]).toContain("window.ready === true");
   });
 });

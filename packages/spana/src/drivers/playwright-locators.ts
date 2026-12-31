@@ -319,7 +319,11 @@ function resolveBaseLocator(
   if ("role" in selector) return resolveRoleLocator(scope, selector);
   const simple = resolveSimpleAttributeLocator(scope, selector);
   if (simple) return simple;
-  return "text" in selector ? scope.getByLabel(selector.text, { exact: true }) : scope.locator("*");
+  return "text" in selector
+    ? scope
+        .getByLabel(selector.text, { exact: true })
+        .or(scope.getByText(selector.text, { exact: true }))
+    : scope.locator("*");
 }
 
 function applyLocatorModifiers(
