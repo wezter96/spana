@@ -3,12 +3,20 @@ import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { FlowSkippedError } from "./flow.js";
-import { step, suite, withActiveStepRecorder } from "./suite.js";
+import {
+  beginManagedSuiteLifecycle,
+  reconcileSuiteAfterAllCounts,
+  settleSuiteFlow,
+  step,
+  suite,
+  withActiveStepRecorder,
+} from "./suite.js";
+import type { SuiteBuilder } from "./suite.js";
 import { assertDataSnapshot, matchDataSnapshot } from "./snapshots.js";
 import { Effect } from "effect";
 import { createPromiseApp } from "./app.js";
 import { createPromiseExpect } from "./expect.js";
-import type { FlowContext } from "./flow.js";
+import type { FlowContext, FlowFn } from "./flow.js";
 import type { RawDriverService } from "../drivers/raw-driver.js";
 import { DriverError } from "../errors.js";
 import type { StepRecorder } from "../core/step-recorder.js";
@@ -101,6 +109,115 @@ describe("suite() grouping, nested step() & structured snapshots", () => {
       "afterEach",
       "afterAll",
     ]);
+  });
+
+  it("merges suite and flow annotations without dropping either layer", () => {
+    const flows = suite(
+      "Annotated",
+      { annotations: [{ type: "area", description: "auth" }] },
+      (s) => {
+        s.flow("child", { annotations: [{ type: "owner", description: "qa" }] }, async () => {});
+      },
+    );
+    expect(flows[0]?.config.annotations).toEqual([
+      { type: "area", description: "auth" },
+      { type: "owner", description: "qa" },
+    ]);
+  });
+
+  it("merges defaults and artifacts while letting flow values win", () => {
+    const flows = suite(
+      "Merged config",
+      {
+        defaults: { waitTimeout: 1000, pollInterval: 25 },
+        artifacts: { screenshot: true, trace: false },
+      },
+      (s) => {
+        s.flow(
+          "child",
+          {
+            defaults: { waitTimeout: 250 },
+            artifacts: { trace: true },
+          },
+          async () => {},
+        );
+      },
+    );
+    expect(flows[0]?.config.defaults).toEqual({ waitTimeout: 250, pollInterval: 25 });
+    expect(flows[0]?.config.artifacts).toEqual({ screenshot: true, trace: true });
+  });
+
+  it("marks suite modifier flows and requires their callbacks", () => {
+    const flows = suite("Modifiers", (s) => {
+      s.skip("skipped", async () => {});
+      s.only("focused", async () => {});
+      s.fixme("broken", async () => {});
+      s.fail("expected failure", async () => {});
+    });
+    expect(flows.map((flow) => flow.name)).toEqual([
+      "Modifiers > skipped",
+      "Modifiers > focused",
+      "Modifiers > broken",
+      "Modifiers > expected failure",
+    ]);
+    expect(
+      flows.map((flow) => [
+        flow.config.skip,
+        flow.config.only,
+        flow.config.fixme,
+        flow.config.fail,
+      ]),
+    ).toEqual([
+      [true, undefined, undefined, undefined],
+      [undefined, true, undefined, undefined],
+      [undefined, undefined, true, undefined],
+      [undefined, undefined, undefined, true],
+    ]);
+    expect(() =>
+      suite("Invalid", (s) => s.flow("missing", {}, uncheckedCast<FlowFn>(undefined))),
+    ).toThrow('suite flow("missing") requires a flow callback.');
+  });
+
+  it("does not wait for conditionally skipped fixme flows before suite teardown", async () => {
+    const events: string[] = [];
+    const flows = suite("Conditional fixme teardown", (s) => {
+      s.afterAll(async () => {
+        events.push("teardown");
+      });
+      s.flow("ordinary", async () => {
+        events.push("ordinary");
+      });
+      s.flow("broken", { fixme: { platform: "web" } }, async () => {
+        events.push("broken");
+      });
+    });
+    const [ordinaryFlow] = flows;
+    if (!ordinaryFlow) throw new Error("expected the ordinary flow");
+    reconcileSuiteAfterAllCounts(flows, "web");
+    beginManagedSuiteLifecycle(flows, "web");
+    const ctx = uncheckedCast<FlowContext>({ platform: "web" });
+
+    await ordinaryFlow.fn(ctx);
+    await settleSuiteFlow(ordinaryFlow, "web");
+    expect(events).toEqual(["ordinary", "teardown"]);
+  });
+
+  it("generates distinct serial groups and preserves explicit suite config", () => {
+    const first = suite.serial("First serial", (s) => {
+      s.flow("one", async () => {});
+    });
+    const second = suite.serial("Second serial", { tags: ["serial-suite"] }, (s) => {
+      s.flow("two", async () => {});
+    });
+    const firstGroup = first[0]?.config.serialGroup;
+    const secondGroup = second[0]?.config.serialGroup;
+    expect(firstGroup).toMatch(/^serial:\d+:First serial$/);
+    expect(secondGroup).toMatch(/^serial:\d+:Second serial$/);
+    expect(firstGroup).not.toBe(secondGroup);
+    expect(second[0]?.config.tags).toEqual(["serial-suite"]);
+    expect(() =>
+      suite.serial("Invalid serial", {}, uncheckedCast<(s: SuiteBuilder) => void>(undefined)),
+    ).toThrow('suite.serial("Invalid serial") requires a definition callback.');
   });
 
   it("makes concurrent flows await the same suite beforeAll hook", async () => {
@@ -210,6 +327,52 @@ describe("suite() grouping, nested step() & structured snapshots", () => {
     releaseBeforeAll();
     expect(await rejectionOf(pending)).toBe("timed out");
     expect(events).toEqual([]);
+  });
+
+  it("waits for conditionally runnable flows before suite teardown", async () => {
+    const events: string[] = [];
+    let releaseFlow = () => {};
+    const gate = new Promise<void>((resolve) => {
+      releaseFlow = resolve;
+    });
+    const flows = suite("Conditional teardown", (s) => {
+      s.beforeAll(async () => {
+        events.push("setup");
+      });
+      s.afterAll(async () => {
+        events.push("teardown");
+      });
+      s.flow("ordinary", async () => {
+        events.push("ordinary");
+      });
+      s.flow("conditional", { skip: { platform: "android" } }, async () => {
+        events.push("conditional:start");
+        await gate;
+        events.push("conditional:end");
+      });
+    });
+    const [ordinaryFlow, conditionalFlow] = flows;
+    if (!ordinaryFlow || !conditionalFlow) throw new Error("expected two generated flows");
+    reconcileSuiteAfterAllCounts(flows, "web");
+    beginManagedSuiteLifecycle(flows, "web");
+    const ctx = uncheckedCast<FlowContext>({ platform: "web" });
+
+    const ordinary = ordinaryFlow.fn(ctx);
+    const conditional = conditionalFlow.fn(ctx);
+    await ordinary;
+    await settleSuiteFlow(ordinaryFlow, "web");
+    expect(events).toEqual(["setup", "ordinary", "conditional:start"]);
+
+    releaseFlow();
+    await conditional;
+    await settleSuiteFlow(conditionalFlow, "web");
+    expect(events).toEqual([
+      "setup",
+      "ordinary",
+      "conditional:start",
+      "conditional:end",
+      "teardown",
+    ]);
   });
 
   it("tracks suite teardown independently per platform", async () => {
