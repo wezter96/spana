@@ -106,6 +106,52 @@ describe("filter path and git laws", () => {
     expect(above.truncated).toBe(true);
     expect(Buffer.byteLength(above.diff, "utf8")).toBeLessThanOrEqual(11);
   });
+
+  test("git quoted-path decoding covers control escapes, octal boundaries, and malformed input", () => {
+    const cases: Array<[string, string]> = [
+      ['"tab\\tname.ts"', "tab\tname.ts"],
+      ['"newline\\nname.ts"', "newline\nname.ts"],
+      ['"carriage\\rname.ts"', "carriage\rname.ts"],
+      ['"backspace\\bname.ts"', "backspace\bname.ts"],
+      ['"formfeed\\fname.ts"', "formfeed\fname.ts"],
+      ['"vertical\\vname.ts"', "vertical\vname.ts"],
+      ['"bell\\aname.ts"', "bell\x07name.ts"],
+      ['"quote\\"name.ts"', 'quote"name.ts'],
+      ['"unknown\\qname.ts"', "unknownqname.ts"],
+      ['"octal\\101name.ts"', "octalAname.ts"],
+      ['"octal\\1018name.ts"', "octalA8name.ts"],
+      ['"unterminated.ts', '"unterminated.ts'],
+    ];
+    const raw = `${cases.map(([quoted]) => `M\t${quoted}`).join("\n")}\nM\tcrlf.ts\r\n`;
+    const out = collectGitChanges("base", "/repo", 100, (args) => {
+      if (args[0] === "merge-base") throw new Error("missing object");
+      if (args[1] === "--name-status") return raw;
+      return "diff";
+    });
+    expect(out.files).toEqual([...cases.map(([, decoded]) => decoded), "crlf.ts"]);
+  });
+
+  test("git name-status preserves trailing spaces and decodes quoted unicode paths", () => {
+    const out = collectGitChanges("base", "/repo", 100, (args) => {
+      if (args[0] === "merge-base") throw new Error("missing object");
+      if (args[1] === "--name-status") {
+        return 'M\t"src/unicode-\\303\\251.ts"\nM\tsrc/trailspace.ts \nR100\t"src/un\\303\\251-old.ts"\tsrc/new.ts\n';
+      }
+      return "diff";
+    });
+    expect(out.entries).toEqual([
+      { path: "src/unicode-é.ts", status: "M" },
+      { path: "src/trailspace.ts ", status: "M" },
+      { path: "src/uné-old.ts", status: "D" },
+      { path: "src/new.ts", status: "R" },
+    ]);
+    expect(out.files).toEqual([
+      "src/unicode-é.ts",
+      "src/trailspace.ts ",
+      "src/uné-old.ts",
+      "src/new.ts",
+    ]);
+  });
 });
 
 describe("decision probability and provider laws", () => {
@@ -232,6 +278,26 @@ describe("deterministic rule and import-graph laws", () => {
     const affected = await filter.filter(flows, context(changes(["src/billing/x.ts"])));
     expect(affected.exclude).toEqual({});
 
+    const directoryImportCwd = fixture({
+      "sub/deep/flow.ts": 'import ".."; import "./"; import "../../shared";',
+      "sub/index.ts": 'import "../leaf";',
+      "sub/deep/index.ts": 'import "../../leaf2";',
+      "shared.ts": "",
+      "leaf.ts": "",
+      "leaf2.ts": "",
+    });
+    const directoryDeps = collectTransitiveImports(
+      join(directoryImportCwd, "sub/deep/flow.ts"),
+      directoryImportCwd,
+      12,
+      new Map(),
+    );
+    expect(directoryDeps).toContain("shared.ts");
+    expect(directoryDeps).toContain("sub/index.ts");
+    expect(directoryDeps).toContain("leaf.ts");
+    expect(directoryDeps).toContain("sub/deep/index.ts");
+    expect(directoryDeps).toContain("leaf2.ts");
+
     const cwd = fixture({
       "flow.ts":
         'import "./direct"; import type { X } from "./type-only.js"; export * from "./bar"; require( "./cjs" ); import("./dyn");',
@@ -314,5 +380,28 @@ describe("filter chaining and summary laws", () => {
       ["first", ""],
       ["second", "second reason"],
     ]);
+  });
+
+  test("candidate IDs colliding with Object prototype keys use exact own-entry semantics", async () => {
+    const passthrough: TestFilter = { name: "passthrough", filter: () => ({ exclude: {} }) };
+    const constructorOut = await applyTestFilters(
+      ["constructor-item"],
+      [candidate("constructor")],
+      [passthrough],
+      context(changes(["src/a.ts"])),
+    );
+    expect(constructorOut.kept).toEqual(["constructor-item"]);
+
+    const protoFilter = pathRuleFilter({
+      rules: [{ matchFlow: { tag: "owned" }, watchPaths: ["src/watched/"] }],
+    });
+    const protoOut = await applyTestFilters(
+      ["proto-item"],
+      [candidate("__proto__", ["owned"])],
+      [protoFilter],
+      context(changes(["src/unwatched.ts"])),
+    );
+    expect(protoOut.kept).toEqual([]);
+    expect(protoOut.excluded[0]?.candidate.id).toBe("__proto__");
   });
 });

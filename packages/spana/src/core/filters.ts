@@ -168,22 +168,66 @@ function resolveGitMergeBase(
   return mergeBase;
 }
 
+function decodeGitPath(value: string): string {
+  if (value.length < 2 || !value.startsWith('"') || !value.endsWith('"')) return value;
+  const bytes: number[] = [];
+  const pushChar = (char: string) => {
+    for (const byte of Buffer.from(char, "utf8")) bytes.push(byte);
+  };
+  const escapes: Record<string, string> = {
+    a: "\x07",
+    b: "\b",
+    f: "\f",
+    n: "\n",
+    r: "\r",
+    t: "\t",
+    v: "\v",
+    "\\": "\\",
+    '"': '"',
+  };
+  for (let i = 1; i < value.length - 1; i++) {
+    const char = value[i];
+    if (char !== "\\") {
+      if (char) pushChar(char);
+      continue;
+    }
+    const next = value[++i];
+    if (next === undefined) {
+      pushChar("\\");
+      break;
+    }
+    if (next >= "0" && next <= "7") {
+      let octal = next;
+      while (octal.length < 3) {
+        const digit = value[i + 1];
+        if (digit === undefined || digit < "0" || digit > "7") break;
+        octal += digit;
+        i += 1;
+      }
+      bytes.push(Number.parseInt(octal, 8) & 0xff);
+      continue;
+    }
+    pushChar(escapes[next] ?? next);
+  }
+  return Buffer.from(bytes).toString("utf8");
+}
+
 function parseGitNameStatus(nameStatusRaw: string): ParsedGitNameStatus {
   const entries: ChangedFile[] = [];
   const files: string[] = [];
 
-  for (const line of nameStatusRaw.split("\n")) {
-    const trimmed = line.trim();
-    if (!trimmed) continue;
-    const parts = trimmed.split(/\t+/);
+  for (const rawLine of nameStatusRaw.split("\n")) {
+    const line = rawLine.endsWith("\r") ? rawLine.slice(0, -1) : rawLine;
+    if (!line) continue;
+    const parts = line.split(/\t+/);
     const status = parts[0]?.[0] ?? "M";
     // A rename also removes the old path. Importers of that path still need verification.
     if (status === "R" && parts.length >= 3 && parts[1]) {
-      const source = normalizePath(parts[1]);
+      const source = normalizePath(decodeGitPath(parts[1]));
       entries.push({ path: source, status: "D" });
       files.push(source);
     }
-    const filePath = normalizePath(parts[parts.length - 1] ?? "");
+    const filePath = normalizePath(decodeGitPath(parts[parts.length - 1] ?? ""));
     if (!filePath) continue;
     entries.push({ path: filePath, status });
     files.push(filePath);
@@ -362,6 +406,19 @@ function isBelowDecisionThreshold(prob: number | undefined, threshold: number): 
   return typeof prob === "number" && !Number.isNaN(prob) && prob >= 0 && prob < threshold;
 }
 
+function setOwnRecordValue(record: Record<string, string>, key: string, value: string): void {
+  Object.defineProperty(record, key, {
+    value,
+    writable: true,
+    enumerable: true,
+    configurable: true,
+  });
+}
+
+function ownRecordValue(record: Record<string, string>, key: string): string | undefined {
+  return Object.hasOwn(record, key) ? record[key] : undefined;
+}
+
 function recordDecisionExclusion(
   exclude: Record<string, string>,
   candidateId: string,
@@ -371,8 +428,11 @@ function recordDecisionExclusion(
 ): void {
   if (!isBelowDecisionThreshold(prob, threshold)) return;
   const pct = Math.round(prob * 100);
-  exclude[candidateId] =
-    reason ?? `rated ${pct}% likely affected (< ${Math.round(threshold * 100)}%)`;
+  setOwnRecordValue(
+    exclude,
+    candidateId,
+    reason ?? `rated ${pct}% likely affected (< ${Math.round(threshold * 100)}%)`,
+  );
 }
 
 async function runBatchDecisionJudge(
@@ -888,7 +948,11 @@ export function pathRuleFilter(options: PathRuleFilterOptions): TestFilter {
         );
 
         if (!affected) {
-          exclude[candidate.id] = `no changed files matched [${watchedPrefixes.join(", ")}]`;
+          setOwnRecordValue(
+            exclude,
+            candidate.id,
+            `no changed files matched [${watchedPrefixes.join(", ")}]`,
+          );
         }
       }
 
@@ -918,7 +982,7 @@ export interface DeterministicImpactFilterOptions {
 }
 
 const IMPORT_SPECIFIER_RE =
-  /(?:import|export)\s+(?:[^'"]*?\s+from\s+)?["'](\.{1,2}\/[^"']+)["']|require\(\s*["'](\.{1,2}\/[^"']+)["']\s*\)|import\(\s*["'](\.{1,2}\/[^"']+)["']\s*\)/g;
+  /(?:import|export)\s+(?:[^'"]*?\s+from\s+)?["'](\.{1,2}(?:\/[^"']*)?)["']|require\(\s*["'](\.{1,2}(?:\/[^"']*)?)["']\s*\)|import\(\s*["'](\.{1,2}(?:\/[^"']*)?)["']\s*\)/g;
 
 const RESOLVE_EXTENSIONS = [
   "",
@@ -1124,7 +1188,11 @@ export function deterministicImpactFilter(
             pathMappings,
           )
         ) {
-          exclude[candidate.id] = "unaffected by changed imports or path mappings";
+          setOwnRecordValue(
+            exclude,
+            candidate.id,
+            "unaffected by changed imports or path mappings",
+          );
         }
       }
 
@@ -1159,7 +1227,7 @@ async function applySingleFilter<T>(
     let excludedCount = 0;
 
     for (const entry of remaining) {
-      const reason = excludeMap[entry.candidate.id];
+      const reason = ownRecordValue(excludeMap, entry.candidate.id);
       if (reason !== undefined) {
         excludedCount += 1;
         excluded.push({
