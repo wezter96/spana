@@ -68,9 +68,7 @@ function readCacheEntries(root: string): readonly string[] | undefined {
 
 function versionParts(directory: string, kind: InstallableBrowser): readonly number[] | undefined {
   const parts = directory.slice(kind.length + 1).split(".");
-  return parts.length === 4 && parts.every((part) => /^\d+$/.test(part))
-    ? parts.map(Number)
-    : undefined;
+  return parts.every((part) => /^\d+$/.test(part)) ? parts.map(Number) : undefined;
 }
 
 /** Newest installed build of `kind` in spana's cache. */
@@ -89,7 +87,8 @@ export function findSpanaInstalledBrowser(kind: InstallableBrowser): string | un
         const diff = (b.v[i] ?? 0) - (a.v[i] ?? 0);
         if (diff) return diff;
       }
-      return 0;
+      if (a.d === b.d) return 0;
+      return a.d < b.d ? 1 : -1;
     });
   for (const { d } of versions) {
     const exe = join(root, d, executableInArchive(kind, plat));

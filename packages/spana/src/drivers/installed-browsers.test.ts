@@ -94,7 +94,7 @@ describe("installed browser cache", () => {
     expect(findSpanaInstalledBrowser("chrome")).toBe(newest);
   });
 
-  test("requires four-part versions and keeps browser kinds isolated", () => {
+  test("breaks numerically equal version ties deterministically and keeps browser kinds isolated", () => {
     installFake("chrome", "100.0");
     installFake("chrome", "100");
     const chrome = installFake("chrome", "100.0.0.0");
