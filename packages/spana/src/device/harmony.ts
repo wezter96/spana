@@ -11,21 +11,64 @@ export interface HdcCommandOptions {
 
 type HdcCommand = (file: string, args: string[], options: HdcCommandOptions) => string;
 
+type HdcExecFile = (file: string, args: readonly string[], options: HdcCommandOptions) => unknown;
+
 export interface HdcCommandDeps {
   readonly hdcPath?: string;
   readonly command?: HdcCommand;
+  readonly execFile?: HdcExecFile;
 }
 
-const defaultHdcCommand: HdcCommand = (file, args, options) => {
+const defaultHdcExecFile: HdcExecFile = (file, args, options) =>
+  execFileSync(file, [...args], options);
+
+export interface HdcSpawnResult {
+  readonly error?: unknown;
+  readonly status: number | null;
+  readonly stdout?: string;
+}
+
+type HdcSpawn = (
+  file: string,
+  args: readonly string[],
+  options: {
+    readonly encoding?: "utf8";
+    readonly stdio?: "ignore";
+    readonly timeout: number;
+  },
+) => HdcSpawnResult;
+
+export interface HdcDiscoveryDeps {
+  readonly env?: Record<string, string | undefined>;
+  readonly spawn?: HdcSpawn;
+}
+
+const defaultHdcSpawn: HdcSpawn = (file, args, options) => {
+  const result = spawnSync(file, [...args], options);
+  return {
+    error: result.error,
+    status: result.status,
+    ...(typeof result.stdout === "string" ? { stdout: result.stdout } : {}),
+  };
+};
+
+const defaultHdcCommand = (
+  file: string,
+  args: string[],
+  options: HdcCommandOptions,
+  deps?: HdcCommandDeps,
+): string => {
+  const execFile = deps?.execFile ?? defaultHdcExecFile;
   if (options.stdio) {
-    execFileSync(file, args, { stdio: options.stdio, timeout: options.timeout });
+    execFile(file, args, { stdio: options.stdio, timeout: options.timeout });
     return "";
   }
-  return execFileSync(file, args, {
+  const output = execFile(file, args, {
     encoding: "utf8",
     timeout: options.timeout,
     ...ifDefined(options.maxBuffer, (maxBuffer) => ({ maxBuffer })),
   });
+  return typeof output === "string" ? output : "";
 };
 
 function runHdcCommand(
@@ -34,7 +77,8 @@ function runHdcCommand(
   options: HdcCommandOptions,
   deps?: HdcCommandDeps,
 ): string {
-  return (deps?.command ?? defaultHdcCommand)(hdc, args, options);
+  if (deps?.command) return deps.command(hdc, args, options);
+  return defaultHdcCommand(hdc, args, options, deps);
 }
 
 function isHdcPort(value: number): boolean {
@@ -54,39 +98,45 @@ interface HdcPathCache {
 }
 const hdcPathCache: HdcPathCache = { value: undefined };
 
-function envHdcPath(envKey: string, suffix: string): string {
-  const base = process.env[envKey];
+function envHdcPath(
+  env: Record<string, string | undefined>,
+  envKey: string,
+  suffix: string,
+): string {
+  const base = env[envKey];
   return base ? `${base}${suffix}` : "";
 }
 
-function buildHdcCandidates(): string[] {
+function buildHdcCandidates(env: Record<string, string | undefined>): string[] {
   return [
-    process.env["SPANA_HDC_PATH"] ?? "",
+    env["SPANA_HDC_PATH"] ?? "",
     "hdc",
-    envHdcPath("DEVECO_SDK_HOME", "/default/openharmony/toolchains/hdc"),
-    envHdcPath("OHOS_SDK_HOME", "/toolchains/hdc"),
-    envHdcPath("HARMONY_HOME", "/toolchains/hdc"),
-    envHdcPath("HOME", "/Library/OpenHarmony/Sdk/toolchains/hdc"),
+    envHdcPath(env, "DEVECO_SDK_HOME", "/default/openharmony/toolchains/hdc"),
+    envHdcPath(env, "OHOS_SDK_HOME", "/toolchains/hdc"),
+    envHdcPath(env, "HARMONY_HOME", "/toolchains/hdc"),
+    envHdcPath(env, "HOME", "/Library/OpenHarmony/Sdk/toolchains/hdc"),
     "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/toolchains/hdc",
   ].filter(Boolean);
 }
 
-function probeHdcBinary(candidate: string): boolean {
-  const result = spawnSync(candidate, ["-v"], { stdio: "ignore", timeout: 3000 });
+function probeHdcBinary(candidate: string, spawn: HdcSpawn): boolean {
+  const result = spawn(candidate, ["-v"], { stdio: "ignore", timeout: 3000 });
   return !result.error && result.status === 0;
 }
 
-/** Find the HarmonyOS `hdc` CLI binary (memoized per process). */
-export function findHDC(): string | null {
-  if (hdcPathCache.value !== undefined) return hdcPathCache.value;
+/** Find the HarmonyOS `hdc` CLI binary (memoized per process for ambient discovery). */
+export function findHDC(deps?: HdcDiscoveryDeps): string | null {
+  if (!deps && hdcPathCache.value !== undefined) return hdcPathCache.value;
 
-  for (const candidate of buildHdcCandidates()) {
-    if (probeHdcBinary(candidate)) {
-      hdcPathCache.value = candidate;
+  const env = deps?.env ?? process.env;
+  const spawn = deps?.spawn ?? defaultHdcSpawn;
+  for (const candidate of buildHdcCandidates(env)) {
+    if (probeHdcBinary(candidate, spawn)) {
+      if (!deps) hdcPathCache.value = candidate;
       return candidate;
     }
   }
-  hdcPathCache.value = null;
+  if (!deps) hdcPathCache.value = null;
   return null;
 }
 
@@ -102,20 +152,20 @@ export function parseHdcTargets(output: string): string[] {
 }
 
 /** List connected HarmonyOS emulators and phones via `hdc list targets`. */
-export function listHarmonyTargets(): string[] {
-  const hdc = findHDC();
+export function listHarmonyTargets(deps?: HdcDiscoveryDeps): string[] {
+  const hdc = findHDC(deps);
   if (!hdc) return [];
-  const result = spawnSync(hdc, ["list", "targets"], {
+  const result = (deps?.spawn ?? defaultHdcSpawn)(hdc, ["list", "targets"], {
     encoding: "utf8",
     timeout: 5000,
   });
-  if (result.error || result.status !== 0) return [];
+  if (result.error || result.status !== 0 || !result.stdout) return [];
   return parseHdcTargets(result.stdout);
 }
 
 /** Return the first available HarmonyOS target, or `null` if none is connected. */
-export function firstHarmonyTarget(): string | null {
-  return listHarmonyTargets()[0] ?? null;
+export function firstHarmonyTarget(deps?: HdcDiscoveryDeps): string | null {
+  return listHarmonyTargets(deps)[0] ?? null;
 }
 
 function requireHdc(deps?: HdcCommandDeps): string {

@@ -6,9 +6,14 @@ import {
   hdcInstall,
   hdcRport,
   hdcRportRemove,
+  findHDC,
+  firstHarmonyTarget,
+  listHarmonyTargets,
   parseHdcTargets,
   type HdcCommandDeps,
   type HdcCommandOptions,
+  type HdcDiscoveryDeps,
+  type HdcSpawnResult,
 } from "./harmony.js";
 
 describe("parseHdcTargets", () => {
@@ -55,6 +60,128 @@ function installRemotePaths(calls: readonly RecordedHdcCommand[]): string[] {
     .filter((call) => call.args[3]?.startsWith("bm install -p "))
     .map((call) => call.args[3]?.slice("bm install -p ".length) ?? "");
 }
+
+interface RecordedExecFile {
+  readonly file: string;
+  readonly args: string[];
+  readonly options: HdcCommandOptions;
+}
+
+function execFileRecorder(): {
+  readonly calls: RecordedExecFile[];
+  readonly deps: HdcCommandDeps;
+} {
+  const calls: RecordedExecFile[] = [];
+  return {
+    calls,
+    deps: {
+      hdcPath: "/fake/hdc",
+      execFile: (file, args, options) => {
+        calls.push({ file, args: [...args], options });
+        return "output";
+      },
+    },
+  };
+}
+
+interface RecordedHdcSpawn {
+  readonly file: string;
+  readonly args: string[];
+  readonly options: Record<string, unknown>;
+}
+
+function discoveryRecorder(
+  respond: (file: string, args: readonly string[]) => HdcSpawnResult,
+  env: Record<string, string | undefined> = {},
+): {
+  readonly calls: RecordedHdcSpawn[];
+  readonly deps: HdcDiscoveryDeps;
+} {
+  const calls: RecordedHdcSpawn[] = [];
+  return {
+    calls,
+    deps: {
+      env,
+      spawn: (file, args, options) => {
+        calls.push({ file, args: [...args], options });
+        return respond(file, args);
+      },
+    },
+  };
+}
+
+describe("hdc discovery", () => {
+  test("probes exact candidates in order with exact probe arguments", () => {
+    const { calls, deps } = discoveryRecorder(
+      () => ({
+        error: new Error("missing"),
+        status: null,
+      }),
+      {
+        SPANA_HDC_PATH: "/explicit/hdc",
+        DEVECO_SDK_HOME: "/deveco",
+        OHOS_SDK_HOME: "/ohos",
+        HARMONY_HOME: "/harmony",
+        HOME: "/home/user",
+      },
+    );
+
+    expect(findHDC(deps)).toBeNull();
+    expect(calls).toEqual(
+      [
+        "/explicit/hdc",
+        "hdc",
+        "/deveco/default/openharmony/toolchains/hdc",
+        "/ohos/toolchains/hdc",
+        "/harmony/toolchains/hdc",
+        "/home/user/Library/OpenHarmony/Sdk/toolchains/hdc",
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/toolchains/hdc",
+      ].map((file) => ({
+        file,
+        args: ["-v"],
+        options: { stdio: "ignore", timeout: 3000 },
+      })),
+    );
+  });
+
+  test("stops at the first successful probe and does not share injected results with the ambient cache", () => {
+    const failing = discoveryRecorder(() => ({ status: 1 }));
+    expect(findHDC(failing.deps)).toBeNull();
+    const successful = discoveryRecorder((file) => ({ status: file === "hdc" ? 0 : 1 }));
+    expect(findHDC(successful.deps)).toBe("hdc");
+    expect(successful.calls).toEqual([
+      { file: "hdc", args: ["-v"], options: { stdio: "ignore", timeout: 3000 } },
+    ]);
+  });
+
+  test("lists exact targets and selects the first target", () => {
+    const { calls, deps } = discoveryRecorder((_file, args) =>
+      args[0] === "-v"
+        ? { status: 0 }
+        : { status: 0, stdout: "127.0.0.1:5555\r\nFMR0224100012345\n" },
+    );
+
+    expect(listHarmonyTargets(deps)).toEqual(["127.0.0.1:5555", "FMR0224100012345"]);
+    expect(firstHarmonyTarget(deps)).toBe("127.0.0.1:5555");
+    expect(calls[1]).toEqual({
+      file: "hdc",
+      args: ["list", "targets"],
+      options: { encoding: "utf8", timeout: 5000 },
+    });
+  });
+
+  test.each([
+    ["an hdc error", { error: new Error("hdc failed"), status: 0, stdout: "target" }],
+    ["a nonzero exit", { status: 1, stdout: "target" }],
+    ["missing stdout", { status: 0 }],
+  ])("returns no targets after %s", (_label, listResult) => {
+    const { deps } = discoveryRecorder((_file, args) =>
+      args[0] === "-v" ? { status: 0 } : listResult,
+    );
+    expect(listHarmonyTargets(deps)).toEqual([]);
+    expect(firstHarmonyTarget(deps)).toBeNull();
+  });
+});
 
 describe("hdc command construction", () => {
   test("uses unique remote package paths and cleans them up after install", () => {
@@ -120,6 +247,33 @@ describe("hdc command construction", () => {
       { stdio: "ignore", timeout: 5000 },
       { stdio: "ignore", timeout: 5000 },
       { stdio: "ignore", timeout: 5000 },
+    ]);
+  });
+
+  test("the default command bridge maps stdio and capture options exactly", () => {
+    const { calls, deps } = execFileRecorder();
+    hdcInstall("device-1", "/tmp/app.hap", deps);
+
+    expect(calls[0]?.options).toEqual({ stdio: "inherit", timeout: 60_000 });
+    expect(calls[1]?.options).toEqual({
+      encoding: "utf8",
+      timeout: 120_000,
+      maxBuffer: 32 * 1024 * 1024,
+    });
+    expect(calls[2]?.options).toEqual({
+      encoding: "utf8",
+      timeout: 5000,
+      maxBuffer: 32 * 1024 * 1024,
+    });
+  });
+
+  test("accepts boundary TCP ports 1 and 65535", () => {
+    const { calls, deps } = commandRecorder();
+    hdcFport("device-1", 1, 65_535, deps);
+    hdcRport("device-1", 1, 65_535, deps);
+    expect(calls.map((call) => call.args)).toEqual([
+      ["-t", "device-1", "fport", "tcp:1", "tcp:65535"],
+      ["-t", "device-1", "rport", "tcp:1", "tcp:65535"],
     ]);
   });
 
