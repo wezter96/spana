@@ -131,9 +131,9 @@ function extractIdentifiers(hierarchyJson: string): HierarchyIdentifiers {
   while (queue.length > 0) {
     const node = queue.pop();
     if (!isJsonObject(node)) continue;
-    const testID = asJsonString(node["testID"]);
+    const testID = asJsonString(node["testID"]) ?? asJsonString(node["id"]);
     if (testID) testIDs.push(testID);
-    const text = asJsonString(node["text"]);
+    const text = asJsonString(node["text"]) ?? asJsonString(node["accessibilityLabel"]);
     if (text) texts.push(text);
     const children = node["children"];
     if (Array.isArray(children)) {
@@ -182,8 +182,8 @@ function resolveNearbySearch(
 function rankNearbyCandidates(target: string, candidates: readonly string[]): string[] {
   const scored: Array<{ value: string; score: number }> = [];
   for (const c of candidates) {
-    if (c === target) continue;
     const cl = c.toLowerCase();
+    if (cl === target) continue;
     const substringMatch = cl.includes(target) || target.includes(cl);
     const score = substringMatch ? 0 : levenshtein(target, cl);
     if (score <= 5) scored.push({ value: c, score });
@@ -344,6 +344,7 @@ function parseConsoleLogDiagnostics(consolePath: string): ConsoleLogDiagnostics 
 }
 
 function formatJsErrorEntry(entry: Schema.Json): string | undefined {
+  if (typeof entry === "string") return entry;
   if (isJsonObject(entry)) {
     const msg = asJsonString(entry["message"]) ?? asJsonString(entry["text"]);
     if (msg) return msg;

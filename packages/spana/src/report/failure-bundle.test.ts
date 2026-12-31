@@ -307,3 +307,301 @@ describe("createFailureBundle", () => {
     expect(bundle.lastPassedStep).toBeNull();
   });
 });
+
+describe("failure bundle boundary contracts", () => {
+  test("nearby selectors read real Element id/accessibilityLabel fields and skip exact matches case-insensitively", () => {
+    const hierarchy = JSON.stringify({
+      id: "submit-button",
+      children: [{ accessibilityLabel: "Welcome back" }],
+    });
+
+    expect(findNearbySelectors({ testID: "submit-btn" }, hierarchy)).toContain("submit-button");
+    expect(findNearbySelectors({ text: "Welcome" }, hierarchy)).toContain("Welcome back");
+    expect(findNearbySelectors("Submit-Button", hierarchy)).toEqual([]);
+  });
+
+  test("nearby candidates rank substrings then edit distance, dedupe, cap at five, and exclude distance six", () => {
+    const candidates = [
+      "xabcdef",
+      "abcdey",
+      "abcdyy",
+      "abcyyy",
+      "abyyyy",
+      "ayyyyy",
+      "yyyyyy",
+      "abcdey",
+    ];
+    const hierarchy = JSON.stringify({
+      children: candidates.map((id) => ({ id, children: [] })),
+    });
+
+    expect(findNearbySelectors({ testID: "abcdef" }, hierarchy)).toEqual([
+      "xabcdef",
+      "abcdey",
+      "abcdyy",
+      "abcyyy",
+      "abyyyy",
+    ]);
+  });
+
+  test("step pairing uses the last failure and the last pass before it exactly", () => {
+    const steps: StepResult[] = [
+      { command: "one", status: "passed", durationMs: 1 },
+      { command: "first failure", status: "failed", durationMs: 2, error: "first" },
+      { command: "later pass", status: "passed", durationMs: 3 },
+      { command: "last failure", status: "failed", durationMs: 4, error: "last" },
+    ];
+    const bundle = createFailureBundle(
+      "steps",
+      "web",
+      steps,
+      { message: "boom", category: "unknown" },
+      "/tmp/out",
+    );
+
+    expect(bundle.failedStep).toMatchObject({ index: 3, command: "last failure", error: "last" });
+    expect(bundle.lastPassedStep).toMatchObject({ index: 2, command: "later pass" });
+
+    const noFailure = createFailureBundle(
+      "steps",
+      "web",
+      [steps[0]!],
+      { message: "boom", category: "unknown" },
+      "/tmp/out",
+    );
+    expect(noFailure.failedStep).toBeNull();
+    expect(noFailure.lastPassedStep).toBeNull();
+  });
+
+  test("repro commands shell-quote single quotes exactly", () => {
+    const steps: StepResult[] = [
+      { command: "tap", status: "failed", durationMs: 1, error: "boom" },
+    ];
+    const bundle = createFailureBundle(
+      "it's a flow",
+      "web",
+      steps,
+      { message: "boom", category: "unknown" },
+      "/tmp/out",
+      undefined,
+      "flows/it's here.flow.ts",
+    );
+
+    expect(bundle.reproCommand).toBe(
+      "spana test 'flows/it'\\''s here.flow.ts' --platform web --grep 'it'\\''s a flow'",
+    );
+  });
+
+  test("console diagnostics classify type/level fallbacks and malformed entries exactly", () => {
+    const dir = mkdtempSync(join(tmpdir(), "spana-failure-bundle-console-"));
+    try {
+      writeFileSync(
+        join(dir, "console-logs.json"),
+        JSON.stringify([
+          { type: "ERROR", text: "type error" },
+          { level: "error", message: "level error" },
+          { type: "warning", text: "type warning" },
+          { level: "warn", message: "level warning" },
+          null,
+          { type: "error", text: 7, message: "message error" },
+        ]),
+      );
+      const steps: StepResult[] = [
+        { command: "tap", status: "failed", durationMs: 1, error: "boom" },
+      ];
+      const bundle = createFailureBundle(
+        "console",
+        "web",
+        steps,
+        { message: "boom", category: "unknown" },
+        dir,
+      );
+
+      expect(bundle.runtimeDiagnostics).toEqual({
+        consoleErrorCount: 3,
+        consoleWarnCount: 2,
+        recentConsoleErrors: ["type error", "level error", "message error"],
+        jsErrorCount: 0,
+        recentJsErrors: [],
+      });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("string JavaScript errors are not double-encoded and object fallbacks stay exact", () => {
+    const dir = mkdtempSync(join(tmpdir(), "spana-failure-bundle-js-"));
+    try {
+      writeFileSync(
+        join(dir, "js-errors.json"),
+        JSON.stringify([
+          "plain failure",
+          { text: "text failure" },
+          { message: "message failure" },
+          null,
+        ]),
+      );
+      const steps: StepResult[] = [
+        { command: "tap", status: "failed", durationMs: 1, error: "boom" },
+      ];
+      const bundle = createFailureBundle(
+        "js",
+        "web",
+        steps,
+        { message: "boom", category: "unknown" },
+        dir,
+      );
+
+      expect(bundle.runtimeDiagnostics?.recentJsErrors).toEqual([
+        "plain failure",
+        "text failure",
+        "message failure",
+        "null",
+      ]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("nearby selector inputs are case-normalized for strings, text, and accessibility labels", () => {
+    const hierarchy = JSON.stringify({ id: "ABC-def", children: [{ text: "Hello-World" }] });
+
+    expect(findNearbySelectors("abc-de", hierarchy)).toContain("ABC-def");
+    expect(findNearbySelectors({ text: "hello-worl" }, hierarchy)).toEqual(["Hello-World"]);
+    expect(findNearbySelectors({ accessibilityLabel: "hello-worl" }, hierarchy)).toEqual([
+      "Hello-World",
+    ]);
+    expect(findNearbySelectors({ type: "button" }, hierarchy)).toEqual([]);
+    expect(findNearbySelectors({ testID: "abc-de" }, null)).toEqual([]);
+  });
+
+  test("selector context is present only for element categories on a failed selector step", () => {
+    const dir = mkdtempSync(join(tmpdir(), "spana-failure-bundle-context-"));
+    try {
+      writeFileSync(join(dir, "hierarchy.json"), JSON.stringify({ id: "login-button" }));
+      const steps: StepResult[] = [
+        { command: "tap", selector: { testID: "login-butto" }, status: "failed", durationMs: 1 },
+      ];
+      const visible = createFailureBundle(
+        "visible",
+        "web",
+        steps,
+        { message: "hidden", category: "element-not-visible" },
+        dir,
+      );
+      expect(visible.selectorContext).toEqual({
+        attempted: { testID: "login-butto" },
+        nearbyAlternatives: ["login-button"],
+      });
+
+      const wrongCategory = createFailureBundle(
+        "timeout",
+        "web",
+        steps,
+        { message: "timeout", category: "timeout" },
+        dir,
+      );
+      expect(wrongCategory.selectorContext).toBeUndefined();
+
+      const noSelector = createFailureBundle(
+        "timeout",
+        "web",
+        [{ command: "tap", status: "failed", durationMs: 1 }],
+        { message: "missing", category: "element-not-found" },
+        dir,
+      );
+      expect(noSelector.selectorContext).toBeUndefined();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("diagnostic summaries keep only the newest five entries and exact 500-character boundary", () => {
+    const dir = mkdtempSync(join(tmpdir(), "spana-failure-bundle-newest-"));
+    try {
+      writeFileSync(
+        join(dir, "console-logs.json"),
+        JSON.stringify(
+          Array.from({ length: 7 }, (_, index) => ({
+            type: "error",
+            text: `error-${index}`,
+          })),
+        ),
+      );
+      writeFileSync(
+        join(dir, "js-errors.json"),
+        JSON.stringify(Array.from({ length: 7 }, (_, index) => `js-${index}`)),
+      );
+      const steps: StepResult[] = [
+        { command: "tap", status: "failed", durationMs: 1, error: "boom" },
+      ];
+      const bundle = createFailureBundle(
+        "newest",
+        "web",
+        steps,
+        { message: "boom", category: "unknown" },
+        dir,
+      );
+
+      expect(bundle.runtimeDiagnostics?.recentConsoleErrors).toEqual([
+        "error-2",
+        "error-3",
+        "error-4",
+        "error-5",
+        "error-6",
+      ]);
+      expect(bundle.runtimeDiagnostics?.recentJsErrors).toEqual([
+        "js-2",
+        "js-3",
+        "js-4",
+        "js-5",
+        "js-6",
+      ]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("bundle output preserves exact step fields, optional error fields, and duration totals", () => {
+    const steps: StepResult[] = [
+      { command: "one", selector: undefined, status: "passed", durationMs: 2 },
+      { command: "two", selector: { text: "x" }, status: "failed", durationMs: 3, error: "failed" },
+    ];
+    const location = { file: "flow.ts", line: 2, column: 3 };
+    const bundle = createFailureBundle(
+      "exact",
+      "web",
+      steps,
+      {
+        message: "message",
+        category: "timeout",
+        suggestion: "try again",
+        errorCode: "E_TIMEOUT",
+        location,
+        codeFrame: "frame",
+      },
+      "/tmp/out",
+    );
+
+    expect(bundle.steps).toEqual([
+      { index: 0, command: "one", selector: null, durationMs: 2, status: "passed" },
+      {
+        index: 1,
+        command: "two",
+        selector: { text: "x" },
+        durationMs: 3,
+        status: "failed",
+        error: "failed",
+      },
+    ]);
+    expect(bundle.error).toEqual({
+      message: "message",
+      category: "timeout",
+      suggestion: "try again",
+      errorCode: "E_TIMEOUT",
+      location,
+      codeFrame: "frame",
+    });
+    expect(bundle.durationMs).toBe(5);
+  });
+});
