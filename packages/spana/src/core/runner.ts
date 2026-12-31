@@ -2,8 +2,9 @@ import { Predicate } from "effect";
 import type { compileFeature as CompileFeatureFn } from "../gherkin/compiler.js";
 import { ifTruthy } from "./compact.js";
 import { readdir, readFile, stat } from "node:fs/promises";
+import { createRequire } from "node:module";
 import { join, resolve, sep } from "node:path";
-import { pathToFileURL } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { isRecord } from "./type-guards.js";
 import type { FlowDefinition, FlowSkipCondition } from "../api/flow.js";
 import type { Platform } from "../schemas/selector.js";
@@ -142,21 +143,48 @@ export interface LoadStepFilesOptions {
   reloadKey?: string | undefined;
 }
 
-let activeReloadGraph: { key: string; graph: Bun.ModuleGraph } | undefined;
+// Bun exposes dynamically imported TS/ESM files in require.cache. Reload through that host cache:
+// ModuleGraph shares parsed dependency code by path, so it cannot pick up edited relative imports.
+const moduleRequire = createRequire(import.meta.url);
+const runtimeRoot = fileURLToPath(new URL("..", import.meta.url));
+const trackedStepModulePaths = new Set<string>();
+let invalidatedReloadKey: string | undefined;
 
-function reloadGraphForKey(key: string): Bun.ModuleGraph {
-  if (activeReloadGraph?.key === key) return activeReloadGraph.graph;
-  activeReloadGraph?.graph.dispose();
-  const graph = new Bun.ModuleGraph();
-  activeReloadGraph = { key, graph };
-  return graph;
+function isUserModuleCachePath(path: string): boolean {
+  return (
+    !path.includes("/node_modules/") &&
+    !path.includes("\\node_modules\\") &&
+    !path.startsWith(runtimeRoot)
+  );
+}
+
+function trackNewlyLoadedStepModules(before: ReadonlySet<string>): void {
+  for (const path of Object.keys(moduleRequire.cache)) {
+    if (!before.has(path) && isUserModuleCachePath(path)) trackedStepModulePaths.add(path);
+  }
+}
+
+async function importStepModule(absolute: string): Promise<unknown> {
+  const before = new Set(Object.keys(moduleRequire.cache));
+  try {
+    return await import(absolute);
+  } finally {
+    trackNewlyLoadedStepModules(before);
+  }
+}
+
+function invalidateStepModulesForReload(reloadKey: string): void {
+  if (invalidatedReloadKey === reloadKey) return;
+  for (const path of trackedStepModulePaths) {
+    delete moduleRequire.cache[path];
+  }
+  invalidatedReloadKey = reloadKey;
 }
 
 async function importReloadedStepFile(absolute: string, reloadKey: string): Promise<unknown> {
-  // Bun's module cache ignores URL queries. One fresh graph per watch rerun reloads the entry
-  // and its dependencies, while the graph cache deduplicates step files shared across projects.
-  if (typeof Bun !== "undefined" && typeof Bun.ModuleGraph === "function") {
-    return reloadGraphForKey(reloadKey).import(absolute);
+  if (typeof Bun !== "undefined") {
+    invalidateStepModulesForReload(reloadKey);
+    return importStepModule(absolute);
   }
 
   const fileStat = await stat(absolute);
@@ -172,7 +200,7 @@ async function loadStepFile(path: string, reloadKey?: string): Promise<void> {
   const absolute = resolve(path);
   const stepModule: unknown =
     reloadKey === undefined
-      ? await import(absolute)
+      ? await importStepModule(absolute)
       : await importReloadedStepFile(absolute, reloadKey);
   if (stepModule === null) {
     throw new Error(`Invalid step module: ${path}`);
