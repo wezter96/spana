@@ -114,7 +114,14 @@ const toHeaders = (value: CdpJsonValue): HeaderMap => {
   const out: HeaderMap = {};
   const obj = asCdpObject(value);
   if (!obj) return out;
-  for (const [k, v] of Object.entries(obj)) out[k] = toScalarString(v, "");
+  for (const [k, v] of Object.entries(obj)) {
+    Object.defineProperty(out, k, {
+      value: toScalarString(v, ""),
+      enumerable: true,
+      writable: true,
+      configurable: true,
+    });
+  }
   return out;
 };
 
@@ -313,7 +320,7 @@ export class CdpHarRecorder {
     const request = parseRequest(p["request"]);
     const { urlFilter } = this.options;
     if (urlFilter !== undefined && !matchUrl(urlFilter, request.url)) {
-      this.extraRequestHeaders.delete(key);
+      this.dropExtraInfo(key);
       return;
     }
     let page = this.pages.get(pageref);
@@ -347,7 +354,7 @@ export class CdpHarRecorder {
   onRequestExtraInfo(key: string, rawParams: CdpJsonObject): void {
     const headers = toHeaders(rawParams["headers"]);
     const entry = this.pending.get(key);
-    if (entry) Object.assign(entry.requestHeaders, headers);
+    if (entry) entry.requestHeaders = { ...entry.requestHeaders, ...headers };
     else this.extraRequestHeaders.set(key, headers);
   }
 
@@ -410,7 +417,7 @@ export class CdpHarRecorder {
       return;
     }
     this.pending.delete(key);
-    this.extraResponseHeaders.delete(key);
+    this.dropExtraInfo(key);
     const postData = entry.request.postData;
     const errorText = toScalarString(rawParams["errorText"], "Request failed");
     this.entries.push({
@@ -500,7 +507,7 @@ export class CdpHarRecorder {
     if (body === undefined) return;
     const base64 = result["base64Encoded"] === true;
     const bytes = Buffer.from(body, base64 ? "base64" : "utf8");
-    const max = this.options.maxBodyBytes ?? DEFAULT_MAX_BODY_BYTES;
+    const max = validNonnegativeInt(this.options.maxBodyBytes) ?? DEFAULT_MAX_BODY_BYTES;
     content.size = bytes.length;
     if (base64) content.encoding = "base64";
     if (bytes.length <= max) {
