@@ -21,13 +21,23 @@ export async function artifactResponse(root: string, name: string, range?: strin
     const type = types.get(extname(file));
     if (!type || !file.startsWith(dir + sep)) return new Response(null, { status: 403 });
     const info = await stat(file);
-    if (!info.isFile() || !info.size) return new Response(null, { status: 404 });
+    if (!info.isFile()) return new Response(null, { status: 404 });
     const headers = new Headers({
       "Content-Type": type,
       "X-Content-Type-Options": "nosniff",
       "Accept-Ranges": "bytes",
       "Cache-Control": "private, no-store",
     });
+    if (!info.size) {
+      if (range) {
+        return new Response(null, {
+          status: 416,
+          headers: { "Content-Range": "bytes */0" },
+        });
+      }
+      headers.set("Content-Length", "0");
+      return new Response(null, { status: 200, headers: [...headers] });
+    }
     let start = 0;
     let end = info.size - 1;
     if (range) {
