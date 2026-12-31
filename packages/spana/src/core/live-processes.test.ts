@@ -316,10 +316,14 @@ removed
 });
 
 describe("trackLiveProcess", () => {
-  test("signal cleanup is idempotent across repeated signal delivery", () => {
+  test("signal cleanup is idempotent and keeps one registration for later children", () => {
     const tracked = fakeChild(999999999);
+    const later = fakeChild(999999998);
     const before = new Set(process.listeners("SIGTERM"));
+    const beforeCount = process.listenerCount("SIGTERM");
+    const extraListener = () => {};
     trackLiveProcess(tracked.child);
+    process.on("SIGTERM", extraListener);
     try {
       const listener = process.listeners("SIGTERM").find((candidate) => !before.has(candidate));
       if (!listener) throw new Error("missing SIGTERM cleanup listener");
@@ -327,7 +331,11 @@ describe("trackLiveProcess", () => {
       Reflect.apply(listener, undefined, []);
       Reflect.apply(listener, undefined, []);
       expect(tracked.killCalls).toEqual(["SIGTERM"]);
+      trackLiveProcess(later.child);
+      expect(process.listenerCount("SIGTERM")).toBe(beforeCount + 2);
     } finally {
+      process.removeListener("SIGTERM", extraListener);
+      untrackLiveProcess(later.child);
       untrackLiveProcess(tracked.child);
     }
   });
