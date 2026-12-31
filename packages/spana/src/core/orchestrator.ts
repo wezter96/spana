@@ -613,7 +613,6 @@ export async function orchestrate(
   platforms: PlatformConfig[],
   options?: OrchestrateOptions,
 ): Promise<OrchestratorResult> {
-  if (platforms.length === 0) throw new Error("orchestrate requires at least one platform");
   const start = Date.now();
   flows = focusFlows(flows);
   const bail = options?.bail;

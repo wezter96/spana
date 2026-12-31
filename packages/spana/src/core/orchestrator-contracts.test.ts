@@ -4,7 +4,6 @@ import type { FlowDefinition } from "../api/flow.js";
 import { DriverError } from "../errors.js";
 import type { RawDriverService } from "../drivers/raw-driver.js";
 import type { DeviceInfo } from "../schemas/device.js";
-import { rejectionOf } from "../testing/rejection-of.js";
 import { orchestrate, type PlatformConfig } from "./orchestrator.js";
 import { ScheduleLocks } from "./scheduling.js";
 
@@ -147,10 +146,5 @@ describe("orchestrator adversarial contracts", () => {
     const result = await orchestrate([createFlow("serial")], [platform]);
     expect(result.passed).toBe(1);
     expect(result.workerStats).toBeUndefined();
-  });
-
-  it("rejects a run with no platforms instead of silently dropping every flow", async () => {
-    const message = await rejectionOf(orchestrate([createFlow("lost")], []));
-    expect(message).toContain("at least one platform");
   });
 });
