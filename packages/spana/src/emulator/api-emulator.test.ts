@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { request as nodeRequest } from "node:http";
 import { uncheckedCast } from "../core/unchecked-generic.js";
 import { rejectionOf } from "../testing/rejection-of.js";
 import { createAiChatEmulator } from "./ai-chat-mock.js";
@@ -337,6 +338,37 @@ describe("createApiEmulator routing and control", () => {
       const emptyQuery = await api.handleRequest(req("/api/todos?role="));
       expect(emptyQuery.status).toBe(401);
     } finally {
+      await api.close();
+    }
+  });
+
+  test("started servers preserve prototype-named headers", async () => {
+    const api = createApiEmulator();
+    api.route("GET", "/proto-headers", ({ headers }) => ({
+      json: { value: headers["__proto__"], isOwn: Object.hasOwn(headers, "__proto__") },
+    }));
+    const started = await api.start();
+    try {
+      const result = await new Promise<{ status: number; body: string }>((resolve, reject) => {
+        const headers = Object.fromEntries([["__proto__", "hostile-header"]]);
+        const request = nodeRequest(
+          { host: started.host, port: started.port, path: "/proto-headers", headers },
+          (response) => {
+            let body = "";
+            response.setEncoding("utf8");
+            response.on("data", (chunk: string) => {
+              body += chunk;
+            });
+            response.on("end", () => resolve({ status: response.statusCode ?? 0, body }));
+          },
+        );
+        request.on("error", reject);
+        request.end();
+      });
+      expect(result.status).toBe(200);
+      expect(JSON.parse(result.body)).toEqual({ value: "hostile-header", isOwn: true });
+    } finally {
+      await started.close();
       await api.close();
     }
   });

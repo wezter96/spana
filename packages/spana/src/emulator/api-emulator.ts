@@ -302,13 +302,17 @@ function readNodeRequestBody(req: IncomingMessage): Promise<string> {
   });
 }
 
-function normalizeNodeHeaders(raw: IncomingMessage["headers"]): Record<string, string> {
-  const entries: Array<[string, string]> = [];
-  for (const [key, value] of Object.entries(raw)) {
-    if (typeof value === "string") entries.push([key.toLowerCase(), value]);
-    else if (Array.isArray(value)) entries.push([key.toLowerCase(), value.join(", ")]);
+function normalizeNodeHeaders(raw: IncomingMessage): Record<string, string> {
+  const grouped = new Map<string, string[]>();
+  for (let i = 0; i + 1 < raw.rawHeaders.length; i += 2) {
+    const key = raw.rawHeaders[i]?.toLowerCase();
+    const value = raw.rawHeaders[i + 1];
+    if (!key || value === undefined) continue;
+    const values = grouped.get(key);
+    if (values) values.push(value);
+    else grouped.set(key, [value]);
   }
-  return Object.fromEntries(entries);
+  return Object.fromEntries(Array.from(grouped, ([key, values]) => [key, values.join(", ")]));
 }
 
 async function writeWebResponseToNode(res: Response, out: ServerResponse): Promise<void> {
@@ -676,7 +680,7 @@ export function createApiEmulator(options: ApiEmulatorOptions = {}): ApiEmulator
             const webRes = await handleRequest({
               method: req.method ?? "GET",
               url: req.url ?? "/",
-              headers: normalizeNodeHeaders(req.headers),
+              headers: normalizeNodeHeaders(req),
               bodyText,
             });
             await writeWebResponseToNode(webRes, res);
