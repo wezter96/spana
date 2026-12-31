@@ -71,6 +71,8 @@ export class InspectorSessionManager {
     expectedSession: Session,
   ): Promise<void> {
     const key = sessionKey(platform, deviceId);
+    const disconnecting = this.disconnectInFlight.get(key);
+    if (disconnecting) await disconnecting.catch(() => undefined);
     const connecting = this.connectInFlight.get(key);
     if (connecting) {
       const connected = await connecting.catch(() => undefined);

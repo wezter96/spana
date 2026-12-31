@@ -152,6 +152,38 @@ describe("InspectorSessionManager", () => {
     expect(replacementDisconnects).toEqual([1]);
   });
 
+  test("serializes concurrent conditional resets before reconnecting", async () => {
+    const disconnects: number[] = [];
+    let releaseDisconnect = () => {};
+    const teardownGate = new Promise<void>((resolve) => {
+      releaseDisconnect = resolve;
+    });
+    const oldSession = uncheckedCast<Session>({
+      disconnect: async () => {
+        await teardownGate;
+        disconnects.push(1);
+      },
+    });
+    const manager = new InspectorSessionManager(async () => oldSession);
+    const config = uncheckedCast<ProvConfig>({});
+
+    expect(await manager.getOrCreateSession("web", config)).toBe(oldSession);
+    const firstReset = manager.disconnectSessionIfCurrent("web", undefined, oldSession);
+    let secondSettled = false;
+    const secondReset = manager
+      .disconnectSessionIfCurrent("web", undefined, oldSession)
+      .then(() => {
+        secondSettled = true;
+      });
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(secondSettled).toBe(false);
+
+    releaseDisconnect();
+    await Promise.all([firstReset, secondReset]);
+    expect(disconnects).toEqual([1]);
+  });
+
   test("coalesces concurrent disconnects and does not cache failed connections", async () => {
     const disconnects: number[] = [];
     const session = controllableSession(disconnects);
