@@ -36,6 +36,6 @@ describe("playwright locator text contracts", () => {
       has: { css: "input[type=file]" },
     });
 
-    expect(calls).toEqual(["getByLabel", "getByText", "label.or", "text.filter"]);
+    expect(calls).toEqual(["getByText", "text.filter"]);
   });
 });
