@@ -178,6 +178,31 @@ describe("suite() grouping, nested step() & structured snapshots", () => {
     ).toThrow('suite flow("missing") requires a flow callback.');
   });
 
+  it("counts conditional nested-suite flows for the platform being run", async () => {
+    const events: string[] = [];
+    const flows = suite("Outer conditional", (s) => {
+      s.suite("Nested conditional", (nested) => {
+        nested.beforeAll(async () => {
+          events.push("nested setup");
+        });
+        nested.afterAll(async () => {
+          events.push("nested teardown");
+        });
+        nested.flow("ordinary", async () => {
+          events.push("ordinary");
+        });
+        nested.flow("android only", { skip: { platform: "web" } }, async () => {
+          events.push("android only");
+        });
+      });
+    });
+    const [ordinaryFlow] = flows;
+    if (!ordinaryFlow) throw new Error("expected the nested ordinary flow");
+
+    await ordinaryFlow.fn(uncheckedCast<FlowContext>({ platform: "web" }));
+    expect(events).toEqual(["nested setup", "ordinary", "nested teardown"]);
+  });
+
   it("does not wait for conditionally skipped fixme flows before suite teardown", async () => {
     const events: string[] = [];
     const flows = suite("Conditional fixme teardown", (s) => {

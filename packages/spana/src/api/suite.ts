@@ -392,8 +392,12 @@ export function suite<T extends string = string, R extends string = string>(
     lifecycles.set(platform, created);
     return created;
   };
-  let defaultExpectedRunCount = rawFlows.filter((f) => countsAsRunnable(f, undefined)).length;
+  let defaultExpectedRunCount: number | undefined;
   const expectedRunCounts = new Map<string, number>();
+  const expectedRunCountFor = (platform: string): number =>
+    expectedRunCounts.get(platform) ??
+    defaultExpectedRunCount ??
+    rawFlows.filter((f) => countsAsRunnable(f, platform)).length;
   const entryByFlowDef = new WeakMap<object, object>();
   const controller: SuiteAfterAllController = {
     setExpectedRunCount(count: number, platform?: string) {
@@ -430,7 +434,7 @@ export function suite<T extends string = string, R extends string = string>(
       if (!lifecycle || !lifecycle.managed) return;
       const entry = entryByFlowDef.get(flow) ?? flow;
       lifecycle.settledFlows.add(entry);
-      const expectedRunCount = expectedRunCounts.get(platform) ?? defaultExpectedRunCount;
+      const expectedRunCount = expectedRunCountFor(platform);
       if (
         lifecycle.settledFlows.size >= Math.max(1, expectedRunCount) &&
         afterAllHooks.length > 0 &&
@@ -482,7 +486,7 @@ export function suite<T extends string = string, R extends string = string>(
         } finally {
           if (!lifecycle.managed) {
             lifecycle.completedFlows.add(entry);
-            const expectedRunCount = expectedRunCounts.get(ctx.platform) ?? defaultExpectedRunCount;
+            const expectedRunCount = expectedRunCountFor(ctx.platform);
             if (
               lifecycle.completedFlows.size >= Math.max(1, expectedRunCount) &&
               afterAllHooks.length > 0
