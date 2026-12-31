@@ -105,18 +105,21 @@ type SnapshotAcquireReply = { status: "create" } | { status: "hit"; snapshot: un
 /**
  * Cross-process `app.snapshot()` store for `--processes M`: the first worker to ask for a key
  * creates the snapshot, the others wait for it and restore it instead of running setup again.
- * shortcut: a creator that dies without `put`/`fail` leaves waiters blocked until `close()`; add a lease timeout if that shows up.
+ * A creator that exits without `put`/`fail` is failed when its claimant is released.
  */
 function createSharedSnapshotStore() {
   const saved = new Map<string, unknown>();
-  const inFlight = new Map<string, { promise: Promise<void>; resolve: () => void }>();
+  const inFlight = new Map<
+    string,
+    { promise: Promise<void>; resolve: () => void; claimant?: string }
+  >();
   let closed = false;
   const settle = (key: string) => {
     const wait = inFlight.get(key);
     inFlight.delete(key);
     wait?.resolve();
   };
-  const acquire = async (key: string): Promise<SnapshotAcquireReply> => {
+  const acquire = async (key: string, claimant?: string): Promise<SnapshotAcquireReply> => {
     for (;;) {
       if (closed) return { status: "create" };
       if (saved.has(key)) return { status: "hit", snapshot: saved.get(key) };
@@ -126,7 +129,11 @@ function createSharedSnapshotStore() {
         const promise = new Promise<void>((r) => {
           resolve = r;
         });
-        inFlight.set(key, { promise, resolve });
+        inFlight.set(key, {
+          promise,
+          resolve,
+          ...ifTruthy(claimant, (value) => ({ claimant: value })),
+        });
         return { status: "create" };
       }
       await wait.promise;
@@ -135,14 +142,14 @@ function createSharedSnapshotStore() {
   const handle = async (route: string, req: IncomingMessage, res: ServerResponse) => {
     const body = await readJsonBody(req);
     const key = asOptString(body["key"]);
-    if (!key) {
+    if (key === undefined) {
       res.writeHead(400, { "content-type": "application/json" });
       res.end(JSON.stringify({ status: "create" }));
       return;
     }
     if (route === "acquire") {
       res.writeHead(200, { "content-type": "application/json" });
-      res.end(JSON.stringify(await acquire(key)));
+      res.end(JSON.stringify(await acquire(key, readRequestHeader(req, "x-spana-claimant"))));
       return;
     }
     if (route === "put" && body["snapshot"] !== undefined) saved.set(key, body["snapshot"]);
@@ -151,12 +158,17 @@ function createSharedSnapshotStore() {
     res.writeHead(204);
     res.end();
   };
+  const releaseClaimant = (claimant: string) => {
+    for (const [key, wait] of inFlight) {
+      if (wait.claimant === claimant) settle(key);
+    }
+  };
   const close = () => {
     closed = true;
     for (const key of inFlight.keys()) settle(key);
     saved.clear();
   };
-  return { handle, close };
+  return { handle, close, releaseClaimant };
 }
 
 const SNAPSHOT_ROUTE = /^\/snapshot\/(acquire|put|fail|delete)$/;
@@ -329,6 +341,7 @@ export async function startSharedFlowQueueServer(
     remaining: () => scheduler.remaining(),
     claims: (claimant) => [...optionalItems(claimsByClaimant.get(String(claimant)))],
     releaseClaimant: (claimant) => {
+      snapshots.releaseClaimant(String(claimant));
       for (const [id, lease] of leases) {
         if (lease.claimant !== String(claimant)) continue;
         noteFailure();
@@ -455,9 +468,13 @@ interface WeightedPartitionItem<T> {
   readonly weight: number;
 }
 
+function isValidDurationHint(value: number | undefined): value is number {
+  return value !== undefined && Number.isFinite(value) && value > 0;
+}
+
 function computeDefaultPartitionWeight(hints: Record<string, number> | undefined): number {
   if (!hints) return 1000;
-  const known = Object.values(hints).filter((v) => typeof v === "number" && v > 0);
+  const known = Object.values(hints).filter(isValidDurationHint);
   if (known.length === 0) return 1000;
   return known.reduce((a, b) => a + b, 0) / known.length;
 }
@@ -468,11 +485,14 @@ function orderPartitionItems<T>(
   getName: ((item: T) => string) | undefined,
 ): WeightedPartitionItem<T>[] {
   const defaultWeight = computeDefaultPartitionWeight(hints);
-  const indexed = items.map((item, idx) => ({
-    item,
-    idx,
-    weight: hints && getName ? (hints[getName(item)] ?? defaultWeight) : 1000,
-  }));
+  const indexed = items.map((item, idx) => {
+    const hint = hints && getName ? hints[getName(item)] : undefined;
+    return {
+      item,
+      idx,
+      weight: isValidDurationHint(hint) ? hint : hints && getName ? defaultWeight : 1000,
+    };
+  });
   const hasHints = hints !== undefined && getName !== undefined && Object.keys(hints).length > 0;
   return hasHints ? indexed.toSorted((a, b) => b.weight - a.weight || a.idx - b.idx) : indexed;
 }
@@ -731,7 +751,7 @@ async function executeShardOutcome(
     await cleanupShardReport(spec.reportJsonPath);
   }
 
-  if (exitCode !== 0 && shardResults.length === 0 && !options.expectedFlowNames) {
+  if ((exitCode !== 0 || spawnError) && shardResults.length === 0 && !options.expectedFlowNames) {
     shardResults.push({
       name: `worker-process-${shardNumber}`,
       platform: "web",
