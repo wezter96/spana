@@ -193,6 +193,17 @@ describe("fresh cache warm: which assets a flow gets", () => {
       "http://a.test/common.js",
     ]);
 
+    const assetless = new WarmAssetList(10, 2, 4, 0.5);
+    assetless.nextFlow();
+    assetless.add("http://a.test", "http://a.test/common.js", "Script");
+    assetless.nextFlow();
+    assetless.observeFlowOrigin("http://document-only-b.test");
+    assetless.nextFlow();
+    assetless.observeFlowOrigin("http://document-only-c.test");
+    expect(assetless.get("http://a.test").map((asset) => asset.url)).toEqual([
+      "http://a.test/common.js",
+    ]);
+
     const ordered = new WarmAssetList(10, 4, 4, 0.5);
     for (let flow = 0; flow < 4; flow++) {
       ordered.nextFlow();

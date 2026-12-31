@@ -160,11 +160,10 @@ export class WarmAssetList {
   private readonly byOrigin = new Map<
     string,
     {
-      flows: number;
-      lastFlow?: number;
       assets: Map<string, { type: WarmResourceType; seen: number[]; varies: boolean }>;
     }
   >();
+  private readonly activeFlowsByOrigin = new Map<string, number[]>();
   private flowSeq = 0;
 
   constructor(
@@ -180,10 +179,31 @@ export class WarmAssetList {
     this.flowSeq++;
   }
 
-  private observedOriginState(topOrigin: string) {
+  private rememberActiveFlow(topOrigin: string): void {
+    let flows = this.activeFlowsByOrigin.get(topOrigin);
+    if (!flows) {
+      flows = [];
+      this.activeFlowsByOrigin.set(topOrigin, flows);
+      while (this.activeFlowsByOrigin.size > this.maxOrigins) {
+        const oldest = this.activeFlowsByOrigin.keys().next().value;
+        if (oldest === undefined) break;
+        this.activeFlowsByOrigin.delete(oldest);
+      }
+    }
+    if (flows[flows.length - 1] !== this.flowSeq) flows.push(this.flowSeq);
+    while (flows.length > this.window) flows.shift();
+  }
+
+  /** Mark a top-level origin as active in the current flow, even when it loads no assets. */
+  observeFlowOrigin(topOrigin: string): void {
+    this.rememberActiveFlow(topOrigin);
+  }
+
+  add(topOrigin: string, url: string, type: WarmResourceType, varies = false): void {
+    this.rememberActiveFlow(topOrigin);
     let o = this.byOrigin.get(topOrigin);
     if (!o) {
-      o = { flows: 0, assets: new Map() };
+      o = { assets: new Map() };
       this.byOrigin.set(topOrigin, o);
       while (this.byOrigin.size > this.maxOrigins) {
         const oldest = this.byOrigin.keys().next().value;
@@ -191,23 +211,9 @@ export class WarmAssetList {
         this.byOrigin.delete(oldest);
       }
     }
-    if (o.lastFlow !== this.flowSeq) {
-      o.lastFlow = this.flowSeq;
-      o.flows++;
-    }
-    return o;
-  }
-
-  /** Mark a top-level origin as active in the current flow, even when it loads no assets. */
-  observeFlowOrigin(topOrigin: string): void {
-    this.observedOriginState(topOrigin);
-  }
-
-  add(topOrigin: string, url: string, type: WarmResourceType, varies = false): void {
-    const o = this.observedOriginState(topOrigin);
     const prev = o.assets.get(url);
     const seen = prev?.seen ?? [];
-    if (seen[seen.length - 1] !== o.flows) seen.push(o.flows);
+    if (seen[seen.length - 1] !== this.flowSeq) seen.push(this.flowSeq);
     while (seen.length > this.window) seen.shift();
     o.assets.delete(url);
     o.assets.set(url, { type, seen, varies });
@@ -225,11 +231,16 @@ export class WarmAssetList {
   get(topOrigin: string): WarmAsset[] {
     const o = this.byOrigin.get(topOrigin);
     if (!o) return [];
-    const recent = Math.min(this.window, o.flows);
-    const need = Math.max(1, Math.ceil(recent * this.minShare));
+    const activeFlows = new Set(this.activeFlowsByOrigin.get(topOrigin) ?? []);
+    for (const asset of o.assets.values()) {
+      for (const flow of asset.seen) activeFlows.add(flow);
+    }
+    const recentFlows = [...activeFlows].toSorted((a, b) => b - a).slice(0, this.window);
+    const recentFlowSet = new Set(recentFlows);
+    const need = Math.max(1, Math.ceil(recentFlows.length * this.minShare));
     const scored: Array<WarmAsset & { n: number }> = [];
     for (const [url, a] of o.assets) {
-      const n = a.seen.filter((f) => f > o.flows - this.window).length;
+      const n = a.seen.filter((flow) => recentFlowSet.has(flow)).length;
       if (n >= need) scored.push({ url, type: a.type, varies: a.varies, n });
     }
     scored.sort((a, b) => b.n - a.n);
