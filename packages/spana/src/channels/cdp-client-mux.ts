@@ -131,10 +131,12 @@ class VirtualCdpWebSocket implements MinimalWebSocket {
   }
 
   send(data: string): void {
+    if (this.readyState === WS_CLOSED) return;
     this.mux.handleClientSend(this, data);
   }
 
   sendParsed(payload: object): void {
+    if (this.readyState === WS_CLOSED) return;
     this.mux.handleClientSendParsed(this, payload);
   }
 
