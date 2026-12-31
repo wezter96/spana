@@ -286,6 +286,7 @@ describe("deterministic rule and import-graph laws", () => {
 
     const directoryImportCwd = fixture({
       "sub/deep/flow.ts": 'import ".."; import "./"; import "../../shared";',
+      "sub.ts": "",
       "sub/index.ts": 'import "../leaf";',
       "sub/deep/index.ts": 'import "../../leaf2";',
       "shared.ts": "",
@@ -300,6 +301,7 @@ describe("deterministic rule and import-graph laws", () => {
     );
     expect(directoryDeps).toContain("shared.ts");
     expect(directoryDeps).toContain("sub/index.ts");
+    expect(directoryDeps).not.toContain("sub.ts");
     expect(directoryDeps).toContain("leaf.ts");
     expect(directoryDeps).toContain("sub/deep/index.ts");
     expect(directoryDeps).toContain("leaf2.ts");
