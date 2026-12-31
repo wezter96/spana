@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { afterAll, beforeAll, describe, expect, jest, test } from "bun:test";
 import { spawn } from "node:child_process";
 import { EventEmitter } from "node:events";
 import { createContext, runInContext } from "node:vm";
@@ -14,6 +14,7 @@ import {
   createAndroidProfiler,
   createHermesProfiler,
   createIosProfiler,
+  discoverHermesTarget,
   parseAndroidGfxInfoFramestats,
   parseAndroidMemInfo,
   parseXctraceExportXml,
@@ -33,6 +34,10 @@ const imExports = {
 };
 let nextHandle = 1;
 imExports.default.createInteractionHandle = () => nextHandle++;
+let heapUsed: unknown = 32 * 1024 * 1024;
+let failHeapUsage = false;
+let malformedInspectorFrames = false;
+let closeInspectorOnOpen = false;
 const app = createContext({
   setTimeout,
   clearTimeout,
@@ -59,12 +64,18 @@ const cpuProfile = {
 };
 
 function answer(ws: { send(data: string): unknown }, raw: string) {
+  if (malformedInspectorFrames) ws.send("not json");
   const msg: { id: number; method: string; params: { expression?: string } } = JSON.parse(raw);
   calls.push(msg.method);
   let result: unknown = {};
   if (msg.method === "Profiler.stop") result = { profile: cpuProfile };
-  if (msg.method === "Runtime.getHeapUsage")
-    result = { usedSize: 32 * 1024 * 1024, totalSize: 64 * 1024 * 1024 };
+  if (msg.method === "Runtime.getHeapUsage") {
+    if (failHeapUsage) {
+      ws.send(JSON.stringify({ id: msg.id, error: { message: "heap unavailable" } }));
+      return;
+    }
+    result = { usedSize: heapUsed, totalSize: 64 * 1024 * 1024 };
+  }
   if (msg.method === "Runtime.evaluate") {
     result = { result: { type: "string", value: inApp(msg.params.expression ?? "") } };
   }
@@ -91,7 +102,12 @@ beforeAll(() => {
       if (srv.upgrade(req, { data: undefined })) return undefined;
       return new Response("not found", { status: 404 });
     },
-    websocket: { message: (ws, data) => answer(ws, String(data)) },
+    websocket: {
+      open: (ws) => {
+        if (closeInspectorOnOpen) ws.close();
+      },
+      message: (ws, data) => answer(ws, String(data)),
+    },
   });
   metroUrl = `http://127.0.0.1:${server.port}`;
 });
@@ -118,6 +134,106 @@ describe("Hermes", () => {
       { functionName: "(anonymous)", url: "index.bundle", selfTimeMs: 1.5, hitCount: 1 },
     ]);
     expect(report.memory?.jsHeapMb).toBe(32);
+  });
+
+  test("discovers the Hermes target with trailing endpoint slashes", async () => {
+    const wsUrl = await discoverHermesTarget(`${metroUrl}/`);
+    expect(wsUrl).toContain("/inspector/debug");
+  });
+
+  test("rejects invalid hotspot limits before connecting", () => {
+    for (const topFunctions of [-1, 1.5, Number.NaN, Infinity]) {
+      expect(() => createHermesProfiler({ metroUrl, topFunctions })).toThrow(RangeError);
+    }
+    expect(() => createHermesProfiler({ metroUrl, topFunctions: 0 })).not.toThrow();
+  });
+
+  test("a stalled inspector handshake rejects on the connection timeout", async () => {
+    closeInspectorOnOpen = true;
+    jest.useFakeTimers();
+    try {
+      const wsUrl = `ws://127.0.0.1:${new URL(metroUrl).port}/inspector/debug`;
+      const profiler = createHermesProfiler({ webSocketUrl: wsUrl });
+      const started = rejectionOf(profiler.start());
+      jest.advanceTimersByTime(10_000);
+      expect(await started).toBe(`Could not connect to ${wsUrl}: timed out after 10000 ms`);
+    } finally {
+      jest.useRealTimers();
+      closeInspectorOnOpen = false;
+    }
+  });
+
+  test("ignores malformed inspector frames while preserving valid replies", async () => {
+    malformedInspectorFrames = true;
+    try {
+      const profiler = createHermesProfiler({ metroUrl });
+      await profiler.start();
+      const report = await profiler.stop();
+      expect(report.source).toBe("hermes");
+    } finally {
+      malformedInspectorFrames = false;
+    }
+  });
+
+  test("drops negative heap sizes and reports heap command failures as warnings", async () => {
+    heapUsed = -1;
+    failHeapUsage = false;
+    try {
+      const profiler = createHermesProfiler({ metroUrl });
+      await profiler.start();
+      const negative = await profiler.stop();
+      expect(negative.memory).toBeUndefined();
+      expect(negative.warnings).toBeUndefined();
+    } finally {
+      heapUsed = 32 * 1024 * 1024;
+    }
+
+    failHeapUsage = true;
+    try {
+      const profiler = createHermesProfiler({ metroUrl });
+      await profiler.start();
+      const failed = await profiler.stop();
+      expect(failed.memory).toBeUndefined();
+      expect(failed.warnings).toEqual(["Runtime.getHeapUsage failed: Error: heap unavailable"]);
+    } finally {
+      failHeapUsage = false;
+    }
+  });
+
+  test("waitForReactNativeIdle formats every busy resource exactly", async () => {
+    const snapshot = (overrides: Record<string, unknown>) => async () => ({
+      timers: 0,
+      frames: 0,
+      fetches: 0,
+      xhrs: 0,
+      interactions: 0,
+      interactionManager: true,
+      idleForMs: 0,
+      ...overrides,
+    });
+    const cases: Array<[Record<string, unknown>, number | undefined, string]> = [
+      [{ fetches: 1 }, undefined, "1 in-flight fetch request"],
+      [{ xhrs: 2 }, undefined, "2 in-flight XMLHttpRequests"],
+      [{ interactions: 1 }, undefined, "1 InteractionManager handle"],
+      [{ timers: 2 }, 7, "2 pending timers (< 7 ms)"],
+      [{ frames: 1 }, undefined, "1 requestAnimationFrame callback"],
+      [{}, undefined, "the JS thread kept waking up (last activity 0 ms ago)"],
+      [
+        { interactionManager: false },
+        undefined,
+        "the JS thread kept waking up (last activity 0 ms ago), InteractionManager not reachable, its handles were not counted",
+      ],
+    ];
+    for (const [overrides, timerThresholdMs, detail] of cases) {
+      const error = await rejectionOf(
+        waitForReactNativeIdle({
+          evaluate: snapshot(overrides),
+          timeoutMs: 0,
+          ...(timerThresholdMs === undefined ? {} : { timerThresholdMs }),
+        }),
+      );
+      expect(error).toBe(`JS thread was not idle after 0 ms: ${detail}`);
+    }
   });
 
   test("waitForReactNativeIdle waits for pending fetches and InteractionManager handles", async () => {
@@ -183,6 +299,18 @@ describe("Hermes", () => {
     );
     const serializedNull = async () => snapshot(null);
     expect(await rejectionOf(waitForReactNativeIdle({ evaluate: serializedNull }))).toContain(
+      "Unexpected idle monitor timers",
+    );
+    const fractional = async () => snapshot(0.5);
+    expect(await rejectionOf(waitForReactNativeIdle({ evaluate: fractional }))).toContain(
+      "Unexpected idle monitor timers",
+    );
+    const missingTimers = async () => {
+      const value = snapshot(0);
+      Reflect.deleteProperty(value, "timers");
+      return value;
+    };
+    expect(await rejectionOf(waitForReactNativeIdle({ evaluate: missingTimers }))).toContain(
       "Unexpected idle monitor timers",
     );
   });
