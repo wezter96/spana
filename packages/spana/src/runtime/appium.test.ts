@@ -6,6 +6,7 @@ import { parseAndroidHierarchy } from "../drivers/uiautomator2/pagesource.js";
 import { parseIOSHierarchy } from "../drivers/wda/pagesource.js";
 import type { ProvConfig } from "../schemas/config.js";
 import { rejectionOf } from "../testing/rejection-of.js";
+import { runEffectPromise } from "../effect/runtime.js";
 import { buildAppiumAndroidRuntime, buildAppiumIOSRuntime } from "./appium.js";
 
 interface RecordedRequest {
@@ -101,6 +102,8 @@ beforeAll(async () => {
         writeJson(res, 500, { error: "unknown error", message: "delete boom" });
       } else if (deletion) {
         writeJson(res, 200, null);
+      } else if (request.path.endsWith("/execute/sync")) {
+        writeJson(res, 200, null);
       } else {
         writeJson(res, 404, { error: "unknown command", message: "missing route" });
       }
@@ -120,20 +123,39 @@ beforeEach(() => {
   behavior = defaultBehavior();
 });
 
-function config(defaults?: ProvConfig["defaults"]): ProvConfig {
+function config(defaults?: ProvConfig["defaults"], extras?: Partial<ProvConfig>): ProvConfig {
   return uncheckedCast<ProvConfig>({
     apps: {
       android: { packageName: "com.example.config" },
       ios: { bundleId: "se.example.config" },
     },
     defaults,
+    ...extras,
   });
 }
 
 describe("buildAppiumAndroidRuntime", () => {
   test("creates exact W3C sessions, propagates metadata/config, and deletes the session on cleanup", async () => {
     const result = await buildAppiumAndroidRuntime(
-      config({ waitTimeout: 120, pollInterval: 5 }),
+      config(
+        {
+          waitTimeout: 120,
+          pollInterval: 5,
+          settleTimeout: 7,
+          initialPollInterval: 3,
+          waitForIdleTimeout: 11,
+          typingDelay: 13,
+          hierarchyCacheTtl: 17,
+        },
+        uncheckedCast<Partial<ProvConfig>>({
+          artifacts: { outputDir: "artifacts" },
+          launchOptions: { clearState: true },
+          hooks: { beforeEach: "hook" },
+          visualRegression: { enabled: true },
+          replayCache: { mode: "read" },
+          agent: { provider: "agent" },
+        }),
+      ),
       baseUrl,
       { "appium:appPackage": "com.example.override", "appium:noReset": true },
     );
@@ -160,18 +182,61 @@ describe("buildAppiumAndroidRuntime", () => {
       sessionCaps: { deviceName: "Pixel 8", customCap: "cap-value" },
     });
     expect(result.engineConfig.appId).toBe("com.example.override");
+    expect(result.engineConfig.platform).toBe("android");
     expect(result.engineConfig.driverType).toBe("appium");
     expect(result.engineConfig.coordinatorConfig.parse).toBe(parseAndroidHierarchy);
     expect(result.engineConfig.coordinatorConfig.screenWidth).toBe(1080);
     expect(result.engineConfig.coordinatorConfig.screenHeight).toBe(2400);
-    expect(result.engineConfig.coordinatorConfig.defaults).toMatchObject({
+    expect(result.engineConfig.coordinatorConfig.defaults).toEqual({
       timeout: 120,
       pollInterval: 5,
+      settleTimeout: 7,
+      initialPollInterval: 3,
     });
+    expect(result.engineConfig.coordinatorConfig.waitForIdleTimeout).toBe(11);
+    expect(result.engineConfig.coordinatorConfig.typingDelay).toBe(13);
+    expect(result.engineConfig.coordinatorConfig.hierarchyCacheTtl).toBe(17);
+    expect(result.engineConfig.autoLaunch).toBe(false);
     expect(result.engineConfig.flowTimeout).toBe(1_200);
+    expect(result.engineConfig.artifactConfig).toEqual({ outputDir: "artifacts" });
+    expect(result.engineConfig.launchOptions).toEqual({ clearState: true });
+    expect(uncheckedCast<unknown>(result.engineConfig.hooks)).toEqual({ beforeEach: "hook" });
+    expect(uncheckedCast<unknown>(result.engineConfig.visualRegression)).toEqual({ enabled: true });
+    expect(uncheckedCast<unknown>(result.engineConfig.replayCache)).toEqual({ mode: "read" });
+    expect(uncheckedCast<unknown>(result.engineConfig.agent)).toEqual({ provider: "agent" });
+
+    await runEffectPromise(result.runtime.driver.openLink("app://deep"));
+    expect(
+      uncheckedCast<{ args: Array<Record<string, unknown>> }>(requests.at(-1)?.body).args,
+    ).toEqual([{ url: "app://deep", package: "com.example.override" }]);
 
     await result.runtime.cleanup();
     expect(requests.at(-1)).toMatchObject({ method: "DELETE", path: "/session/android-session" });
+  });
+
+  test("handles absent app config and omits the deep-link package", async () => {
+    const result = await buildAppiumAndroidRuntime(uncheckedCast<ProvConfig>({}), baseUrl, {});
+    expect(result.engineConfig.appId).toBe("");
+    expect(result.engineConfig.flowTimeout).toBe(60_000);
+    await runEffectPromise(result.runtime.driver.openLink("app://deep"));
+    expect(
+      uncheckedCast<{ args: Array<Record<string, unknown>> }>(requests.at(-1)?.body).args,
+    ).toEqual([{ url: "app://deep" }]);
+
+    const partial = await buildAppiumAndroidRuntime(
+      uncheckedCast<ProvConfig>({ apps: {} }),
+      baseUrl,
+      {},
+    );
+    expect(partial.engineConfig.appId).toBe("");
+    const ios = await buildAppiumIOSRuntime(uncheckedCast<ProvConfig>({}), baseUrl, {});
+    expect(ios.engineConfig.appId).toBe("");
+    const iosPartial = await buildAppiumIOSRuntime(
+      uncheckedCast<ProvConfig>({ apps: {} }),
+      baseUrl,
+      {},
+    );
+    expect(iosPartial.engineConfig.appId).toBe("");
   });
 
   test("rolls back the created session when device initialization fails", async () => {
@@ -200,7 +265,16 @@ describe("buildAppiumIOSRuntime", () => {
     behavior.windowSize404 = true;
     behavior.deleteFail = true;
     const result = await buildAppiumIOSRuntime(
-      config({ waitTimeout: 80, snapshotMaxDepth: 123 }),
+      config({
+        waitTimeout: 80,
+        snapshotMaxDepth: 123,
+        pollInterval: 4,
+        settleTimeout: 6,
+        initialPollInterval: 2,
+        waitForIdleTimeout: 10,
+        typingDelay: 12,
+        hierarchyCacheTtl: 16,
+      }),
       baseUrl,
       { "appium:bundleId": "se.example.override" },
     );
@@ -229,6 +303,24 @@ describe("buildAppiumIOSRuntime", () => {
     expect(result.engineConfig.coordinatorConfig.parse).toBe(parseIOSHierarchy);
     expect(result.engineConfig.coordinatorConfig.screenWidth).toBe(390);
     expect(result.engineConfig.coordinatorConfig.screenHeight).toBe(844);
+    expect(result.runtime.metadata).toEqual({
+      platform: "ios",
+      mode: "appium",
+      sessionId: "ios-session",
+      sessionCaps: { deviceName: "iPhone 16", customCap: "cap-value" },
+    });
+    expect(result.engineConfig.platform).toBe("ios");
+    expect(result.engineConfig.coordinatorConfig.defaults).toEqual({
+      timeout: 80,
+      pollInterval: 4,
+      settleTimeout: 6,
+      initialPollInterval: 2,
+    });
+    expect(result.engineConfig.coordinatorConfig.waitForIdleTimeout).toBe(10);
+    expect(result.engineConfig.coordinatorConfig.typingDelay).toBe(12);
+    expect(result.engineConfig.coordinatorConfig.hierarchyCacheTtl).toBe(16);
+    expect(result.engineConfig.autoLaunch).toBe(false);
+    expect(result.engineConfig.flowTimeout).toBe(800);
 
     await result.runtime.cleanup();
     expect(requests.at(-1)).toMatchObject({ method: "DELETE", path: "/session/ios-session" });
