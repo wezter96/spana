@@ -4,6 +4,7 @@ import { Effect, Result } from "effect";
 import type { DomChannel, DomElementMatch } from "../channels/dom-channel.js";
 import { uncheckedCast } from "../core/unchecked-generic.js";
 import { runEffectPromise } from "../effect/runtime.js";
+import { rejectionOf } from "../testing/rejection-of.js";
 import type { RawDriverService } from "../drivers/raw-driver.js";
 import { DriverError, ElementNotFoundError } from "../errors.js";
 import type { DeviceInfo } from "../schemas/device.js";
@@ -694,5 +695,348 @@ describe("scrollUntilVisible viewport laws", () => {
         },
       ),
     );
+  });
+});
+
+type ScrollUntilVisibleParams = Parameters<typeof scrollUntilVisibleEffect>[0];
+function scrollParams(
+  driver: RawDriverService,
+  overrides: Partial<ScrollUntilVisibleParams> = {},
+): ScrollUntilVisibleParams {
+  return {
+    driver,
+    defaults: undefined,
+    configPlatform: "web",
+    selector,
+    searchDirection: "down",
+    gestureDirection: "up",
+    maxScrolls: 0,
+    opts: { timeout: 20 },
+    probeVisible: () => Effect.succeed(false),
+    scrollOnce: () => Effect.void,
+    ...overrides,
+  };
+}
+async function scrollResult(
+  driver: RawDriverService,
+  overrides: Partial<ScrollUntilVisibleParams> = {},
+): Promise<boolean> {
+  return Result.isSuccess(
+    await runEffectPromise(
+      Effect.result(scrollUntilVisibleEffect(scrollParams(driver, overrides))),
+    ),
+  );
+}
+async function domRectResult(
+  rect: { x: number; y: number; width: number; height: number },
+  viewportWidth = 800,
+  viewportHeight = 600,
+): Promise<boolean> {
+  const domChannel = makeDomChannel({
+    query: () => Promise.resolve([domMatch({ rect, viewportWidth, viewportHeight })]),
+  });
+  return scrollResult(makeDriver({ domChannel }).driver);
+}
+describe("scrollUntilVisible control-flow laws", () => {
+  test("viewport intersection excludes zero-area and exactly abutting rectangles", async () => {
+    const cases: Array<[{ x: number; y: number; width: number; height: number }, boolean]> = [
+      [{ x: 0, y: 0, width: 0, height: 10 }, false],
+      [{ x: 0, y: 0, width: 10, height: 0 }, false],
+      [{ x: -10, y: 0, width: 10, height: 10 }, false],
+      [{ x: 800, y: 0, width: 10, height: 10 }, false],
+      [{ x: 0, y: -10, width: 10, height: 10 }, false],
+      [{ x: 0, y: 600, width: 10, height: 10 }, false],
+      [{ x: -9, y: 599, width: 10, height: 10 }, true],
+    ];
+    for (const [rect, expected] of cases) {
+      expect(await domRectResult(rect)).toBe(expected);
+    }
+  });
+
+  test("missing, rejected, and invisible DOM scroll results are misses without hierarchy fallback", async () => {
+    const outside = domMatch({ rect: { x: 900, y: 20, width: 30, height: 40 } });
+    const missing = makeDomChannel({ query: () => Promise.resolve([outside]) });
+    expect(await scrollResult(makeDriver({ domChannel: missing }).driver)).toBe(false);
+    const rejecting = makeDomChannel({
+      query: () => Promise.resolve([outside]),
+      scrollIntoView: () => Promise.reject(new Error("scroll broken")),
+    });
+    expect(await scrollResult(makeDriver({ domChannel: rejecting }).driver)).toBe(false);
+    const invisible = makeDomChannel({
+      query: () => Promise.resolve([outside]),
+      scrollIntoView: () => Promise.resolve(domMatch({ visible: false })),
+    });
+    expect(await scrollResult(makeDriver({ domChannel: invisible }).driver)).toBe(false);
+  });
+
+  test("any visible in-viewport DOM match is sufficient", async () => {
+    const outside = domMatch({ rect: { x: 900, y: 20, width: 30, height: 40 } });
+    const inside = domMatch({ rect: { x: 10, y: 20, width: 30, height: 40 } });
+    const domChannel = makeDomChannel({ query: () => Promise.resolve([outside, inside]) });
+    expect(await scrollResult(makeDriver({ domChannel }).driver)).toBe(true);
+  });
+
+  test("native exact scrolling uses the built-in timeout when no override exists", async () => {
+    const timeouts: Array<number | undefined> = [];
+    const { driver } = makeDriver({
+      scrollToElement: (_target: unknown, timeout: number | undefined) =>
+        Effect.sync(() => {
+          timeouts.push(timeout);
+          return true;
+        }),
+    });
+    expect(await scrollResult(driver, { opts: undefined })).toBe(true);
+    expect(timeouts).toEqual([5000]);
+  });
+
+  test("native exact scrolling uses the effective timeout and skips fallback probing", async () => {
+    const calls: Array<[unknown, number | undefined]> = [];
+    let probes = 0;
+    const { driver } = makeDriver({
+      scrollToElement: (target: unknown, timeout: number | undefined) =>
+        Effect.sync(() => {
+          calls.push([target, timeout]);
+          return true;
+        }),
+    });
+    await runEffectPromise(
+      scrollUntilVisibleEffect(
+        scrollParams(driver, {
+          defaults: { timeout: 600 },
+          opts: { timeout: 123 },
+          probeVisible: () =>
+            Effect.sync(() => {
+              probes += 1;
+              return false;
+            }),
+        }),
+      ),
+    );
+    expect(calls).toEqual([[selector, 123]]);
+    expect(probes).toBe(0);
+  });
+
+  test("native exact scrolling reports the selector, direction, and effective timeout", async () => {
+    const { driver } = makeDriver({
+      scrollToElement: () => Effect.succeed(false),
+    });
+    const message = await rejectionOf(
+      runEffectPromise(
+        scrollUntilVisibleEffect(
+          scrollParams(driver, {
+            searchDirection: "left",
+            opts: { timeout: 87 },
+          }),
+        ),
+      ),
+    );
+    expect(message).toBe(
+      'Element not found via native scrollToElement toward left — selector: testID: "field"',
+    );
+  });
+
+  test("relative selectors bypass native exact scrolling", async () => {
+    let nativeCalls = 0;
+    const relative: ExtendedSelector = { testID: "field", below: { testID: "label" } };
+    const { driver } = makeDriver({
+      scrollToElement: () =>
+        Effect.sync(() => {
+          nativeCalls += 1;
+          return false;
+        }),
+    });
+    await runEffectPromise(
+      scrollUntilVisibleEffect(
+        scrollParams(driver, {
+          selector: relative,
+          probeVisible: () => Effect.succeed(true),
+        }),
+      ),
+    );
+    expect(nativeCalls).toBe(0);
+  });
+
+  test("non-web platforms ignore DOM channels and use the native visibility probe", async () => {
+    let queries = 0;
+    let probes = 0;
+    const domChannel = makeDomChannel({
+      query: () => {
+        queries += 1;
+        return Promise.resolve([domMatch()]);
+      },
+    });
+    const { driver } = makeDriver({ domChannel });
+    await runEffectPromise(
+      scrollUntilVisibleEffect(
+        scrollParams(driver, {
+          configPlatform: "android",
+          probeVisible: () =>
+            Effect.sync(() => {
+              probes += 1;
+              return true;
+            }),
+        }),
+      ),
+    );
+    expect(queries).toBe(0);
+    expect(probes).toBe(1);
+  });
+
+  test("scrolls exactly until the probe succeeds and passes the gesture direction through", async () => {
+    const outcomes = [false, false, true];
+    const directions: string[] = [];
+    let probes = 0;
+    const { driver } = makeDriver();
+    await runEffectPromise(
+      scrollUntilVisibleEffect(
+        scrollParams(driver, {
+          gestureDirection: "right",
+          maxScrolls: 2,
+          probeVisible: () =>
+            Effect.sync(() => {
+              probes += 1;
+              return outcomes.shift() ?? true;
+            }),
+          scrollOnce: (direction) =>
+            Effect.sync(() => {
+              directions.push(direction);
+            }),
+        }),
+      ),
+    );
+    expect(probes).toBe(3);
+    expect(directions).toEqual(["right", "right"]);
+  });
+
+  test("exhaustion reports the exact scroll count, direction, selector, and timeout", async () => {
+    const directions: string[] = [];
+    const { driver } = makeDriver();
+    const message = await rejectionOf(
+      runEffectPromise(
+        scrollUntilVisibleEffect(
+          scrollParams(driver, {
+            searchDirection: "up",
+            gestureDirection: "down",
+            maxScrolls: 2,
+            opts: { timeout: 76 },
+            scrollOnce: (direction) =>
+              Effect.sync(() => {
+                directions.push(direction);
+              }),
+          }),
+        ),
+      ),
+    );
+    expect(directions).toEqual(["down", "down"]);
+    expect(message).toBe(
+      'Element not found after 2 scroll(s) toward up — selector: testID: "field"',
+    );
+  });
+
+  test("DOM-invisible matches do not scroll into view or fall back to the hierarchy probe", async () => {
+    let scrollsIntoView = 0;
+    let probes = 0;
+    const domChannel = makeDomChannel({
+      query: () => Promise.resolve([domMatch({ visible: false })]),
+      scrollIntoView: () => {
+        scrollsIntoView += 1;
+        return Promise.resolve(domMatch());
+      },
+    });
+    const { driver } = makeDriver({ domChannel });
+    const message = await rejectionOf(
+      runEffectPromise(
+        scrollUntilVisibleEffect(
+          scrollParams(driver, {
+            probeVisible: () =>
+              Effect.sync(() => {
+                probes += 1;
+                return true;
+              }),
+          }),
+        ),
+      ),
+    );
+    expect(message).toContain("after 0 scroll(s)");
+    expect(scrollsIntoView).toBe(0);
+    expect(probes).toBe(0);
+  });
+
+  test("scrolls an outside DOM match into view with the exact DOM selector", async () => {
+    const targets: unknown[] = [];
+    let probes = 0;
+    const outside = domMatch({ rect: { x: 900, y: 20, width: 30, height: 40 } });
+    const inside = domMatch({ rect: { x: 10, y: 20, width: 30, height: 40 } });
+    const domChannel = makeDomChannel({
+      query: () => Promise.resolve([outside]),
+      scrollIntoView: (target: unknown) => {
+        targets.push(target);
+        return Promise.resolve(inside);
+      },
+    });
+    const { driver } = makeDriver({ domChannel });
+    await runEffectPromise(
+      scrollUntilVisibleEffect(
+        scrollParams(driver, {
+          probeVisible: () =>
+            Effect.sync(() => {
+              probes += 1;
+              return false;
+            }),
+        }),
+      ),
+    );
+    expect(targets).toEqual([selector]);
+    expect(probes).toBe(0);
+  });
+
+  test("an unsuccessful DOM scroll remains authoritative and counts as a missed attempt", async () => {
+    let scrollsIntoView = 0;
+    let probes = 0;
+    const outside = domMatch({ rect: { x: 900, y: 20, width: 30, height: 40 } });
+    const domChannel = makeDomChannel({
+      query: () => Promise.resolve([outside]),
+      scrollIntoView: () => {
+        scrollsIntoView += 1;
+        return Promise.resolve(outside);
+      },
+    });
+    const { driver } = makeDriver({ domChannel });
+    const message = await rejectionOf(
+      runEffectPromise(
+        scrollUntilVisibleEffect(
+          scrollParams(driver, {
+            probeVisible: () =>
+              Effect.sync(() => {
+                probes += 1;
+                return true;
+              }),
+          }),
+        ),
+      ),
+    );
+    expect(message).toContain("after 0 scroll(s)");
+    expect(scrollsIntoView).toBe(1);
+    expect(probes).toBe(0);
+  });
+
+  test("DOM query failure falls back to the hierarchy visibility probe", async () => {
+    let probes = 0;
+    const domChannel = makeDomChannel({
+      query: () => Promise.reject(new Error("query broken")),
+    });
+    const { driver } = makeDriver({ domChannel });
+    await runEffectPromise(
+      scrollUntilVisibleEffect(
+        scrollParams(driver, {
+          probeVisible: () =>
+            Effect.sync(() => {
+              probes += 1;
+              return true;
+            }),
+        }),
+      ),
+    );
+    expect(probes).toBe(1);
   });
 });
