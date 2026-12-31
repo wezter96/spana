@@ -151,6 +151,25 @@ describe("createAppProfiler", () => {
     expect(evaluateCalls).toBe(2);
   });
 
+  test("idle overrides do not require device lookup", async () => {
+    const snapshot = {
+      timers: 0,
+      frames: 0,
+      fetches: 0,
+      xhrs: 0,
+      interactions: 0,
+      interactionManager: true,
+      idleForMs: 100,
+    };
+    const ctx = context(async () => snapshot);
+    ctx.device = async () => {
+      throw new Error("device lookup failed");
+    };
+    const profiler = createAppProfiler(ctx);
+
+    await profiler.waitForIdle({ evaluate: async () => snapshot, timeoutMs: 10 });
+  });
+
   test("web idle waits inject the app evaluator only when no override is supplied", async () => {
     const snapshot = {
       timers: 0,

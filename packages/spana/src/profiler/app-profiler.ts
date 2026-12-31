@@ -109,7 +109,10 @@ export function createAppProfiler(ctx: AppProfilerContext): AppProfiler {
       return profiler.stop();
     },
     async waitForIdle(opts = {}) {
-      const onWeb = shouldUsePageEvaluateForIdle(opts, (await ctx.device()).platform);
+      const onWeb =
+        !opts.evaluate &&
+        !opts.metroUrl &&
+        shouldUsePageEvaluateForIdle(opts, (await ctx.device()).platform);
       const { waitForReactNativeIdle } = await import("./hermes.js");
       await waitForReactNativeIdle(onWeb ? { ...opts, evaluate: ctx.evaluate } : opts);
     },
