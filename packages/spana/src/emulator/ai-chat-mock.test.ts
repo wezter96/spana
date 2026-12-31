@@ -18,6 +18,32 @@ function openAiPayloads(text: string): Array<Record<string, unknown>> {
     .map((frame) => uncheckedCast<Record<string, unknown>>(JSON.parse(frame.slice(6))));
 }
 
+function promptForBody(bodyText: string): string {
+  let prompt = "<unset>";
+  const mock = createAiChatEmulator({
+    turns: [
+      {
+        match: (req) => {
+          prompt = req.prompt;
+          return true;
+        },
+        content: "",
+      },
+    ],
+  });
+  mock.handleRequest(request(bodyText));
+  return prompt;
+}
+
+function ndjsonDeltas(text: string): unknown[] {
+  return text
+    .trim()
+    .split("\n")
+    .map((line) => uncheckedCast<Record<string, unknown>>(JSON.parse(line)))
+    .filter((frame) => frame["type"] === "delta")
+    .map((frame) => frame["text"]);
+}
+
 describe("createAiChatEmulator request matching", () => {
   test("extracts prompt forms, records exact requests, uses first-match precedence, and resets history", async () => {
     const seenByPredicate: AiChatRequest[] = [];
@@ -83,6 +109,55 @@ describe("createAiChatEmulator request matching", () => {
     expect(mock.history()[0]).toMatchObject({ turnMatched: false, status: 500 });
   });
 
+  test.each([
+    ["plain prompt", "plain prompt"],
+    [JSON.stringify({ prompt: "prompt", input: "input" }), "prompt"],
+    [JSON.stringify({ input: "input" }), "input"],
+    [
+      JSON.stringify({
+        messages: [
+          { role: "user", content: "first" },
+          { role: "assistant", content: "answer" },
+          { role: "user", content: "last" },
+        ],
+      }),
+      "last",
+    ],
+    [
+      JSON.stringify({
+        messages: [
+          { role: "user", content: "last" },
+          { role: "assistant", content: "answer" },
+        ],
+      }),
+      "last",
+    ],
+    [
+      JSON.stringify({
+        messages: [
+          {
+            role: "user",
+            content: ["bad", { text: "a" }, { type: "image" }, { text: "b" }],
+          },
+        ],
+      }),
+      "ab",
+    ],
+    [
+      JSON.stringify({
+        messages: [
+          { role: "user", content: "earlier" },
+          { role: "user", content: [{ type: "image" }] },
+        ],
+      }),
+      "earlier",
+    ],
+    [JSON.stringify({ messages: [{ role: "assistant", content: "no user" }] }), ""],
+    [JSON.stringify({ unrelated: true }), ""],
+  ])("extracts prompt case %#", (bodyText, expected) => {
+    expect(promptForBody(bodyText)).toBe(expected);
+  });
+
   test("global regex matching is repeatable instead of mutating lastIndex", async () => {
     const mock = createAiChatEmulator({
       turns: [{ match: /hello/g, content: "yes" }],
@@ -131,7 +206,7 @@ describe("createAiChatEmulator wire formats", () => {
       turns: [
         {
           chunks: ["he", "llo"],
-          failAfterChunk: 0,
+          failAfterChunk: 1,
           error: "injected",
           toolCalls: [{ name: "lookup", arguments: { q: "x" } }],
           citations: [{ id: "c1", title: "Source", url: "https://example.com" }],
@@ -144,6 +219,7 @@ describe("createAiChatEmulator wire formats", () => {
       '"citations":[{"id":"c1","title":"Source","url":"https://example.com"}]',
     );
     expect(text).toContain('"delta":{"type":"text_delta","text":"he"}');
+    expect(text).toContain('"delta":{"type":"text_delta","text":"llo"}');
     expect(text).toContain(
       'event: error\ndata: {"type":"error","error":{"type":"api_error","message":"injected"}}',
     );
@@ -220,4 +296,208 @@ describe("createAiChatEmulator wire formats", () => {
     );
     expect(mock.history()[0]?.request.prompt).toBe("route");
   });
+});
+
+describe("createAiChatEmulator protocol envelopes", () => {
+  test("emits exact OpenAI chunk, citation, tool-call, completion, and sequence envelopes", async () => {
+    const mock = createAiChatEmulator({
+      format: "openai",
+      turns: [
+        {
+          chunks: ["a", "b"],
+          model: "custom-model",
+          citations: [{ id: "c1", title: "Source", url: "https://example.com" }],
+          toolCalls: [{ name: "lookup", arguments: { q: "x" } }],
+        },
+      ],
+    });
+    const response = mock.handleRequest(request(JSON.stringify({ prompt: "x" })));
+    const payloads = openAiPayloads(await response.text());
+    expect(payloads).toEqual([
+      {
+        id: "msg_spana_1",
+        object: "chat.completion.chunk",
+        created: expect.any(Number),
+        model: "custom-model",
+        choices: [{ index: 0, delta: { role: "assistant", content: "a" }, finish_reason: null }],
+        citations: [{ id: "c1", title: "Source", url: "https://example.com" }],
+      },
+      {
+        id: "msg_spana_1",
+        object: "chat.completion.chunk",
+        created: expect.any(Number),
+        model: "custom-model",
+        choices: [{ index: 0, delta: { content: "b" }, finish_reason: null }],
+      },
+      {
+        id: "msg_spana_1",
+        object: "chat.completion.chunk",
+        created: expect.any(Number),
+        model: "custom-model",
+        choices: [
+          {
+            index: 0,
+            delta: {
+              tool_calls: [
+                {
+                  index: 0,
+                  id: "call_0",
+                  type: "function",
+                  function: { name: "lookup", arguments: '{"q":"x"}' },
+                },
+              ],
+            },
+            finish_reason: null,
+          },
+        ],
+      },
+      {
+        id: "msg_spana_1",
+        object: "chat.completion.chunk",
+        created: expect.any(Number),
+        model: "custom-model",
+        choices: [{ index: 0, delta: {}, finish_reason: "tool_calls" }],
+      },
+    ]);
+
+    const second = openAiPayloads(await mock.handleRequest(request("next")).text());
+    expect(second[0]?.["id"]).toBe("msg_spana_2");
+  });
+
+  test("streams Anthropic tool input through input_json_delta events", async () => {
+    const mock = createAiChatEmulator({
+      format: "anthropic",
+      turns: [
+        {
+          chunks: ["ok"],
+          toolCalls: [{ name: "lookup", arguments: { q: "x" } }],
+        },
+      ],
+    });
+    const text = await mock.handleRequest(request(JSON.stringify({ prompt: "x" }))).text();
+    expect(text).toContain(
+      '"index":1,"content_block":{"type":"tool_use","id":"toolu_0","name":"lookup","input":{}}',
+    );
+    expect(text).toContain(
+      '"delta":{"type":"input_json_delta","partial_json":"{\\"q\\":\\"x\\"}"}',
+    );
+    expect(text).toContain('"type":"content_block_stop","index":1');
+    expect(text).toContain('"stop_reason":"tool_use"');
+  });
+});
+
+describe("createAiChatEmulator stream edge cases", () => {
+  test.each([
+    ["openai", '3:{"error":{"message":"boom"}}'],
+    ["vercel-ai", '0:"x"\n0:"ignored"\n3:"boom"\n'],
+    [
+      "raw-sse",
+      'data: {"type":"chunk","text":"x"}\n\ndata: {"type":"chunk","text":"ignored"}\n\nevent: error\ndata: {"message":"boom"}\n\n',
+    ],
+  ])("injects %s stream errors at the exact requested chunk", async (format, expected) => {
+    const mock = createAiChatEmulator({
+      format: uncheckedCast(format),
+      turns: [{ chunks: ["x", "ignored"], failAfterChunk: 1, error: "boom" }],
+    });
+    const text = await mock.handleRequest(request("x")).text();
+    const observed =
+      format === "openai"
+        ? `${openAiPayloads(text).length}:${JSON.stringify(openAiPayloads(text)[2])}`
+        : text;
+    expect(observed).toBe(expected);
+  });
+
+  test("uses an empty implicit fallback and default HTTP error message", async () => {
+    const fallbackless = createAiChatEmulator({ turns: [{ match: "miss", content: "wrong" }] });
+    const response = fallbackless.handleRequest(request("no match"));
+    expect(openAiPayloads(await response.text())).toEqual([
+      {
+        id: "msg_spana_1",
+        object: "chat.completion.chunk",
+        created: expect.any(Number),
+        model: "spana-mock-gpt",
+        choices: [{ index: 0, delta: {}, finish_reason: "stop" }],
+      },
+    ]);
+    expect(fallbackless.history()[0]).toMatchObject({ turnMatched: false, status: 200 });
+
+    const failing = createAiChatEmulator({ turns: [{ status: 418 }] });
+    const error = failing.handleRequest(request("x"));
+    expect(error.status).toBe(418);
+    expect(await error.json()).toEqual({ error: { message: "Mock AI error" } });
+  });
+
+  test("preserves boundary surrogate pairs without joining unpaired surrogates", async () => {
+    const cases: Array<[string, unknown[]]> = [
+      [String.fromCharCode(0xd800, 0xdfff) + "x", [String.fromCharCode(0xd800, 0xdfff), "x"]],
+      [String.fromCharCode(0xdbff, 0xdc00) + "x", [String.fromCharCode(0xdbff, 0xdc00), "x"]],
+      [String.fromCharCode(0xd800) + "x", [String.fromCharCode(0xd800), "x"]],
+      [
+        String.fromCharCode(0xd7ff, 0xdc00),
+        [String.fromCharCode(0xd7ff), String.fromCharCode(0xdc00)],
+      ],
+    ];
+    for (const [content, expected] of cases) {
+      const mock = createAiChatEmulator({
+        format: "ndjson",
+        turns: [{ content, chunkSize: 1 }],
+      });
+      const text = await mock.handleRequest(request("x")).text();
+      expect(ndjsonDeltas(text)).toEqual(expected);
+      expect(ndjsonDeltas(text).join("")).toBe(content);
+    }
+  });
+
+  test("emits the exact successful Anthropic event sequence", async () => {
+    const mock = createAiChatEmulator({
+      format: "anthropic",
+      turns: [{ chunks: ["ok"] }],
+    });
+    expect(await mock.handleRequest(request("x")).text()).toBe(
+      'event: message_start\ndata: {"type":"message_start","message":{"id":"msg_spana_1","type":"message","role":"assistant","model":"spana-mock-claude","content":[]}}\n\n' +
+        'event: content_block_start\ndata: {"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}\n\n' +
+        'event: content_block_delta\ndata: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"ok"}}\n\n' +
+        'event: content_block_stop\ndata: {"type":"content_block_stop","index":0}\n\n' +
+        'event: message_delta\ndata: {"type":"message_delta","delta":{"stop_reason":"end_turn"}}\n\n' +
+        'event: message_stop\ndata: {"type":"message_stop"}\n\n',
+    );
+  });
+});
+
+describe("createAiChatEmulator option validation", () => {
+  test("rejects an unknown wire format instead of silently using raw SSE", () => {
+    expect(() => createAiChatEmulator({ format: uncheckedCast("open-ai"), turns: [] })).toThrow(
+      'unsupported AI chat wire format "open-ai"',
+    );
+  });
+
+  test.each([201, 399, 600, Number.NaN, Number.POSITIVE_INFINITY, 429.5])(
+    "rejects non-error or malformed status %s before streaming",
+    (status) => {
+      const mock = createAiChatEmulator({ turns: [{ status, content: "x" }] });
+      expect(() => mock.handleRequest(request("x"))).toThrow(
+        "AI chat error status must be an integer between 400 and 599",
+      );
+    },
+  );
+
+  test.each([-1, 1.5, Number.NaN, Number.POSITIVE_INFINITY])(
+    "rejects malformed failAfterChunk %s",
+    (failAfterChunk) => {
+      const mock = createAiChatEmulator({ turns: [{ chunks: ["x"], failAfterChunk }] });
+      expect(() => mock.handleRequest(request("x"))).toThrow(
+        "failAfterChunk must be a non-negative integer",
+      );
+    },
+  );
+
+  test.each([-1, Number.NaN, Number.POSITIVE_INFINITY])(
+    "rejects malformed chunkDelayMs %s",
+    (chunkDelayMs) => {
+      const mock = createAiChatEmulator({ turns: [{ content: "x", chunkDelayMs }] });
+      expect(() => mock.handleRequest(request("x"))).toThrow(
+        "chunkDelayMs must be a finite non-negative number",
+      );
+    },
+  );
 });
