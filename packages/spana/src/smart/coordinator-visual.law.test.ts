@@ -8,6 +8,7 @@ import { Effect } from "effect";
 import type { DomChannel } from "../channels/dom-channel.js";
 import { uncheckedCast } from "../core/unchecked-generic.js";
 import { runEffectPromise } from "../effect/runtime.js";
+import { rejectionOf } from "../testing/rejection-of.js";
 import { DriverError } from "../errors.js";
 import type { RawDriverService } from "../drivers/raw-driver.js";
 import type { Element } from "../schemas/element.js";
@@ -83,6 +84,7 @@ function makeChannel(evaluate: (script: string) => unknown, connected: () => boo
     kind: "cdp",
     isConnected: connected,
     evaluate: (script: string) => Promise.resolve(evaluate(script)),
+    query: () => Promise.reject(new Error("dom query unsupported")),
   });
 }
 const dirs: string[] = [];
@@ -299,6 +301,41 @@ describe("accessibility audit laws", () => {
   });
 });
 
+describe("accessibility audit edge laws", () => {
+  test("runs the Obscura warning exactly once per audit", async () => {
+    let warnings = 0;
+    const driver = makeDriver(() => ({ violations: [] }));
+    await runEffectPromise(
+      runAxeAuditEffect({
+        driver,
+        options: uncheckedCast<never>({}),
+        state: { hasInjectedAxe: true },
+        loadAxeSource: () => Promise.resolve("AXE_SOURCE"),
+        maybeWarnObscura: () => {
+          warnings += 1;
+        },
+      }),
+    );
+    expect(warnings).toBe(1);
+  });
+
+  test("axe source loading failures keep the exact driver error message", async () => {
+    const driver = makeDriver(() => ({ violations: [] }));
+    const message = await rejectionOf(
+      runEffectPromise(
+        runAxeAuditEffect({
+          driver,
+          options: uncheckedCast<never>({}),
+          state: { hasInjectedAxe: false },
+          loadAxeSource: () => Promise.reject(new Error("axe bundle missing")),
+          maybeWarnObscura: () => undefined,
+        }),
+      ),
+    );
+    expect(message).toBe("axe bundle missing");
+  });
+});
+
 describe("screenshot assertion laws", () => {
   test("capture selection prefers visual screenshots, or full-page capture when requested", async () => {
     const dir = testDir();
@@ -487,6 +524,171 @@ describe("screenshot assertion laws", () => {
     expect({ width: written.width, height: written.height }).toEqual({ width: 2, height: 2 });
   });
 
+  test("capture metrics are not read for unmasked full-screen screenshots", async () => {
+    const dir = testDir();
+    let metricReads = 0;
+    const driver = imageDriver(png(2, 2), {
+      captureMetrics: Effect.sync(() => {
+        metricReads += 1;
+        return { x: 0, y: 0, width: 2 };
+      }),
+    });
+    await runEffectPromise(shot(driver, dir, { updateBaselines: true, baselinesDir: dir }));
+    expect(metricReads).toBe(0);
+  });
+
+  test("full-page requests without a full-page capture use viewport metrics", async () => {
+    const dir = testDir();
+    const scripts: string[] = [];
+    const domChannel = makeChannel(
+      (script) => {
+        scripts.push(script);
+        return { x: 0, y: 0, width: 2 };
+      },
+      () => true,
+    );
+    const driver = imageDriver(png(2, 2), {
+      domChannel,
+      dumpHierarchy: Effect.succeed(JSON.stringify(element({ id: "target" }))),
+    });
+    await runEffectPromise(
+      shot(
+        driver,
+        dir,
+        { updateBaselines: true, baselinesDir: dir, fullPage: true },
+        { selector: { testID: "target" } },
+      ),
+    );
+    expect(scripts).toEqual(["({ x: 0, y: 0, width: innerWidth })"]);
+  });
+
+  test("capture metric failures keep the exact screenshot driver error", async () => {
+    const dir = testDir();
+    const domChannel = makeChannel(
+      () => {
+        throw new Error("metrics broken");
+      },
+      () => true,
+    );
+    const driver = imageDriver(png(2, 2), {
+      domChannel,
+      dumpHierarchy: Effect.succeed(JSON.stringify(element({ id: "target" }))),
+    });
+    const message = await rejectionOf(
+      runEffectPromise(
+        shot(
+          driver,
+          dir,
+          { updateBaselines: true, baselinesDir: dir },
+          { selector: { testID: "target" } },
+        ),
+      ),
+    );
+    expect(message).toContain("Screenshot metrics failed: metrics broken");
+  });
+
+  test("hostile flow names sanitize to exact artifact prefixes", async () => {
+    const dir = testDir();
+    const driver = imageDriver(png(2, 2));
+    const message = await rejectionOf(
+      runEffectPromise(
+        shot(driver, dir, { baselinesDir: dir, outputDir: dir }, { flowName: "!!Flow__ Name??" }),
+      ),
+    );
+    const expected = join(dir, "flow-name-web-shot-actual.png");
+    expect(message).toContain(`Wrote the actual to ${expected}`);
+    expect(existsSync(expected)).toBe(true);
+  });
+
+  test("direct clipped screenshots scale dynamic masks into cropped coordinates", async () => {
+    const dir = testDir();
+    mkdirSync(join(dir, "flow-name-web"), { recursive: true });
+    writeFileSync(baselinePath(dir), png(4, 4, [0, 0, 0, 255]));
+    const target = element({ id: "target", bounds: { x: 1, y: 1, width: 2, height: 2 } });
+    const clipped = pngWithPixels(4, 4, [[2, 2, [255, 255, 255, 255]]], [0, 0, 0, 255]);
+    const driver = makeDriver(() => undefined, {
+      dumpHierarchy: Effect.succeed(JSON.stringify(target)),
+      takeClippedScreenshot: () => Effect.succeed(clipped),
+    });
+    await runEffectPromise(
+      shot(
+        driver,
+        dir,
+        { baselinesDir: dir, maskSelectors: [{ testID: "dynamic" }] },
+        {
+          selector: { testID: "target" },
+          resolveAllBounds: () => Effect.succeed([{ x: 2, y: 2, width: 1, height: 1 }]),
+        },
+      ),
+    );
+  });
+
+  test("non-web platforms never read DOM capture metrics", async () => {
+    const dir = testDir();
+    const scripts: string[] = [];
+    const domChannel = makeChannel(
+      (script) => {
+        scripts.push(script);
+        return { x: 0, y: 0, width: 2 };
+      },
+      () => true,
+    );
+    const driver = imageDriver(png(2, 2), {
+      domChannel,
+      dumpHierarchy: Effect.succeed(JSON.stringify(element({ id: "target" }))),
+    });
+    await runEffectPromise(
+      shot(
+        driver,
+        dir,
+        { updateBaselines: true, baselinesDir: dir },
+        { selector: { testID: "target" }, platform: "android" },
+      ),
+    );
+    expect(scripts).toEqual([]);
+  });
+
+  test("dynamic mask selectors resolve sequentially before comparison", async () => {
+    const dir = testDir();
+    mkdirSync(join(dir, "flow-name-web"), { recursive: true });
+    writeFileSync(baselinePath(dir), png(2, 2, [0, 0, 0, 255]));
+    const driver = imageDriver(png(2, 2, [0, 0, 0, 255]));
+    const started: string[] = [];
+    let releaseFirst!: () => void;
+    let firstStarted!: () => void;
+    const firstRelease = new Promise<void>((resolve) => {
+      releaseFirst = resolve;
+    });
+    const firstStartedPromise = new Promise<void>((resolve) => {
+      firstStarted = resolve;
+    });
+    const running = runEffectPromise(
+      shot(
+        driver,
+        dir,
+        { baselinesDir: dir, maskSelectors: [{ testID: "first" }, { testID: "second" }] },
+        {
+          resolveAllBounds: (maskSelector: unknown) => {
+            const maskTestID = uncheckedCast<{ testID?: string }>(maskSelector).testID;
+            started.push(String(maskTestID));
+            if (maskTestID === "first") {
+              firstStarted();
+              return Effect.promise(() => firstRelease).pipe(
+                Effect.map(() => [{ x: 0, y: 0, width: 1, height: 1 }]),
+              );
+            }
+            return Effect.succeed([{ x: 1, y: 1, width: 1, height: 1 }]);
+          },
+        },
+      ),
+    );
+    await firstStartedPromise;
+    expect(started).toEqual(["first"]);
+    releaseFirst();
+    await running;
+    expect(started).toEqual(["first", "second"]);
+  });
+
   test("direct clipped capture is limited to element screenshots that are not full-page", async () => {
     const dir = testDir();
     const clips: unknown[] = [];
@@ -599,7 +801,10 @@ describe("screenshot assertion laws", () => {
     const sizeError = await flipRun(
       shot(imageDriver(png(3, 3)), dir, { baselinesDir: dir, outputDir: dir }),
     );
-    expect(sizeError.message).toContain('Screenshot mismatch for "shot": image dimensions differ');
+    const sizePrefix = join(dir, "flow-name-web-shot");
+    expect(sizeError.message).toBe(
+      `Screenshot mismatch for "shot": image dimensions differ. Expected: ${sizePrefix}-expected.png, Actual: ${sizePrefix}-actual.png`,
+    );
     expect(existsSync(join(dir, "flow-name-web-shot-expected.png"))).toBe(true);
     expect(existsSync(join(dir, "flow-name-web-shot-actual.png"))).toBe(true);
 
