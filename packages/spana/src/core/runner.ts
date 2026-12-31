@@ -1,5 +1,6 @@
 import { Predicate } from "effect";
 import type { compileFeature as CompileFeatureFn } from "../gherkin/compiler.js";
+import { clearWorldFactory } from "../gherkin/world.js";
 import { ifTruthy } from "./compact.js";
 import { readdir, readFile, stat } from "node:fs/promises";
 import { createRequire } from "node:module";
@@ -159,6 +160,7 @@ function isUserModuleCachePath(path: string): boolean {
 
 function invalidateStepModulesForReload(reloadKey: string): void {
   if (invalidatedReloadKey === reloadKey) return;
+  clearWorldFactory();
   for (const path of Object.keys(moduleRequire.cache)) {
     if (isUserModuleCachePath(path)) delete moduleRequire.cache[path];
   }

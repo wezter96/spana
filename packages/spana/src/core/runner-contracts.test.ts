@@ -54,15 +54,18 @@ describe("runner adversarial contracts", () => {
 `,
         );
       };
-      const writeSteps = async (prefix: string) => {
+      const writeSteps = async (prefix: string, includeWorld = true) => {
+        const worldImport = includeWorld ? "defineWorld, " : "";
+        const worldDefinition = includeWorld
+          ? "defineWorld({ create: () => ({ marker: suffix }) });\n"
+          : "";
         await writeFile(
           stepPath,
           `import { appendFileSync } from "node:fs";
-import { defineWorld, Given } from ${JSON.stringify(gherkinModule)};
+import { ${worldImport}Given } from ${JSON.stringify(gherkinModule)};
 import { suffix } from "./dep.ts";
 appendFileSync(${JSON.stringify(evaluationsPath)}, ${JSON.stringify(`${prefix}\n`)});
-defineWorld({ create: () => ({ marker: suffix }) });
-Given(${JSON.stringify(`${prefix} `)} + suffix, async () => {});
+${worldDefinition}Given(${JSON.stringify(`${prefix} `)} + suffix, async () => {});
 `,
         );
       };
@@ -92,6 +95,11 @@ Given(${JSON.stringify(`${prefix} `)} + suffix, async () => {});
         "first",
         "second",
       ]);
+
+      globalRegistry.clear();
+      await writeSteps("third", false);
+      await loadStepFiles([stepPath], { reloadKey: "watch-contract-2" });
+      expect(getWorldFactory()).toBeUndefined();
     } finally {
       globalRegistry.clear();
       clearWorldFactory();
