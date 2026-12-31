@@ -266,8 +266,15 @@ function encodeAnthropicFrames(turn: AiChatTurnSpec, chunks: string[], id: strin
             type: "tool_use",
             id: tc.id ?? `toolu_${i}`,
             name: tc.name,
-            input: tc.arguments,
+            input: {},
           },
+        })}\n\n`,
+      );
+      frames.push(
+        `event: content_block_delta\ndata: ${JSON.stringify({
+          type: "content_block_delta",
+          index: i + 1,
+          delta: { type: "input_json_delta", partial_json: JSON.stringify(tc.arguments) },
         })}\n\n`,
       );
       frames.push(
@@ -417,12 +424,37 @@ function createChunkedResponse(
   });
 }
 
+function validateTurnTiming(turn: AiChatTurnSpec): void {
+  if (
+    turn.status !== undefined &&
+    (!Number.isInteger(turn.status) || turn.status < 400 || turn.status > 599)
+  ) {
+    throw new Error("AI chat error status must be an integer between 400 and 599");
+  }
+  if (
+    turn.failAfterChunk !== undefined &&
+    (!Number.isInteger(turn.failAfterChunk) || turn.failAfterChunk < 0)
+  ) {
+    throw new Error("failAfterChunk must be a non-negative integer");
+  }
+  if (
+    turn.chunkDelayMs !== undefined &&
+    (!Number.isFinite(turn.chunkDelayMs) || turn.chunkDelayMs < 0)
+  ) {
+    throw new Error("chunkDelayMs must be a finite non-negative number");
+  }
+}
+
 /**
  * Deterministic AI chat & SSE streaming mock supporting OpenAI, Anthropic, Vercel AI SDK,
  * raw SSE, and NDJSON formats — with tool calls, citations, chunk pacing, and error injection.
  */
 export function createAiChatEmulator(options: AiChatEmulatorOptions): AiChatEmulator {
   const format: AiChatWireFormat = options.format ?? "openai";
+  const validFormats: readonly string[] = ["openai", "anthropic", "vercel-ai", "raw-sse", "ndjson"];
+  if (!validFormats.includes(format)) {
+    throw new Error(`unsupported AI chat wire format ${JSON.stringify(format)}`);
+  }
   const recorded: AiChatHistoryEntry[] = [];
   let seq = 0;
 
@@ -455,6 +487,7 @@ export function createAiChatEmulator(options: AiChatEmulatorOptions): AiChatEmul
       prompt: extractPromptFromBody(body),
     };
     const { turn, matched } = resolveTurn(req);
+    validateTurnTiming(turn);
     const status = turn.status ?? 200;
     recorded.push({ timestampMs: Date.now(), request: req, turnMatched: matched, status });
 
