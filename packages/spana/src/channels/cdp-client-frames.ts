@@ -78,19 +78,37 @@ export function flattenCdpFrameTree(
   out: FlatCdpFrame[] = [],
 ): FlatCdpFrame[] {
   if (!nodes) return out;
-  for (const n of nodes) {
+  const seenNodes = new Set<CdpFrameTreeNode>();
+  const stack: Array<{
+    nodes: readonly CdpFrameTreeNode[];
+    parentId: string | undefined;
+    index: number;
+  }> = [{ nodes, parentId, index: 0 }];
+
+  while (stack.length > 0) {
+    const current = stack[stack.length - 1];
+    if (!current) break;
+    if (current.index >= current.nodes.length) {
+      stack.pop();
+      continue;
+    }
+
+    const n = current.nodes[current.index];
+    current.index += 1;
+    if (!n || seenNodes.has(n)) continue;
+    seenNodes.add(n);
     const frame = n.frame;
     const frameId = frame?.id;
     if (frame && frameId) {
       out.push({
         id: frameId,
-        ...ifDefined(frame.parentId ?? parentId, (value) => ({ parentId: value })),
+        ...ifDefined(frame.parentId ?? current.parentId, (value) => ({ parentId: value })),
         url: frame.url ?? "",
         name: frame.name ?? "",
       });
     }
     if (n.childFrames) {
-      flattenCdpFrameTree(n.childFrames, frameId, out);
+      stack.push({ nodes: n.childFrames, parentId: frameId, index: 0 });
     }
   }
   return out;
@@ -100,7 +118,7 @@ function urlsShareOriginAndPath(src: string, targetUrl: string): boolean {
   try {
     const a = new URL(src);
     const b = new URL(targetUrl);
-    return a.origin === b.origin && (b.pathname === a.pathname || targetUrl.startsWith(src));
+    return a.origin === b.origin && b.pathname === a.pathname;
   } catch {
     return targetUrl === src || targetUrl.startsWith(src);
   }
@@ -116,7 +134,7 @@ function childUrlMatchesSrc(childUrl: string, src: string): boolean {
   try {
     const a = new URL(src);
     const b = new URL(childUrl);
-    return a.origin === b.origin && (b.pathname === a.pathname || childUrl.startsWith(src));
+    return a.origin === b.origin && b.pathname === a.pathname;
   } catch {
     return childUrl.includes(src) || src.includes(childUrl);
   }
@@ -142,7 +160,10 @@ export function matchInfoToFrame(
       Boolean(info.src && f.url && urlsShareOriginAndPath(info.src, f.url)),
   );
   if (byNameOrUrl) return byNameOrUrl;
-  return pool.find((f) => Boolean(info.src && f.url && urlsShareOrigin(info.src, f.url)));
+  const byOrigin = pool.filter((f) =>
+    Boolean(info.src && f.url && urlsShareOrigin(info.src, f.url)),
+  );
+  return byOrigin.length === 1 ? byOrigin[0] : undefined;
 }
 
 export function composeFrameTransform(
@@ -173,9 +194,9 @@ function pushIfNonEmptyString(out: string[], value: string | RegExp | undefined)
   if (typeof value === "string" && value.length > 0) out.push(value);
 }
 
-export function extractFrameSelectorHints(frameSel: Selector): string[] {
+export function extractFrameSelectorHints(frameSel: Selector | null | undefined): string[] {
   if (typeof frameSel === "string") return [frameSel];
-  if (typeof frameSel !== "object") return [];
+  if (typeof frameSel !== "object" || frameSel === null) return [];
   const hints: string[] = [];
   if ("css" in frameSel) pushIfNonEmptyString(hints, frameSel.css);
   if ("testID" in frameSel) pushIfNonEmptyString(hints, frameSel.testID);
@@ -227,8 +248,13 @@ export function raceFirstNonEmptyMatches(
   return new Promise<DomElementMatch[]>((resolve) => {
     let remaining = racers.length;
     let resolved = false;
+    if (remaining === 0) {
+      raceState.done = true;
+      resolve([]);
+      return;
+    }
     const consumeRacer = async (p: Promise<DomElementMatch[]>): Promise<void> => {
-      const matches = await p;
+      const matches = await p.catch(() => []);
       if (resolved) return;
       if (Array.isArray(matches) && matches.length > 0) {
         resolved = true;
