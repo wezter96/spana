@@ -61,7 +61,7 @@ export function buildLastRunState(options: {
       durationMs: result.durationMs,
       ...ifDefined(sourcePath, (value) => ({ sourcePath: value })),
     });
-    if (!passed) {
+    if (result.status === "failed") {
       if (!failedFlowNames.includes(result.name)) failedFlowNames.push(result.name);
       if (sourcePath && !failedSourcePaths.includes(sourcePath)) failedSourcePaths.push(sourcePath);
     }
@@ -123,7 +123,11 @@ export function extractDurationHints(state: LastRunState | null): Record<string,
   const hints = new Map<string, number>();
   if (!state?.flows) return Object.fromEntries(hints);
   for (const entry of state.flows) {
-    if (typeof entry.durationMs === "number" && entry.durationMs > 0) {
+    if (
+      typeof entry.durationMs === "number" &&
+      Number.isFinite(entry.durationMs) &&
+      entry.durationMs > 0
+    ) {
       hints.set(entry.name, Math.max(hints.get(entry.name) ?? 0, entry.durationMs));
     }
   }
@@ -215,10 +219,14 @@ export async function writeDurationHintsFile(
 ): Promise<Record<string, number>> {
   const baseHints = existingHints ?? (await readDurationHintsFile(filePath));
   const merged = new Map<string, number>(Object.entries(baseHints));
+  const currentHints = new Map<string, number>();
   for (const r of results) {
     if (typeof r.durationMs === "number" && Number.isFinite(r.durationMs) && r.durationMs > 0) {
-      merged.set(r.name, Math.round(r.durationMs));
+      currentHints.set(r.name, Math.max(currentHints.get(r.name) ?? 0, Math.round(r.durationMs)));
     }
+  }
+  for (const [name, durationMs] of currentHints) {
+    merged.set(name, durationMs);
   }
   const sortedEntries = [...merged.entries()].toSorted(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
   const sorted = Object.fromEntries(sortedEntries);
