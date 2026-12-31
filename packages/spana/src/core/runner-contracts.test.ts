@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { FlowDefinition } from "../api/flow.js";
 import { globalRegistry } from "../gherkin/registry.js";
+import { clearWorldFactory, getWorldFactory } from "../gherkin/world.js";
 import { discoverStepFiles, filterFlows, loadStepFiles } from "./runner.js";
 
 function makeFlow(name: string): FlowDefinition {
@@ -57,9 +58,10 @@ describe("runner adversarial contracts", () => {
         await writeFile(
           stepPath,
           `import { appendFileSync } from "node:fs";
-import { Given } from ${JSON.stringify(gherkinModule)};
+import { defineWorld, Given } from ${JSON.stringify(gherkinModule)};
 import { suffix } from "./dep.ts";
 appendFileSync(${JSON.stringify(evaluationsPath)}, ${JSON.stringify(`${prefix}\n`)});
+defineWorld({ create: () => ({ marker: suffix }) });
 Given(${JSON.stringify(`${prefix} `)} + suffix, async () => {});
 `,
         );
@@ -72,12 +74,16 @@ Given(${JSON.stringify(`${prefix} `)} + suffix, async () => {});
       await loadStepFiles([stepPath]);
       expect(globalRegistry.getSteps().map((step) => step.pattern)).toEqual(["first one"]);
       expect((await Bun.file(evaluationsPath).text()).trim().split("\n")).toEqual(["first"]);
+      const firstWorldFactory = getWorldFactory();
+      expect(firstWorldFactory).toBeDefined();
 
       globalRegistry.clear();
       await writeDep("two");
       await writeSteps("second");
       await loadStepFiles([stepPath], { reloadKey: "watch-contract-1" });
       expect(globalRegistry.getSteps().map((step) => step.pattern)).toEqual(["second two"]);
+      expect(getWorldFactory()).toBeDefined();
+      expect(getWorldFactory()).not.toBe(firstWorldFactory);
       await loadStepFiles([stepPath], { reloadKey: "watch-contract-1" });
       expect(globalRegistry.getSteps().map((step) => step.pattern)).toEqual(["second two"]);
       expect((await Bun.file(evaluationsPath).text()).trim().split("\n")).toEqual([
@@ -86,6 +92,7 @@ Given(${JSON.stringify(`${prefix} `)} + suffix, async () => {});
       ]);
     } finally {
       globalRegistry.clear();
+      clearWorldFactory();
       await rm(root, { recursive: true, force: true });
     }
   });
