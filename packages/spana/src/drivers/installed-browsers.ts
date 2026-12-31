@@ -1,5 +1,5 @@
 /** Where Spana keeps the browsers it installed, and which of them are there. */
-import { existsSync, readdirSync } from "node:fs";
+import { readdirSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 
@@ -50,21 +50,38 @@ export function executableInArchive(kind: InstallableBrowser, plat: string): str
   return join(`chrome-${plat}`, plat.startsWith("win") ? "chrome.exe" : "chrome");
 }
 
+function isFile(path: string): boolean {
+  try {
+    return statSync(path).isFile();
+  } catch {
+    return false;
+  }
+}
+
+function readCacheEntries(root: string): readonly string[] | undefined {
+  try {
+    return readdirSync(root);
+  } catch {
+    return undefined;
+  }
+}
+
+function versionParts(directory: string, kind: InstallableBrowser): readonly number[] | undefined {
+  const parts = directory.slice(kind.length + 1).split(".");
+  return parts.every((part) => /^\d+$/.test(part)) ? parts.map(Number) : undefined;
+}
+
 /** Newest installed build of `kind` in spana's cache. */
 export function findSpanaInstalledBrowser(kind: InstallableBrowser): string | undefined {
   const plat = cftPlatform();
   const root = spanaBrowsersDir();
-  if (!plat || !existsSync(root)) return undefined;
-  const versions = readdirSync(root)
+  if (!plat) return undefined;
+  const entries = readCacheEntries(root);
+  if (!entries) return undefined;
+  const versions = entries
     .filter((d) => d.startsWith(`${kind}-`))
-    .map((d) => ({
-      d,
-      v: d
-        .slice(kind.length + 1)
-        .split(".")
-        .map(Number),
-    }))
-    .filter((x) => x.v.every(Number.isFinite))
+    .map((d) => ({ d, v: versionParts(d, kind) }))
+    .filter((x): x is { d: string; v: readonly number[] } => x.v !== undefined)
     .toSorted((a, b) => {
       for (let i = 0; i < Math.max(a.v.length, b.v.length); i++) {
         const diff = (b.v[i] ?? 0) - (a.v[i] ?? 0);
@@ -74,7 +91,7 @@ export function findSpanaInstalledBrowser(kind: InstallableBrowser): string | un
     });
   for (const { d } of versions) {
     const exe = join(root, d, executableInArchive(kind, plat));
-    if (existsSync(exe)) return exe;
+    if (isFile(exe)) return exe;
   }
   return undefined;
 }
