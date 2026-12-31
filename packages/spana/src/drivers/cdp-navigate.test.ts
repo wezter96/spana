@@ -47,6 +47,41 @@ for (const errorDocument of [true, false]) {
   );
 }
 
+test("a child frame loader does not count as the main navigation start", async () => {
+  const url = "https://example.test/next";
+  let starts = 0;
+  const listeners = new Map<string, Set<Parameters<NavigateChannel["onEvent"]>[1]>>();
+  const emit = (method: string, value: CdpJsonObject) => {
+    for (const listener of listeners.get(method) ?? []) listener(value);
+  };
+  const channel: NavigateChannel = {
+    onEvent(method, listener) {
+      const set = listeners.get(method) ?? new Set();
+      listeners.set(method, set);
+      set.add(listener);
+      if (method === "Page.domContentEventFired") queueMicrotask(() => listener({}));
+      return () => set.delete(listener);
+    },
+    async sendCommand(method) {
+      if (method !== "Page.navigate" || ++starts > 1) return { loaderId: "main-retry" };
+      emit("Page.frameStartedNavigating", {
+        url,
+        loaderId: "child-loader",
+        frameId: "child-frame",
+      });
+      return { errorText: "net::ERR_ABORTED" };
+    },
+  };
+
+  const reply = await navigateWithStallRecovery(channel, url, {
+    timeoutMs: 5000,
+    mainFrameId: "main-frame",
+  });
+  expect(starts).toBe(2);
+  expect(reply?.loaderId).toBe("main-retry");
+  for (const set of listeners.values()) expect(set.size).toBe(0);
+});
+
 test("rejects malformed navigation timing options before sending commands", async () => {
   const channel: NavigateChannel = {
     sendCommand: async () => {
