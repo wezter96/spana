@@ -1,10 +1,13 @@
 import { createInterface } from "node:readline/promises";
 import { writeFileSync, existsSync, mkdirSync } from "node:fs";
 import { stdin, stdout } from "node:process";
+import { formatError } from "../errors.js";
 
 interface InitOptions {
   force: boolean;
   preset?: string | undefined;
+  input?: NodeJS.ReadableStream | undefined;
+  output?: NodeJS.WritableStream | undefined;
 }
 
 interface PlatformAnswers {
@@ -127,14 +130,12 @@ export default flow(
 }
 
 function ensureFlowsDir(): void {
-  if (!existsSync("flows")) {
-    mkdirSync("flows", { recursive: true });
-  }
+  mkdirSync("flows", { recursive: true });
 }
 
 function writeWebFirstPreset(force: boolean): void {
-  writeFileSync("spana.config.ts", generateWebFirstPresetConfig());
   ensureFlowsDir();
+  writeFileSync("spana.config.ts", generateWebFirstPresetConfig());
   if (!existsSync("flows/sign-in.flow.ts") || force) {
     writeFileSync("flows/sign-in.flow.ts", generateWebFirstExampleFlow());
   }
@@ -174,10 +175,10 @@ function writeStandardScaffold(answers: PlatformAnswers, force: boolean): void {
     answers.ios && "ios",
   ].filter((p): p is string => typeof p === "string");
 
+  ensureFlowsDir();
   writeFileSync("spana.config.ts", generateConfig(answers));
   console.log("\n  Created spana.config.ts");
 
-  ensureFlowsDir();
   if (!existsSync("flows/example.flow.ts") || force) {
     writeFileSync("flows/example.flow.ts", generateExampleFlow(platforms));
     console.log("  Created flows/example.flow.ts");
@@ -191,6 +192,16 @@ function writeStandardScaffold(answers: PlatformAnswers, force: boolean): void {
   console.log("");
 }
 
+function writeScaffold(write: () => void): boolean {
+  try {
+    write();
+    return true;
+  } catch (error) {
+    console.log(`Failed to initialize project: ${formatError(error)}`);
+    return false;
+  }
+}
+
 export async function runInitCommand(options: InitOptions): Promise<boolean> {
   if (existsSync("spana.config.ts") && !options.force) {
     console.log("\n  spana.config.ts already exists. Use --force to overwrite.\n");
@@ -198,18 +209,16 @@ export async function runInitCommand(options: InitOptions): Promise<boolean> {
   }
 
   if (options.preset === "capacitor-web-first") {
-    writeWebFirstPreset(options.force);
-    return true;
+    return writeScaffold(() => writeWebFirstPreset(options.force));
   }
 
   console.log("\n  Setting up spana...\n");
 
-  const rl = createInterface({ input: stdin, output: stdout });
+  const rl = createInterface({ input: options.input ?? stdin, output: options.output ?? stdout });
   try {
     const answers = await promptPlatformAnswers(rl);
     if (!answers) return false;
-    writeStandardScaffold(answers, options.force);
-    return true;
+    return writeScaffold(() => writeStandardScaffold(answers, options.force));
   } finally {
     rl.close();
   }
