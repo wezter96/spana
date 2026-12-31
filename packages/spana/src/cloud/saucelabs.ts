@@ -14,6 +14,8 @@ type CloudOptionRecord = ReturnType<typeof readOptionRecord>;
 
 interface SauceConnectState {
   tunnelCleanup: (() => Promise<void>) | undefined;
+  tunnelStartPromise: Promise<() => Promise<void>> | undefined;
+  activeTunnelName: string | undefined;
   generatedTunnelName: string | undefined;
 }
 
@@ -123,8 +125,23 @@ async function configureSauceConnect(
 
   mergedOptions["tunnelName"] = tunnelName;
 
-  if (!state.tunnelCleanup) {
-    state.tunnelCleanup = await startSauceConnect(appiumUrl, helperConfig, tunnelName);
+  if (!state.tunnelStartPromise) {
+    state.activeTunnelName = tunnelName;
+    state.tunnelStartPromise = startSauceConnect(appiumUrl, helperConfig, tunnelName);
+  } else if (state.activeTunnelName !== tunnelName) {
+    throw new Error(
+      `Sauce Connect tunnel already uses tunnel name "${state.activeTunnelName ?? "(default)"}" and cannot also prepare "${tunnelName ?? "(default)"}".`,
+    );
+  }
+  const startPromise = state.tunnelStartPromise;
+  try {
+    state.tunnelCleanup = await startPromise;
+  } catch (error) {
+    if (state.tunnelStartPromise === startPromise) {
+      state.tunnelStartPromise = undefined;
+      state.activeTunnelName = undefined;
+    }
+    throw error;
   }
 }
 
@@ -137,6 +154,8 @@ export class SauceLabsProvider implements CloudProvider {
     const helperConfig = config.saucelabs;
     const connectState: SauceConnectState = {
       tunnelCleanup: undefined,
+      tunnelStartPromise: undefined,
+      activeTunnelName: undefined,
       generatedTunnelName: undefined,
     };
     const uploadedApps = new Map<string, string>();
@@ -175,9 +194,17 @@ export class SauceLabsProvider implements CloudProvider {
         return nextCaps;
       },
       cleanup: async () => {
-        if (connectState.tunnelCleanup) {
-          const cleanup = connectState.tunnelCleanup;
-          connectState.tunnelCleanup = undefined;
+        const readyCleanup = connectState.tunnelCleanup;
+        const startPromise = connectState.tunnelStartPromise;
+        connectState.tunnelCleanup = undefined;
+        connectState.tunnelStartPromise = undefined;
+        connectState.activeTunnelName = undefined;
+        if (readyCleanup) {
+          await readyCleanup();
+          return;
+        }
+        if (startPromise) {
+          const cleanup = await startPromise;
           await cleanup();
         }
       },
