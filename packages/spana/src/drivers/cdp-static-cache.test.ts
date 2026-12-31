@@ -50,6 +50,20 @@ describe("fresh cache warm: what may be reused", () => {
 
   test("malformed cache metadata cannot extend freshness beyond the response lifetime", () => {
     expect(life({ "cache-control": "max-age=60", age: "-30" })).toBe(60_000);
+    expect(
+      life({
+        expires: "Thu, 01 Jan 2026 01:00:00 GMT",
+        date: "Thu, 01 Jan 2026 00:00:00 GMT",
+        age: "1800",
+      }),
+    ).toBe(1800_000);
+    expect(
+      life({
+        expires: "Thu, 01 Jan 2026 01:00:00 GMT",
+        date: "Thu, 01 Jan 2026 00:00:00 GMT",
+        age: "3600",
+      }),
+    ).toBe(0);
     expect(life({ "cache-control": "immutable" })).toBe(0);
     expect(
       life({

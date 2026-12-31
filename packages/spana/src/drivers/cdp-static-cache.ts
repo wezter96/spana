@@ -116,11 +116,14 @@ function cacheControlLifetimeMs(cc: Map<string, string | true>, age: number): nu
   return undefined;
 }
 
-function expiresLifetimeMs(h: HeaderBag, now: number): number {
+function expiresLifetimeMs(h: HeaderBag, now: number, ageSeconds: number): number {
   if (h["expires"] === undefined) return 0;
   const exp = Date.parse(h["expires"]);
-  const date = h["date"] ? Date.parse(h["date"]) : now;
-  return Number.isFinite(exp) && Number.isFinite(date) && exp > date ? exp - date : 0;
+  const hasDate = h["date"] !== undefined;
+  const date = hasDate ? Date.parse(h["date"]) : now;
+  if (!Number.isFinite(exp) || !Number.isFinite(date)) return 0;
+  const freshnessStart = hasDate ? date + ageSeconds * 1000 : date;
+  return exp > freshnessStart ? exp - freshnessStart : 0;
 }
 
 /**
@@ -139,7 +142,7 @@ export function cacheableLifetimeMs(
   const age = Number.isFinite(rawAge) && rawAge > 0 ? rawAge : 0;
   const ccLifetime = cacheControlLifetimeMs(cc, age);
   if (ccLifetime !== undefined) return ccLifetime;
-  return expiresLifetimeMs(h, now);
+  return expiresLifetimeMs(h, now, age);
 }
 
 export type WarmResourceType = (typeof STATIC_CACHE_RESOURCE_TYPES)[number];
