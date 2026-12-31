@@ -1,5 +1,8 @@
 import { describe, expect, test } from "bun:test";
-import { runWithRecoveredSession } from "./inspector.js";
+import { InspectorSessionManager, runWithRecoveredSession } from "./inspector.js";
+import { uncheckedCast } from "../../core/unchecked-generic.js";
+import type { ProvConfig } from "../../schemas/config.js";
+import type { Session } from "../../agent/session.js";
 import { rejectionOf } from "../../testing/rejection-of.js";
 
 describe("runWithRecoveredSession", () => {
@@ -55,5 +58,121 @@ describe("runWithRecoveredSession", () => {
     ).toContain("still broken");
 
     expect(resets).toBe(2);
+  });
+});
+
+describe("InspectorSessionManager", () => {
+  function controllableSession(disconnects: number[]): Session {
+    return uncheckedCast<Session>({
+      disconnect: async () => {
+        disconnects.push(1);
+      },
+    });
+  }
+
+  test("shares one connection between concurrent requests for the same device", async () => {
+    const disconnects: number[] = [];
+    const session = controllableSession(disconnects);
+    let connectCalls = 0;
+    let release = () => {};
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const manager = new InspectorSessionManager(async () => {
+      connectCalls += 1;
+      await gate;
+      return session;
+    });
+    const config = uncheckedCast<ProvConfig>({});
+
+    const first = manager.getOrCreateSession("web", config, "device-1");
+    const second = manager.getOrCreateSession("web", config, "device-1");
+    expect(connectCalls).toBe(1);
+    release();
+    expect(await Promise.all([first, second])).toEqual([session, session]);
+    expect(connectCalls).toBe(1);
+
+    await manager.disconnectSession("web", "device-1");
+    expect(disconnects).toHaveLength(1);
+  });
+
+  test("waits for an in-flight connection before disconnecting it", async () => {
+    const disconnects: number[] = [];
+    const session = controllableSession(disconnects);
+    let connectCalls = 0;
+    let release = () => {};
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const manager = new InspectorSessionManager(async () => {
+      connectCalls += 1;
+      await gate;
+      return session;
+    });
+    const config = uncheckedCast<ProvConfig>({});
+
+    const connecting = manager.getOrCreateSession("web", config);
+    const disconnecting = manager.disconnectSession("web");
+    release();
+    await Promise.all([connecting, disconnecting]);
+    expect(disconnects).toHaveLength(1);
+
+    const replacement = await manager.getOrCreateSession("web", config);
+    expect(replacement).toBe(session);
+    expect(connectCalls).toBe(2);
+  });
+
+  test("coalesces concurrent disconnects and does not cache failed connections", async () => {
+    const disconnects: number[] = [];
+    const session = controllableSession(disconnects);
+    let connectCalls = 0;
+    const manager = new InspectorSessionManager(async () => {
+      connectCalls += 1;
+      if (connectCalls === 1) throw new Error("connect failed");
+      return session;
+    });
+    const config = uncheckedCast<ProvConfig>({});
+
+    expect(await rejectionOf(manager.getOrCreateSession("android", config))).toBe("connect failed");
+    expect(await manager.getOrCreateSession("android", config)).toBe(session);
+    expect(connectCalls).toBe(2);
+
+    await Promise.all([manager.disconnectSession("android"), manager.disconnectSession("android")]);
+    expect(disconnects).toHaveLength(1);
+  });
+
+  test("builds exact platform connect options", async () => {
+    const seen: unknown[] = [];
+    const manager = new InspectorSessionManager(async (opts) => {
+      seen.push(opts);
+      return controllableSession([]);
+    });
+    const config = uncheckedCast<ProvConfig>({
+      apps: {
+        web: {
+          url: ({ workerIndex, parallelIndex }: { workerIndex: number; parallelIndex: number }) =>
+            `http://localhost:${3000 + workerIndex + parallelIndex}`,
+        },
+        android: { packageName: "se.example.app" },
+        ios: { bundleId: "se.example.ios" },
+      },
+      execution: { web: { browser: "chromium", storageState: "state.json" } },
+    });
+
+    await manager.getOrCreateSession("web", config, "device:1");
+    await manager.getOrCreateSession("android", config);
+    await manager.getOrCreateSession("ios", config);
+    expect(seen).toEqual([
+      {
+        platform: "web",
+        device: "device:1",
+        baseUrl: "http://localhost:3000",
+        browser: "chromium",
+        storageState: "state.json",
+        headless: false,
+      },
+      { platform: "android", device: undefined, packageName: "se.example.app" },
+      { platform: "ios", device: undefined, bundleId: "se.example.ios" },
+    ]);
   });
 });
