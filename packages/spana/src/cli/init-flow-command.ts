@@ -1,5 +1,6 @@
 import { mkdirSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
+import { formatError } from "../errors.js";
 import type { FlowStubPreset } from "./scaffolds.js";
 import { generateFlowTemplate } from "./scaffolds.js";
 
@@ -10,17 +11,24 @@ export interface InitFlowOptions {
   tags?: string[] | undefined;
   preset?: FlowStubPreset | undefined;
   force: boolean;
+  log?: ((line: string) => void) | undefined;
 }
 
-function toFileName(name: string): string {
+export function toFlowFileName(name: string): string {
   return name
     .toLowerCase()
-    .replaceAll(/[^a-z0-9]+/g, "-")
+    .replaceAll(/[^\p{L}\p{N}]+/gu, "-")
     .replaceAll(/^-+|-+$/g, "");
 }
 
 export function runInitFlowCommand(options: InitFlowOptions): boolean {
-  const fileName = toFileName(options.name);
+  const log = options.log ?? console.log;
+  const fileName = toFlowFileName(options.name);
+  if (!options.outputPath && fileName.length === 0) {
+    log(`Cannot derive a flow filename from ${JSON.stringify(options.name)}. Use --output.`);
+    return false;
+  }
+
   const filePath = options.outputPath
     ? resolve(options.outputPath)
     : join("flows", `${fileName}.flow.ts`);
@@ -28,7 +36,7 @@ export function runInitFlowCommand(options: InitFlowOptions): boolean {
   if (!options.force) {
     try {
       statSync(filePath);
-      console.log(`Flow file already exists at ${filePath}. Use --force to overwrite.`);
+      log(`Flow file already exists at ${filePath}. Use --force to overwrite.`);
       return false;
     } catch {
       // File doesn't exist, proceed
@@ -36,15 +44,19 @@ export function runInitFlowCommand(options: InitFlowOptions): boolean {
   }
 
   const dir = dirname(filePath);
-  mkdirSync(dir, { recursive: true });
-
   const content = generateFlowTemplate(options.name, {
     platforms: options.platforms,
     tags: options.tags,
     preset: options.preset,
   });
 
-  writeFileSync(filePath, content, "utf8");
-  console.log(`Created ${filePath}`);
+  try {
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(filePath, content, "utf8");
+  } catch (error) {
+    log(`Failed to create flow file at ${filePath}: ${formatError(error)}`);
+    return false;
+  }
+  log(`Created ${filePath}`);
   return true;
 }
