@@ -176,7 +176,9 @@ function isUserModuleCachePath(path: string): boolean {
 
 function invalidateStepModulesForReload(reloadKey: string): void {
   if (invalidatedReloadKey === reloadKey) return;
-  clearWorldFactory();
+  // Only Bun can evict the helper modules that may register the world. On Node those helpers stay
+  // cached, so clearing the world would drop state the rerun cannot register again.
+  if (typeof Bun !== "undefined") clearWorldFactory();
   for (const path of Object.keys(moduleRequire.cache)) {
     if (isUserModuleCachePath(path)) delete moduleRequire.cache[path];
   }
