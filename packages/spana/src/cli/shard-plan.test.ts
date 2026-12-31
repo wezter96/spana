@@ -32,14 +32,17 @@ describe("shard plan", () => {
       );
       const total = 8;
       const seen: string[] = [];
+      const logLines: string[] = [];
       const planIds = new Set<string>();
       for (let current = 1; current <= total; current++) {
-        const { selected, planId } = await selectShardFlows(
+        const { selected, planId, hintsSource } = await selectShardFlows(
           flows,
           { current, total },
-          { getName: (f) => f.name },
+          { getName: (f) => f.name, log: (line) => logLines.push(line) },
         );
         planIds.add(planId);
+        expect(planId).toHaveLength(8);
+        expect(hintsSource).toBe("none");
         seen.push(...selected.map((f) => f.name));
         // Each shard writes last-run state with only its own flows, as `spana test --shard` does.
         await writeLastRunState(
@@ -60,9 +63,23 @@ describe("shard plan", () => {
       expect(seen.length).toBe(flows.length);
       expect(new Set(seen).size).toBe(flows.length);
       expect(planIds.size).toBe(1);
+      expect(logLines).toEqual([]);
     } finally {
       rmSync(outputDir, { recursive: true, force: true });
     }
+  });
+
+  test("plan-only output is the exact JSON shard contract", async () => {
+    const lines: string[] = [];
+    const result = await selectShardFlows(
+      ["a", "b", "c", "d", "e"],
+      { current: 1, total: 2, planOnly: true },
+      { getName: (name) => name, log: (line) => lines.push(line) },
+    );
+
+    expect(lines).toHaveLength(1);
+    expect(JSON.parse(lines[0] ?? "")).toEqual({ planId: result.planId, counts: [3, 2] });
+    expect(result.selected).toEqual(["a", "b", "c"]);
   });
 
   test("a shared timings file still balances shards and gives one plan id", async () => {

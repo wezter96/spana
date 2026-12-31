@@ -7,6 +7,10 @@ describe("resolveDefaultWorkers", () => {
   test("headless local web run without a worker count uses half the cores", () => {
     expect(resolveDefaultWorkers({ ...base })).toBe(16);
     expect(resolveDefaultWorkers({ ...base, cores: 8 })).toBe(4);
+    expect(resolveDefaultWorkers({ ...base, platforms: ["wasm"] })).toBe(16);
+    expect(resolveDefaultWorkers({ ...base, platforms: [] })).toBeUndefined();
+    expect(resolveDefaultWorkers({ ...base, devices: [] })).toBe(16);
+    expect(resolveDefaultWorkers({ ...base, devices: ["web"] })).toBeUndefined();
   });
 
   test("explicit counts win", () => {
@@ -33,6 +37,7 @@ describe("capWorkersAtFlows", () => {
     expect(capWorkersAtFlows({ workers: 16, quiet: true }, 1)).toEqual({ workers: 1, quiet: true });
     expect(capWorkersAtFlows({ workers: 16 }, 5).workers).toBe(5);
     expect(capWorkersAtFlows({ workers: 4 }, 8).workers).toBe(4);
+    expect(capWorkersAtFlows({ workers: 4 }, 4).workers).toBe(4);
     expect(capWorkersAtFlows({ workers: 4 }, 0).workers).toBe(1);
     const empty: { workers?: number } = {};
     expect(capWorkersAtFlows(empty, 3).workers).toBeUndefined();
