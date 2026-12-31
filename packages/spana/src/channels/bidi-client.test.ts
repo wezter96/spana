@@ -701,6 +701,13 @@ describe("BidiDomChannel cross-origin frame resolution", () => {
     await descendant.channel.query({ css: "button", frame: "iframe" });
     expect(descendant.contexts).toEqual(["descendant"]);
 
+    const redirected = frameChannel(
+      { ...baseProbe, src: "https://frame.test/?a=1", iframeIndex: -1 },
+      [child("other", "https://other.test/"), child("redirect", "https://frame.test/?a=1&b=2")],
+    );
+    await redirected.channel.query({ css: "button", frame: "iframe" });
+    expect(redirected.contexts).toEqual(["redirect"]);
+
     const indexed = frameChannel({ ...baseProbe, src: "", iframeIndex: 1 }, [
       child("first", ""),
       child("second", ""),

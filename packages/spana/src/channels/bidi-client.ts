@@ -576,7 +576,12 @@ function isSameOrDescendantUrl(candidate: string, base: string): boolean {
   if (candidate === base) return true;
   if (!candidate.startsWith(base)) return false;
   const boundary = candidate[base.length];
-  return boundary === "/" || boundary === "?" || boundary === "#";
+  return (
+    boundary === "/" ||
+    boundary === "?" ||
+    boundary === "#" ||
+    (boundary === "&" && base.includes("?") && !base.includes("#"))
+  );
 }
 
 function matchBidiChildContext(
