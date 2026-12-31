@@ -12,6 +12,7 @@ import { buildEvaluateExpression, SPANA_INJECTED_RUNTIME_SCRIPT } from "./dom-ch
 import {
   createAndroidWebViewCdpChannel,
   parseAndroidWebViewSockets,
+  resolveAndroidPackagePids,
   selectAndroidWebViewSocket,
 } from "./android-cdp.js";
 import {
@@ -230,6 +231,49 @@ describe("Android WebView CDP channel", () => {
     );
   });
 
+  test("quotes package names before pidof shell evaluation", () => {
+    const calls: string[] = [];
+    const packageName = "com.acme;touch${IFS}/tmp/pwned";
+    resolveAndroidPackagePids("emulator-5554", packageName, (args) => {
+      calls.push(args);
+      return "";
+    });
+
+    expect(calls).toEqual([`-s emulator-5554 shell pidof '${packageName}'`]);
+  });
+
+  test("rejects corrupt pidof tokens instead of truncating them", () => {
+    expect(resolveAndroidPackagePids("emulator-5554", "com.acme", () => "123abc 456\n")).toEqual([
+      456,
+    ]);
+    expect(resolveAndroidPackagePids("emulator-5554", "com.acme", () => "0 -1\n")).toEqual([]);
+  });
+
+  test("rejects invalid Android CDP timing and port options eagerly", () => {
+    for (const options of [
+      { timeoutMs: Number.NaN },
+      { timeoutMs: Number.POSITIVE_INFINITY },
+      { timeoutMs: -1 },
+      { localPort: 0 },
+      { localPort: 65_536 },
+      { localPort: 9222.5 },
+    ]) {
+      expect(() => createAndroidWebViewCdpChannel({ serial: "emulator-5554", ...options })).toThrow(
+        RangeError,
+      );
+    }
+  });
+
+  test("rejects mutually exclusive mock response body forms", async () => {
+    const channel = createAndroidWebViewCdpChannel({ serial: "emulator-5554" });
+    expect(
+      await rejectionOf(channel.mockNetwork("**/x", { body: "a", bodyBase64: "Yg==" })),
+    ).toContain("cannot include multiple body forms");
+    expect(
+      await rejectionOf(channel.mockNetwork("**/x", { bodyBase64: "Yg==", json: {} })),
+    ).toContain("cannot include multiple body forms");
+  });
+
   test("forwards abstract socket via adb, connects CDP, evaluates JS, and cleans up forward", async () => {
     const adbCalls: string[] = [];
     const fakeSocket = createFakeRpcSocket(() => ({
@@ -276,7 +320,9 @@ describe("Android WebView CDP channel", () => {
     );
 
     await channel.mockNetwork("**/api/orders", { status: 201, json: { order: 42 } });
+    await channel.mockNetwork("**/binary", { status: 202, bodyBase64: "AAH+" });
     await channel.blockNetwork(/tracking/);
+    await channel.blockNetwork(/strictly/y);
     fakeSocket.event("Fetch.requestPaused", {
       requestId: "mock",
       request: { url: "https://app.test/v1/api/orders" },
@@ -286,23 +332,51 @@ describe("Android WebView CDP channel", () => {
       request: { url: "https://app.test/tracking" },
     });
     fakeSocket.event("Fetch.requestPaused", {
+      requestId: "binary",
+      request: { url: "https://app.test/binary" },
+    });
+    fakeSocket.event("Fetch.requestPaused", {
+      requestId: "sticky-continue",
+      request: { url: "https://app.test/strictly" },
+    });
+    fakeSocket.event("Fetch.requestPaused", {
       requestId: "continue",
       request: { url: "https://app.test/assets" },
     });
     await channel.clearNetworkMocks();
     const requests = fakeSocket.sent.map(parseRpcRequest);
-    expect(requests.find((request) => request.method === "Fetch.fulfillRequest")?.params).toEqual({
-      requestId: "mock",
-      responseCode: 201,
-      responseHeaders: [{ name: "content-type", value: "application/json" }],
-      body: Buffer.from('{"order":42}').toString("base64"),
-    });
+    expect(
+      requests
+        .filter((request) => request.method === "Fetch.fulfillRequest")
+        .map((request) => [
+          request.params?.requestId,
+          request.params?.responseCode,
+          request.params?.body,
+        ]),
+    ).toEqual([
+      ["mock", 201, Buffer.from('{"order":42}').toString("base64")],
+      ["binary", 202, "AAH+"],
+    ]);
+    expect(
+      requests.find(
+        (request) =>
+          request.method === "Fetch.fulfillRequest" && request.params?.requestId === "mock",
+      )?.params?.responseHeaders,
+    ).toEqual([{ name: "content-type", value: "application/json" }]);
     expect(
       requests.find((request) => request.method === "Fetch.failRequest")?.params?.requestId,
     ).toBe("block");
     expect(
-      requests.find((request) => request.method === "Fetch.continueRequest")?.params?.requestId,
-    ).toBe("continue");
+      requests.find(
+        (request) =>
+          request.method === "Fetch.failRequest" && request.params?.requestId === "sticky-continue",
+      ),
+    ).toBeUndefined();
+    expect(
+      requests
+        .filter((request) => request.method === "Fetch.continueRequest")
+        .map((request) => request.params?.requestId),
+    ).toEqual(["sticky-continue", "continue"]);
     expect(requests.filter((request) => request.method === "Fetch.enable")).toHaveLength(1);
     expect(requests.at(-1)?.method).toBe("Fetch.disable");
 

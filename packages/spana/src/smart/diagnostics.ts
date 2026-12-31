@@ -20,12 +20,9 @@ const REASON_MESSAGES: Record<DiagnosticResult["reason"], string | undefined> = 
 };
 
 function isOffScreenOrEmpty(el: Element): boolean {
-  return (
-    el.bounds.width <= 0 ||
-    el.bounds.height <= 0 ||
-    el.bounds.x + el.bounds.width / 2 < 0 ||
-    el.bounds.y + el.bounds.height / 2 < 0
-  );
+  const b = el.bounds;
+  if (![b.x, b.y, b.width, b.height].every(Number.isFinite)) return true;
+  return b.width <= 0 || b.height <= 0 || b.x + b.width / 2 < 0 || b.y + b.height / 2 < 0;
 }
 
 function diagnoseMatchedElementIssue(
@@ -110,6 +107,7 @@ function findSimilarByTestID(elements: Element[], targetId: string): string[] {
 }
 
 function findSimilarByText(elements: Element[], targetText: string): string[] {
+  if (targetText === "") return [];
   const lower = targetText.toLowerCase();
   const prefix = lower.slice(0, 3);
   return elements

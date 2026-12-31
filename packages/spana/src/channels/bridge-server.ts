@@ -51,32 +51,10 @@ interface BridgeJsonObject {
   [key: string]: BridgeJsonValue;
 }
 
-function toBridgeJsonValue(value: unknown): BridgeJsonValue {
-  if (
-    value === null ||
-    value === undefined ||
-    typeof value === "string" ||
-    typeof value === "number" ||
-    typeof value === "boolean"
-  ) {
-    return value;
-  }
-  if (Array.isArray(value)) {
-    return value.map((item) => toBridgeJsonValue(item));
-  }
-  if (isRecord(value)) {
-    return toBridgeJsonObject(value);
-  }
-  return undefined;
-}
-
-function toBridgeJsonObject(value: unknown): BridgeJsonObject {
-  const out: BridgeJsonObject = {};
-  if (!isRecord(value)) return out;
-  for (const [k, v] of Object.entries(value)) {
-    out[k] = toBridgeJsonValue(v);
-  }
-  return out;
+function bridgeJsonObjectFromParsedJson(value: unknown): BridgeJsonObject {
+  // parseBridgeMessage only produces JSON values. Copying them recursively can overflow on
+  // deep client payloads and writes hostile own "__proto__" keys onto a fresh object's prototype.
+  return isRecord(value) ? uncheckedCast<BridgeJsonObject>(value) : {};
 }
 
 interface PendingBridgeCall {
@@ -101,14 +79,42 @@ function parseBridgeMessage(raw: string): Record<string, unknown> | null {
 }
 
 function selectorContainsRegex(value: unknown): boolean {
-  if (Predicate.isRegExp(value)) return true;
-  if (Array.isArray(value)) return value.some((item) => selectorContainsRegex(item));
-  if (isRecord(value)) return Object.values(value).some((item) => selectorContainsRegex(item));
+  const seen = new Set<object>();
+  const stack: unknown[] = [value];
+  while (stack.length > 0) {
+    const current = stack.pop();
+    if (Predicate.isRegExp(current)) return true;
+    if (Array.isArray(current)) {
+      if (!seen.has(current)) {
+        seen.add(current);
+        for (const child of current) stack.push(child);
+      }
+      continue;
+    }
+    if (isRecord(current) && !seen.has(current)) {
+      seen.add(current);
+      for (const child of Object.values(current)) stack.push(child);
+    }
+  }
   return false;
 }
 
 function hasOnlyKeys(value: Record<string, unknown>, allowed: readonly string[]): boolean {
   return Object.keys(value).every((key) => allowed.includes(key));
+}
+
+function validPort(value: number, name: string): number {
+  if (!Number.isInteger(value) || value < 0 || value > 65_535) {
+    throw new RangeError(`${name} must be an integer between 0 and 65535`);
+  }
+  return value;
+}
+
+function validTimeoutMs(value: number, name: string): number {
+  if (!Number.isFinite(value) || value < 0) {
+    throw new RangeError(`${name} must be a finite non-negative number`);
+  }
+  return value;
 }
 
 /**
@@ -136,8 +142,8 @@ function canUseNativeBridgeSelector(selector: Selector): boolean {
   const point = objectSelector["point"];
   if (isRecord(point)) {
     return (
-      typeof point["x"] === "number" &&
-      typeof point["y"] === "number" &&
+      Number.isFinite(point["x"]) &&
+      Number.isFinite(point["y"]) &&
       hasOnlyKeys(objectSelector, ["point"])
     );
   }
@@ -179,9 +185,15 @@ export class SpanaBridgeChannel implements DomChannel {
     if (!AUTH_HEX.test(this.#token)) {
       throw new Error("spana-bridge token must be 32 random bytes encoded as lowercase hex");
     }
-    this.requestedPort = options.port ?? 9333;
-    this.connectTimeoutMs = options.connectTimeoutMs ?? 5000;
-    this.requestTimeoutMs = options.requestTimeoutMs ?? 15_000;
+    this.requestedPort = validPort(options.port ?? 9333, "spana-bridge port");
+    this.connectTimeoutMs = validTimeoutMs(
+      options.connectTimeoutMs ?? 5000,
+      "spana-bridge connectTimeoutMs",
+    );
+    this.requestTimeoutMs = validTimeoutMs(
+      options.requestTimeoutMs ?? 15_000,
+      "spana-bridge requestTimeoutMs",
+    );
   }
 
   get url(): string | null {
@@ -259,7 +271,7 @@ export class SpanaBridgeChannel implements DomChannel {
       }
       clearTimeout(timer);
       this.activeConn?.close();
-      this.helloMeta = toBridgeJsonObject(message["meta"]);
+      this.helloMeta = bridgeJsonObjectFromParsedJson(message["meta"]);
       this.activeConn = conn;
       conn.send(JSON.stringify({ type: "auth-ready" }));
       for (const waiter of this.connectionWaiters.splice(0)) {
@@ -279,6 +291,7 @@ export class SpanaBridgeChannel implements DomChannel {
   }
 
   async waitForClient(timeoutMs = this.connectTimeoutMs): Promise<WsConnection> {
+    validTimeoutMs(timeoutMs, "spana-bridge wait timeoutMs");
     if (this.activeConn && this.activeConn.isOpen) {
       return this.activeConn;
     }
@@ -287,6 +300,7 @@ export class SpanaBridgeChannel implements DomChannel {
 
   /** Wait for a brand-new bridge client connection (e.g. after a page navigation or reload). */
   async waitForNextClient(timeoutMs = this.connectTimeoutMs): Promise<WsConnection> {
+    validTimeoutMs(timeoutMs, "spana-bridge wait timeoutMs");
     return new Promise<WsConnection>((resolve, reject) => {
       const timer = setTimeout(() => {
         const idx = this.connectionWaiters.findIndex((w) => w.timer === timer);

@@ -199,13 +199,22 @@ function timeProfile(rows: XmlValue[][]) {
   return { totalCpuMs: Math.round(totalMs * 100) / 100, topFunctions };
 }
 
-function hitchFrames(xml: string, hitches: XmlValue[][], frames: XmlValue[][]): FrameMetrics {
+function hitchFrames(
+  xml: string,
+  hitches: XmlValue[][],
+  frames: XmlValue[][],
+): FrameMetrics | undefined {
   const durationMs = (row: XmlValue[]) => nsToMs(valueOf(row, "duration")?.text);
   const positiveDuration = (row: XmlValue[]) => {
     const duration = durationMs(row);
     return Number.isFinite(duration) && duration > 0;
   };
-  const validFrames = frames.filter(positiveDuration);
+  const validFrame = (row: XmlValue[]) => {
+    const start = nsToMs(valueOf(row, "start-time")?.text);
+    const duration = durationMs(row);
+    return Number.isFinite(start) && Number.isFinite(duration) && duration > 0;
+  };
+  const validFrames = frames.filter(validFrame);
   const frameDurations = validFrames.map(durationMs);
   const frameSamples = validFrames.flatMap((row) => {
     const start = nsToMs(valueOf(row, "start-time")?.text);
@@ -224,13 +233,13 @@ function hitchFrames(xml: string, hitches: XmlValue[][], frames: XmlValue[][]): 
     const duration = durationMs(row);
     return !Number.isFinite(duration) || duration > 0;
   });
-  const metrics = summarizeFrames(
-    frameDurations.length > 0 ? frameDurations : hitches.filter(positiveDuration).map(durationMs),
-    span,
-  );
+  const durations =
+    frameDurations.length > 0 ? frameDurations : hitches.filter(positiveDuration).map(durationMs);
+  if (durations.length === 0) return undefined;
+  const metrics = summarizeFrames(durations, span);
   if (frameDurations.length > 0) {
-    metrics.janky = countableHitches.length;
-    metrics.jankPercent = Math.round((countableHitches.length / metrics.total) * 10_000) / 100;
+    metrics.janky = Math.min(countableHitches.length, metrics.total);
+    metrics.jankPercent = Math.round((metrics.janky / metrics.total) * 10_000) / 100;
   }
   const ratio = /<hitch-time-ratio\b[^>]*>([\d.]+)</.exec(xml)?.[1];
   if (ratio !== undefined) {
@@ -254,7 +263,10 @@ export function parseXctraceExportXml(
   const frames = rowsOf(isFrameSchema);
   const out: Pick<ProfileReport, "frames" | "cpu" | "warnings"> = {};
   if (samples.length > 0) out.cpu = timeProfile(samples);
-  if (hitches.length > 0 || frames.length > 0) out.frames = hitchFrames(xml, hitches, frames);
+  if (hitches.length > 0 || frames.length > 0) {
+    const frameMetrics = hitchFrames(xml, hitches, frames);
+    if (frameMetrics) out.frames = frameMetrics;
+  }
   if (!out.cpu && !out.frames)
     out.warnings = ["xctrace export held no Time Profiler or hitch rows"];
   return out;

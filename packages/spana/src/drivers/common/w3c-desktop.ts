@@ -55,6 +55,8 @@ export class W3CDesktopClient {
   private readonly capabilities: Record<string, unknown>;
   private readonly fetchFn: DesktopFetchFn;
   private sessionId: string | undefined;
+  private sessionPromise: Promise<string> | undefined;
+  private sessionEpoch: object = {};
 
   constructor(options: W3CDesktopClientOptions) {
     this.baseUrl = options.baseUrl.replace(/\/+$/, "");
@@ -92,14 +94,33 @@ export class W3CDesktopClient {
     return parsed;
   }
 
-  async ensureSession(): Promise<string> {
-    if (this.sessionId) return this.sessionId;
+  private async createSession(): Promise<string> {
     const payload = await this.request("POST", "/session", {
       capabilities: { alwaysMatch: this.capabilities },
     });
     const sid = extractSessionId(payload);
     if (!sid) {
       throw new Error("W3C session creation returned no sessionId");
+    }
+    return sid;
+  }
+
+  async ensureSession(): Promise<string> {
+    if (this.sessionId) return this.sessionId;
+    this.sessionPromise ??= this.startSession(this.sessionEpoch);
+    return this.sessionPromise;
+  }
+
+  private async startSession(epoch: object): Promise<string> {
+    let sid: string;
+    try {
+      sid = await this.createSession();
+    } finally {
+      if (epoch === this.sessionEpoch) this.sessionPromise = undefined;
+    }
+    if (epoch !== this.sessionEpoch) {
+      await this.request("DELETE", `/session/${encodeURIComponent(sid)}`).catch(() => undefined);
+      throw new Error("W3C session creation was invalidated");
     }
     this.sessionId = sid;
     return sid;
@@ -229,9 +250,11 @@ export class W3CDesktopClient {
   }
 
   async deleteSession(): Promise<void> {
-    if (!this.sessionId) return;
+    this.sessionEpoch = {};
+    this.sessionPromise = undefined;
     const sid = this.sessionId;
     this.sessionId = undefined;
+    if (!sid) return;
     await this.request("DELETE", `/session/${encodeURIComponent(sid)}`).catch(() => undefined);
   }
 }

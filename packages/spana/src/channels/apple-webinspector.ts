@@ -203,6 +203,24 @@ function escapeXml(value: string): string {
     .replaceAll('"', "&quot;");
 }
 
+function decodeXmlEntities(value: string): string {
+  return value.replaceAll(
+    /&(amp|lt|gt|quot|apos);|&#(\d+);|&#x([0-9a-fA-F]+);/g,
+    (entity, named: string | undefined, decimal: string | undefined, hex: string | undefined) => {
+      if (named === "amp") return "&";
+      if (named === "lt") return "<";
+      if (named === "gt") return ">";
+      if (named === "quot") return '"';
+      if (named === "apos") return "'";
+      const codePoint = Number.parseInt(decimal ?? hex ?? "", decimal ? 10 : 16);
+      if (!Number.isSafeInteger(codePoint) || codePoint < 0 || codePoint > 0x10ffff) {
+        return entity;
+      }
+      return String.fromCodePoint(codePoint);
+    },
+  );
+}
+
 function encodePlistObjectValue(
   value: Buffer | Uint8Array | readonly PlistValue[] | PlistDict | null,
 ): string {
@@ -442,8 +460,10 @@ function extractXmlConnectedApps(
       const matchedAppId = appIds[i]?.[1];
       if (!matchedAppId) continue;
       connectedApps.push({
-        appId: matchedAppId,
-        ...ifDefined(bundleIds[i]?.[1] || undefined, (defined) => ({ bundleId: defined })),
+        appId: decodeXmlEntities(matchedAppId),
+        ...ifDefined(bundleIds[i]?.[1] || undefined, (defined) => ({
+          bundleId: decodeXmlEntities(defined),
+        })),
       });
     }
     return connectedApps;
@@ -486,8 +506,10 @@ function extractXmlListingPages(
     pages.push({
       appId,
       pageId: Number.parseInt(rawPageId, 10),
-      ...ifDefined(urlMatches[i]?.[1], (defined) => ({ url: defined })),
-      ...ifDefined(titleMatches[i]?.[1], (defined) => ({ title: defined })),
+      ...ifDefined(urlMatches[i]?.[1], (defined) => ({ url: decodeXmlEntities(defined) })),
+      ...ifDefined(titleMatches[i]?.[1], (defined) => ({
+        title: decodeXmlEntities(defined),
+      })),
       type: "WIRTypeWebPage",
     });
   }
@@ -500,17 +522,17 @@ function extractXmlListingPages(
  */
 export function parseWebInspectorXmlFrame(xml: string): ParsedWebInspectorFrame {
   const selectorMatch = xml.match(/<key>__selector<\/key>\s*<string>([^<]+)<\/string>/);
-  const selector = selectorMatch?.[1] ?? null;
+  const selector = selectorMatch?.[1] ? decodeXmlEntities(selectorMatch[1]) : null;
 
   const appIdMatch = xml.match(
     /<key>WIRApplicationIdentifierKey<\/key>\s*<string>([^<]+)<\/string>/,
   );
-  const appId = appIdMatch?.[1];
+  const appId = appIdMatch?.[1] ? decodeXmlEntities(appIdMatch[1]) : undefined;
 
   const bundleIdMatch = xml.match(
     /<key>WIRApplicationBundleIdentifierKey<\/key>\s*<string>([^<]+)<\/string>/,
   );
-  const bundleId = bundleIdMatch?.[1];
+  const bundleId = bundleIdMatch?.[1] ? decodeXmlEntities(bundleIdMatch[1]) : undefined;
 
   return {
     selector,

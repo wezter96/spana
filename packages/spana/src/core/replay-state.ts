@@ -69,7 +69,8 @@ export async function checkReplayEnd(
   await runEffectPromise(
     waitForTruthy(() => Effect.promise(matches), { timeout }),
     signal ? { signal } : undefined,
-  ).catch(() => {
+  ).catch((cause) => {
+    if (signal?.aborted) throw cause;
     throw new Error("Replay did not produce a recorded control change");
   });
 }

@@ -93,7 +93,7 @@ function tryCompileWithCompiler(
   return { ok: true, stderr: "" };
 }
 
-async function downloadFtlcCompiler(
+export async function downloadFtlcCompiler(
   installDir: string,
   fetchFn: typeof fetch,
   log: (msg: string) => void,

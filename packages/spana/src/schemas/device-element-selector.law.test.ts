@@ -244,8 +244,40 @@ describe("selector composition laws", () => {
     });
   });
 
-  test("inFrame scopes string children", () => {
+  test("inFrame scopes string children and rejects unsupported nested frames", () => {
     expect(inFrame("frame", "child")).toEqual({ text: "child", frame: "frame" });
+    expect(() => inFrame("outer", inFrame("inner", { testID: "x" }))).toThrow(
+      "Nested inFrame selectors are not supported",
+    );
+    expect(() => inFrame("outer", inFrame("iframe#payment", { testID: "x" }))).toThrow(
+      "Nested inFrame selectors are not supported",
+    );
+  });
+
+  test("cyclic within and frame scopes fail clearly instead of overflowing the stack", () => {
+    interface CyclicScope {
+      testID: string;
+      within?: CyclicScope;
+      frame?: CyclicScope;
+    }
+    const cyclicWithin: CyclicScope = { testID: "x" };
+    cyclicWithin.within = cyclicWithin;
+    const cyclicFrame: CyclicScope = { testID: "x" };
+    cyclicFrame.frame = cyclicFrame;
+    expect(() => within("outer", uncheckedCast<never>(cyclicWithin))).toThrow(
+      "selector composition exceeds 128 levels",
+    );
+    expect(() => inFrame("outer", uncheckedCast<never>(cyclicFrame))).toThrow(
+      "Nested inFrame selectors are not supported",
+    );
+  });
+
+  test("composition rejects scopes at the 128-level boundary", () => {
+    let withinChild = uncheckedCast<never>({ testID: "x" });
+    for (let i = 0; i < 128; i++) {
+      withinChild = uncheckedCast<never>({ text: `w${i}`, within: withinChild });
+    }
+    expect(() => within("outer", withinChild)).toThrow("selector composition exceeds 128 levels");
   });
 
   test("point selectors are opaque to every scoping, narrowing, and filtering helper", () => {

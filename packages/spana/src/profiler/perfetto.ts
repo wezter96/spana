@@ -6,7 +6,12 @@ import { ADB_TIMEOUT_MS, findADB } from "../device/android.js";
 import type { FrameMetrics, MemoryMetrics, Profiler, ProfileReport } from "./types.js";
 
 const FRAME_BUDGET_MS = 1000 / 60;
-const round2 = (n: number) => Math.round(n * 100) / 100;
+const round2 = (n: number) => {
+  const scaled = n * 100;
+  // At huge magnitudes scaling can overflow even though the input is finite; there
+  // the input already has no hundredths precision worth rounding.
+  return Number.isFinite(scaled) ? Math.round(scaled) / 100 : n;
+};
 
 /**
  * Frame metrics from frame durations; `spanMs` is the wall time they covered (0 = unknown).
@@ -17,7 +22,7 @@ export function summarizeFrames(
   spanMs: number,
   jankMs = FRAME_BUDGET_MS,
 ): FrameMetrics {
-  const sorted = durationsMs.toSorted((a, b) => a - b);
+  const sorted = durationsMs.filter((d) => Number.isFinite(d) && d >= 0).toSorted((a, b) => a - b);
   const total = sorted.length;
   const pct = (p: number) =>
     round2(total === 0 ? 0 : (sorted[Math.ceil((p / 100) * total) - 1] ?? 0));
@@ -104,7 +109,9 @@ export function parseAndroidMemInfo(output: string): MemoryMetrics | undefined {
     /TOTAL RSS:\s*(\d+)/.exec(output)?.[1] ??
     /TOTAL PSS:\s*(\d+)/.exec(output)?.[1] ??
     /^\s*TOTAL:?\s+(\d+)/m.exec(output)?.[1];
-  return kb === undefined ? undefined : { rssMb: round2(Number(kb) / 1024) };
+  if (kb === undefined) return undefined;
+  const rssMb = round2(Number(kb) / 1024);
+  return Number.isFinite(rssMb) ? { rssMb } : undefined;
 }
 
 export interface AndroidProfilerOptions {

@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import * as fc from "fast-check";
 import type { Bounds, Element } from "../../schemas/element.js";
+import { rejectionOf } from "../../testing/rejection-of.js";
 import {
   chooseDpadDirection,
   findFocusedElement,
@@ -324,5 +325,125 @@ describe("D-pad focus laws", () => {
         () => false,
       ),
     ).toBeNull();
+  });
+
+  test("focus signatures do not collide for delimiter-containing ids and text", async () => {
+    const first = el({ id: "a:b", text: "c", focused: true, bounds: box(0, 0) });
+    const second = el({ id: "a", text: "b:c", focused: true, bounds: box(0, 0) });
+    const states = [first, second];
+    let moves = 0;
+    await navigateFocusAndSelect(
+      {
+        dumpTree: () => Promise.resolve(states.length > 1 ? (states.shift() ?? second) : second),
+        move: () => {
+          moves += 1;
+          return Promise.resolve();
+        },
+        select: () => Promise.resolve(),
+      },
+      100,
+      100,
+    );
+    expect(moves).toBe(2);
+  });
+
+  test("navigateFocusAndSelect rejects malformed non-finite focus bounds without selecting", async () => {
+    for (const bad of [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY]) {
+      for (const field of ["x", "y", "width", "height"] as const) {
+        const calls: string[] = [];
+        const bounds = { ...box(0, 0), [field]: bad };
+        const message = await rejectionOf(
+          navigateFocusAndSelect(
+            {
+              dumpTree: () => Promise.resolve(el({ focused: true, bounds })),
+              move: (direction) => {
+                calls.push(direction);
+                return Promise.resolve();
+              },
+              select: () => {
+                calls.push("select");
+                return Promise.resolve();
+              },
+            },
+            100,
+            100,
+          ),
+        );
+        expect(message).toBe("D-pad focus bounds must be finite");
+        expect(calls).toEqual([]);
+      }
+    }
+  });
+
+  test("zero-width and zero-height focus bounds are not target containment", async () => {
+    const run = async (bounds: Bounds, x: number, y: number) => {
+      const calls: string[] = [];
+      const result = await navigateFocusAndSelect(
+        {
+          dumpTree: () => Promise.resolve(el({ focused: true, bounds })),
+          move: (direction) => {
+            calls.push(direction);
+            return Promise.resolve();
+          },
+          select: () => {
+            calls.push("select");
+            return Promise.resolve();
+          },
+        },
+        x,
+        y,
+      );
+      return { result, calls };
+    };
+    expect(await run(box(10, 20, 0, 100), 10, 100)).toEqual({
+      result: { steps: 1, reached: false },
+      calls: ["down", "select"],
+    });
+    expect(await run(box(10, 20, 100, 0), 20, 20)).toEqual({
+      result: { steps: 1, reached: false },
+      calls: ["left", "select"],
+    });
+  });
+
+  test("invalid step budgets fail closed without moving or selecting", async () => {
+    for (const maxSteps of [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY, -1]) {
+      let calls = 0;
+      const ops = {
+        dumpTree: () => {
+          calls += 1;
+          return Promise.resolve(el({ focused: true }));
+        },
+        move: () => {
+          calls += 1;
+          return Promise.resolve();
+        },
+        select: () => {
+          calls += 1;
+          return Promise.resolve();
+        },
+        maxSteps,
+      };
+      expect(await navigateFocusAndSelect(ops, 100, 100)).toEqual({ steps: 0, reached: false });
+      expect(await focusUntilMatch(ops, "down", () => false, maxSteps)).toBeNull();
+      expect(calls).toBe(0);
+    }
+    let zeroCalls = 0;
+    const zeroOps = {
+      dumpTree: () => {
+        zeroCalls += 1;
+        return Promise.resolve(el({ focused: true }));
+      },
+      move: () => {
+        zeroCalls += 1;
+        return Promise.resolve();
+      },
+      select: () => {
+        zeroCalls += 1;
+        return Promise.resolve();
+      },
+      maxSteps: 0,
+    };
+    expect(await navigateFocusAndSelect(zeroOps, 100, 100)).toEqual({ steps: 0, reached: false });
+    expect(zeroCalls).toBe(0);
   });
 });

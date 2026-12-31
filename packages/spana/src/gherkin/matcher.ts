@@ -15,17 +15,27 @@ export function createStepMatcher(steps: readonly StepHandler[]) {
   const parameterTypeRegistry = new ParameterTypeRegistry();
 
   const compiled = steps.map((handler) => {
-    const expression = Predicate.isRegExp(handler.pattern)
-      ? new RegularExpression(handler.pattern, parameterTypeRegistry)
-      : new CucumberExpression(handler.pattern, parameterTypeRegistry);
-    return { handler, expression };
+    if (Predicate.isRegExp(handler.pattern)) {
+      const regex = new RegExp(handler.pattern.source, handler.pattern.flags);
+      return {
+        handler,
+        regex,
+        expression: new RegularExpression(regex, parameterTypeRegistry),
+      };
+    }
+    return {
+      handler,
+      regex: undefined,
+      expression: new CucumberExpression(handler.pattern, parameterTypeRegistry),
+    };
   });
 
   return {
     match(text: string): MatchResult | undefined {
       const matches: { handler: StepHandler; args: unknown[] }[] = [];
 
-      for (const { handler, expression } of compiled) {
+      for (const { handler, regex, expression } of compiled) {
+        if (regex) regex.lastIndex = 0;
         const result = expression.match(text);
         if (result) {
           matches.push({

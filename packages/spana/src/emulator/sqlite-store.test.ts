@@ -1,5 +1,16 @@
-import { describe, expect, test } from "bun:test";
-import { openSqliteDb, SlotDbManager, type SqliteDb } from "./sqlite-store.js";
+import { beforeAll, describe, expect, test } from "bun:test";
+import { spawnSync } from "node:child_process";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { pathToFileURL } from "node:url";
+import { uncheckedCast } from "../core/unchecked-generic.js";
+import {
+  openMemoryFallbackDb,
+  openSqliteDb,
+  SlotDbManager,
+  type SqliteDb,
+} from "./sqlite-store.js";
 
 function createItemsTable(db: SqliteDb): void {
   db.exec(
@@ -95,6 +106,151 @@ describe("openSqliteDb", () => {
       source.close();
       restored.close();
     }
+  });
+});
+
+describe("memory sqlite fallback", () => {
+  test("executes the emulator CRUD and restore contracts without a native sqlite runtime", () => {
+    const db = openMemoryFallbackDb();
+    try {
+      expect(db.backend).toBe("memory");
+      createItemsTable(db);
+      insertItem(db, "one", '{"value":1}', 10, 11);
+      insertItem(db, "two", '{"value":2}', 20, 21);
+      expect(db.get('SELECT data FROM "_spana_res_items" WHERE id = ?', ["one"])).toEqual({
+        id: "one",
+        data: '{"value":1}',
+        created_at: 10,
+        updated_at: 11,
+      });
+      expect(db.get('SELECT data FROM "_spana_res_items" WHERE id = ?', ["missing"])).toBeNull();
+      expect(db.all('SELECT data FROM "_spana_res_items"')).toEqual([
+        { id: "one", data: '{"value":1}', created_at: 10, updated_at: 11 },
+        { id: "two", data: '{"value":2}', created_at: 20, updated_at: 21 },
+      ]);
+      expect(
+        db.run('UPDATE "_spana_res_items" SET data = ?, updated_at = ? WHERE id = ?', [
+          '{"value":3}',
+          12,
+          "one",
+        ]),
+      ).toEqual({ changes: 1 });
+      expect(db.get('SELECT data FROM "_spana_res_items" WHERE id = ?', ["one"])).toMatchObject({
+        data: '{"value":3}',
+        updated_at: 12,
+      });
+      expect(db.run('DELETE FROM "_spana_res_items" WHERE id = ?', ["two"])).toEqual({
+        changes: 1,
+      });
+      expect(db.run('DELETE FROM "_spana_res_items" WHERE id = ?', ["two"])).toEqual({
+        changes: 0,
+      });
+
+      const snapshot = db.serialize();
+      insertItem(db, "after", "{}", 30, 31);
+      db.exec('DELETE FROM "_spana_res_items"');
+      insertItem(db, "dirty", "{}", 40, 41);
+      db.restore(snapshot);
+      expect(db.all('SELECT data FROM "_spana_res_items"')).toEqual([
+        { id: "one", data: '{"value":3}', created_at: 10, updated_at: 12 },
+      ]);
+    } finally {
+      db.close();
+    }
+  });
+
+  test("restore ignores malformed tables and rows deterministically", () => {
+    const db = openMemoryFallbackDb();
+    try {
+      createItemsTable(db);
+      insertItem(db, "dirty", "{}", 1, 1);
+      db.restore(
+        new TextEncoder().encode(
+          JSON.stringify({
+            _spana_res_items: [
+              { id: "valid", data: "{}", created_at: 2, updated_at: 3 },
+              { id: 42, data: "ignored" },
+              "not-a-row",
+            ],
+            _spana_res_other: "not-rows",
+          }),
+        ),
+      );
+      expect(db.all('SELECT data FROM "_spana_res_items"')).toEqual([
+        { id: "valid", data: "{}", created_at: 2, updated_at: 3 },
+      ]);
+    } finally {
+      db.close();
+    }
+  });
+});
+
+describe("node sqlite fallback", () => {
+  let stdout = "";
+  let stderr = "";
+  let status = 0;
+
+  beforeAll(() => {
+    const buildDir = mkdtempSync(join(tmpdir(), "spana-sqlite-node-build-"));
+    const bundlePath = join(buildDir, "sqlite-store.mjs");
+    try {
+      const build = spawnSync(
+        "bun",
+        [
+          "build",
+          join(import.meta.dir, "sqlite-store.ts"),
+          "--target",
+          "node",
+          "--outfile",
+          bundlePath,
+        ],
+        { encoding: "utf8" },
+      );
+      if (build.status !== 0) {
+        throw new Error(`sqlite node bundle build failed:\n${build.stderr}`);
+      }
+      const script = [
+        `const { openSqliteDb } = await import(${JSON.stringify(pathToFileURL(bundlePath).href)});`,
+        "const db = openSqliteDb();",
+        "try {",
+        "  db.exec('CREATE TABLE IF NOT EXISTS \"_spana_res_items\" (id TEXT PRIMARY KEY, data TEXT NOT NULL, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL)');",
+        '  db.run(\'INSERT INTO "_spana_res_items" (id, data, created_at, updated_at) VALUES (?, ?, ?, ?)\', ["seed", "{}", 1, 1]);',
+        "  const snapshot = db.serialize();",
+        '  db.run(\'INSERT INTO "_spana_res_items" (id, data, created_at, updated_at) VALUES (?, ?, ?, ?)\', ["after", "{}", 2, 2]);',
+        "  db.exec('CREATE TABLE IF NOT EXISTS \"_spana_res_extra\" (id TEXT PRIMARY KEY, data TEXT NOT NULL, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL)');",
+        '  db.run(\'INSERT INTO "_spana_res_extra" (id, data, created_at, updated_at) VALUES (?, ?, ?, ?)\', ["extra", "{}", 3, 3]);',
+        "  db.restore(snapshot);",
+        "  const result = {",
+        "    backend: db.backend,",
+        '    after: db.get(\'SELECT id FROM "_spana_res_items" WHERE id = ?\', ["after"]),',
+        "    extraRows: db.all('SELECT data FROM \"_spana_res_extra\"'),",
+        "  };",
+        "  console.log(JSON.stringify(result));",
+        "} finally {",
+        "  db.close();",
+        "}",
+      ].join("\n");
+      const result = spawnSync("node", ["--no-warnings", "--input-type=module", "-e", script], {
+        encoding: "utf8",
+      });
+      stdout = result.stdout;
+      stderr = result.stderr;
+      status = result.status ?? 1;
+    } finally {
+      rmSync(buildDir, { recursive: true, force: true });
+    }
+  });
+
+  test("restores snapshots by removing rows created afterward in every resource table", () => {
+    expect({ status, stderr }).toEqual({ status: 0, stderr: "" });
+    const result = uncheckedCast<{ backend: string; after: unknown; extraRows: unknown[] }>(
+      JSON.parse(stdout.trim()),
+    );
+    expect(["node:sqlite", "memory"]).toContain(result.backend);
+    expect({ after: result.after, extraRows: result.extraRows }).toEqual({
+      after: null,
+      extraRows: [],
+    });
   });
 });
 

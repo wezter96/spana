@@ -138,7 +138,10 @@ export const recordingRouter = {
   reorderActions: publicProcedure
     .input(z.object({ sessionId: z.string(), actionIds: z.array(z.string()) }))
     .handler(async ({ input }) => {
-      store.reorderActions(input.sessionId, input.actionIds);
+      if (!store.get(input.sessionId)) throw new Error(`Session not found: ${input.sessionId}`);
+      if (!store.reorderActions(input.sessionId, input.actionIds)) {
+        throw new Error("actionIds must contain every recorded action exactly once");
+      }
     }),
 
   updateSelector: publicProcedure

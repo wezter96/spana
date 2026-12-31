@@ -277,15 +277,32 @@ export function or<T extends string = string>(...selectors: Selector<T>[]): Obje
   };
 }
 
+const MAX_SELECTOR_COMPOSITION_DEPTH = 128;
+
+function assertSelectorCompositionDepth(depth: number): void {
+  if (depth >= MAX_SELECTOR_COMPOSITION_DEPTH) {
+    throw new Error(`selector composition exceeds ${MAX_SELECTOR_COMPOSITION_DEPTH} levels`);
+  }
+}
+
+function withinAtDepth<T extends string>(
+  parent: Selector<T>,
+  child: Selector<T>,
+  depth: number,
+): ObjectSelector<T> {
+  assertSelectorCompositionDepth(depth);
+  const obj = toObjectSelector(child);
+  if ("point" in obj) return obj;
+  const chainedWithin = obj.within ? withinAtDepth(parent, obj.within, depth + 1) : parent;
+  return { ...obj, within: chainedWithin };
+}
+
 /** Scope `child` inside elements matching `parent` (`locator(parent).locator(child)`). */
 export function within<T extends string = string>(
   parent: Selector<T>,
   child: Selector<T>,
 ): ObjectSelector<T> {
-  const obj = toObjectSelector(child);
-  if ("point" in obj) return obj;
-  const chainedWithin = obj.within ? within(parent, obj.within) : parent;
-  return { ...obj, within: chainedWithin };
+  return withinAtDepth(parent, child, 0);
 }
 
 /** Scope `child` inside an `<iframe>` matching `frame` (`frameLocator(frame).locator(child)`). */
@@ -295,6 +312,7 @@ export function inFrame<T extends string = string>(
 ): ObjectSelector<T> {
   const obj = toObjectSelector(child);
   if ("point" in obj) return obj;
+  if (obj.frame) throw new Error("Nested inFrame selectors are not supported");
   return { ...obj, frame };
 }
 

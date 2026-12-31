@@ -660,3 +660,19 @@ describe("standalone direct WebDriver BiDi Firefox driver", () => {
     );
   });
 });
+
+describe("Bidi browser launch configuration", () => {
+  it("rejects an invalid evaluate timeout before attempting a Firefox launch", async () => {
+    expect(
+      await rejectionOf(
+        runEffectPromise(
+          createBidiBrowserDriver({
+            executablePath: "/definitely/missing/firefox",
+            evaluateTimeout: Number.NaN,
+            launchTimeout: 1,
+          }),
+        ),
+      ),
+    ).toContain("evaluateTimeout");
+  });
+});

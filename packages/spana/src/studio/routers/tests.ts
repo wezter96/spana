@@ -190,6 +190,15 @@ export function buildDeviceSelectionArgs(
     return [];
   }
 
+  for (const device of devices) {
+    if (
+      device.deviceId !== undefined &&
+      (device.deviceId.trim() === "" || device.deviceId.includes(","))
+    ) {
+      throw new Error("deviceId must not be empty or contain commas");
+    }
+  }
+
   const selectedPlatforms = new Set(devices.map((device) => device.platform));
   const explicitlyTargeted = devices.filter(
     (device): device is { platform: Platform; deviceId: string } => Boolean(device.deviceId),

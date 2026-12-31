@@ -63,6 +63,32 @@ describe("step matcher", () => {
     expect(result?.args).toEqual([1]);
   });
 
+  test("stateful regex flags do not alternate repeated matches", () => {
+    Given(/^I have (\d+) items?$/g, async () => {});
+    const matcher = createStepMatcher(globalRegistry.getSteps());
+
+    expect(matcher.match("I have 1 item")?.args).toEqual([1]);
+    expect(matcher.match("I have 2 items")?.args).toEqual([2]);
+    expect(matcher.match("I have 3 items")?.args).toEqual([3]);
+  });
+
+  test("sticky regex flags do not alternate repeated matches", () => {
+    Given(/^I have (\d+) items?$/y, async () => {});
+    const matcher = createStepMatcher(globalRegistry.getSteps());
+
+    expect(matcher.match("I have 1 item")?.args).toEqual([1]);
+    expect(matcher.match("I have 2 items")?.args).toEqual([2]);
+  });
+
+  test("sticky regex anchoring is preserved without carrying lastIndex", () => {
+    Given(/have (\d+) items?/y, async () => {});
+    const matcher = createStepMatcher(globalRegistry.getSteps());
+
+    expect(matcher.match("I have 1 item")).toBeUndefined();
+    expect(matcher.match("have 2 items")?.args).toEqual([2]);
+    expect(matcher.match("have 3 items")?.args).toEqual([3]);
+  });
+
   test("returns undefined for no match", () => {
     Given("a user exists", async () => {});
     const matcher = createStepMatcher(globalRegistry.getSteps());
@@ -75,7 +101,9 @@ describe("step matcher", () => {
     Given("I have {float} items", async () => {});
     const matcher = createStepMatcher(globalRegistry.getSteps());
 
-    expect(() => matcher.match("I have 5 items")).toThrow("Ambiguous step definition");
+    expect(() => matcher.match("I have 5 items")).toThrow(
+      'Ambiguous step definition for "I have 5 items". Matches:\n  "I have {int} items"\n  "I have {float} items"',
+    );
   });
 
   test("handles multiple parameters", () => {

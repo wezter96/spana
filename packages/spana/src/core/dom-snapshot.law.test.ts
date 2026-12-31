@@ -236,6 +236,7 @@ test("entity decoding, controls, and quoting decide script URLs exactly", () => 
 test("alphabetic tag starts and HTML whitespace forms control attribute scanning", () => {
   exactSanitizerCases([
     ["<zap onclick=x>t</zap>", "<zap data-spana-blocked-onclick=x>t</zap>"],
+    ["<Zap onclick=x>t</Zap>", "<Zap data-spana-blocked-onclick=x>t</Zap>"],
     ["<A onclick=x>t</A>", "<A data-spana-blocked-onclick=x>t</A>"],
     ["<{cript onclick=x>", "<{cript onclick=x>"],
     ["<1script onclick=x>", "<1script onclick=x>"],
@@ -354,7 +355,10 @@ test("parseDomSnapshots drops malformed metadata and treats non-string html as t
     ["bad-scroll", { scroll: { x: 0, y: Infinity } }],
     ["no-bytes", { bytes: undefined }],
     ["nan-bytes", { bytes: Number.NaN }],
+    ["negative-bytes", { bytes: -1 }],
+    ["fractional-bytes", { bytes: 1.5 }],
     ["no-time", { timestampMs: undefined }],
+    ["negative-time", { timestampMs: -1 }],
     ["bad-url", { url: 7 }],
     ["bad-title", { title: null }],
   ] as const) {
@@ -371,6 +375,8 @@ test("parseDomSnapshots drops malformed metadata and treats non-string html as t
   expect(parsed.get("nulled")?.truncated).toBe(true);
   expect(parsed.get("numeric")?.truncated).toBe(true);
   expect(parsed.get("good")?.html).toBe("<p>x</p>");
+  const zero = parseDomSnapshots({ zero: { ...good, bytes: 0, timestampMs: 0 } });
+  expect(zero.get("zero")).toMatchObject({ bytes: 0, timestampMs: 0 });
 });
 
 test("store byte caps are inclusive exactly at the per-snapshot and total limits", () => {
@@ -425,9 +431,12 @@ test("base URI insertion is protocol-gated and head-aware", () => {
 });
 
 test("snapshot ids keep both 32-bit hash lanes padded to hexadecimal bytes", () => {
-  const store = createDomSnapshotStore();
-  const id = store.add(rawSnapshot("<p>14</p>", { baseURI: undefined }), 1).id;
-  expect(id).toBe("0c8903c1309083fa");
+  const firstStore = createDomSnapshotStore();
+  const firstId = firstStore.add(rawSnapshot("<p>14</p>", { baseURI: undefined }), 1).id;
+  expect(firstId).toBe("0c8903c1309083fa");
+  const secondStore = createDomSnapshotStore();
+  const secondId = secondStore.add(rawSnapshot("<p>15</p>", { baseURI: undefined }), 1).id;
+  expect(secondId).toBe("dd0bb82e0be0f147");
 });
 
 test("a non-string baseURI is ignored without changing the snapshot", () => {
@@ -461,4 +470,40 @@ test("a truncated snapshot does not consume the total storage budget", () => {
   expect(
     store.add(rawSnapshot(markup.replace("x", "y"), { baseURI: undefined }), 2).id,
   ).toBeDefined();
+});
+
+test("base insertion respects quoted greater-than signs in head attributes", () => {
+  const store = createDomSnapshotStore();
+  const body = '<html><head data-x="a>b"></head><body>x</body></html>';
+  const id = store.add(rawSnapshot(body, { baseURI: "https://app.test/" }), 1).id ?? "";
+  expect(store.snapshots[id]?.html).toBe(
+    '<html><head data-x="a>b"><base href="https://app.test/"></head><body>x</body></html>',
+  );
+});
+
+test("store drops negative byte and clock metadata instead of storing corrupt entries", () => {
+  for (const mutation of [{ bytes: -1 }, { bytes: 1.5 }, { timestampMs: -1 }]) {
+    const store = createDomSnapshotStore();
+    const raw = { ...rawSnapshot(undefined), ...mutation };
+    expect(store.add(raw, mutation.timestampMs ?? 1)).toEqual({});
+    expect(Object.keys(store.snapshots)).toEqual([]);
+  }
+});
+
+test("truncated snapshot ids include their byte sizes", () => {
+  const store = createDomSnapshotStore();
+  const first = store.add({ ...rawSnapshot(undefined), bytes: 10 }, 1).id;
+  const second = store.add({ ...rawSnapshot(undefined), bytes: 11 }, 2).id;
+  expect(first).toBeDefined();
+  expect(second).toBeDefined();
+  expect(first).not.toBe(second);
+  expect(store.snapshots[first ?? ""]?.bytes).toBe(10);
+  expect(store.snapshots[second ?? ""]?.bytes).toBe(11);
+});
+
+test("an unclosed head opener uses the no-head base fallback", () => {
+  const store = createDomSnapshotStore();
+  const body = '<head data-x="unclosed';
+  const id = store.add(rawSnapshot(body, { baseURI: "https://app.test/" }), 1).id ?? "";
+  expect(store.snapshots[id]?.html).toBe(`<base href="https://app.test/">${body}`);
 });

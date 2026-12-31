@@ -49,8 +49,8 @@ function decodeXmlEntities(value: string): string {
         const cp = entity.startsWith("#x")
           ? Number.parseInt(entity.slice(2), 16)
           : Number.parseInt(entity.slice(1), 10);
-        // Above U+10FFFF String.fromCodePoint throws: keep the text as-is.
-        return cp <= 0x10ffff ? String.fromCodePoint(cp) : match;
+        // Above U+10FFFF String.fromCodePoint throws, and surrogate code points are not scalar values.
+        return cp <= 0x10ffff && (cp < 0xd800 || cp > 0xdfff) ? String.fromCodePoint(cp) : match;
       }
     }
   });
@@ -95,7 +95,7 @@ export function parseAttributes(tagContent: string): ParsedAttr {
   const attrs = createNullProtoAttrs();
   const len = tagContent.length;
   let i = 0;
-  // Equivalent to scanning /([\w-]+)="([^"]*)"/g without per-call RegExp allocation.
+  // Equivalent to scanning key="value" or key='value' pairs without per-call RegExp allocation.
   while (i < len) {
     // Find start of a [\w-]+ token
     if (!isAttrNameCode(tagContent.charCodeAt(i))) {
@@ -105,10 +105,11 @@ export function parseAttributes(tagContent: string): ParsedAttr {
     const nameStart = i;
     i++;
     while (i < len && isAttrNameCode(tagContent.charCodeAt(i))) i++;
-    if (i + 1 < len && tagContent.charCodeAt(i) === 61 && tagContent.charCodeAt(i + 1) === 34) {
-      // Matched key="
+    const quoteCode = tagContent.charCodeAt(i + 1);
+    if (i + 1 < len && tagContent.charCodeAt(i) === 61 && (quoteCode === 34 || quoteCode === 39)) {
+      // Matched key=' or key="
       const valStart = i + 2;
-      const valEnd = tagContent.indexOf('"', valStart);
+      const valEnd = tagContent.indexOf(String.fromCharCode(quoteCode), valStart);
       if (valEnd === -1) break;
       const key = tagContent.slice(nameStart, i);
       const rawVal = tagContent.slice(valStart, valEnd);
@@ -141,6 +142,26 @@ function skipPastClose(c: XmlCursor): boolean {
   }
   c.pos = close + 1;
   return true;
+}
+
+function skipSpecialTag(c: XmlCursor, tagStart: number): void {
+  if (c.xml.charCodeAt(tagStart + 1) === 63 /* '?' */) {
+    const close = c.xml.indexOf("?>", tagStart + 2);
+    c.pos = close === -1 ? c.len : close + 2;
+    return;
+  }
+  if (c.xml.startsWith("!--", tagStart + 1)) {
+    const close = c.xml.indexOf("-->", tagStart + 4);
+    c.pos = close === -1 ? c.len : close + 3;
+    return;
+  }
+  if (c.xml.startsWith("![CDATA[", tagStart + 1)) {
+    const close = c.xml.indexOf("]]>", tagStart + 9);
+    c.pos = close === -1 ? c.len : close + 3;
+    return;
+  }
+  c.pos = tagStart + 1;
+  skipPastClose(c);
 }
 
 function readTagName(c: XmlCursor): string {
@@ -198,8 +219,12 @@ function scanNodeStart(c: XmlCursor): NodeStart | null {
   if (c.pos >= c.len) return null;
 
   const first = c.xml.charCodeAt(c.pos);
-  // Skip XML declaration, comments, processing instructions ('?' = 63, '!' = 33), or closing tag ('/' = 47)
-  if (first === 63 || first === 33 || first === 47) {
+  // Skip XML declarations, comments, CDATA, processing instructions, or closing tags.
+  if (first === 63 || first === 33) {
+    skipSpecialTag(c, c.pos - 1);
+    return null;
+  }
+  if (first === 47) {
     skipPastClose(c);
     return null;
   }
@@ -267,10 +292,9 @@ function stepTopLevel(
     skipPastClose(c);
     return false;
   }
-  if (peekName === wrapperTag || peekName.startsWith("?") || peekName.startsWith("!")) {
+  if (peekName === wrapperTag) {
     return skipPastClose(c);
   }
-
   const node = parseNode(c);
   if (node !== null) {
     roots.push(node);

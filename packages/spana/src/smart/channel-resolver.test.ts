@@ -13,6 +13,7 @@ import {
   resolveElementAcrossChannels,
 } from "./channel-resolver.js";
 import { createCoordinator } from "./coordinator.js";
+import { rejectionOf } from "../testing/rejection-of.js";
 import { analyzeStepQuality } from "../report/selector-guardrails.js";
 
 /**
@@ -472,5 +473,137 @@ describe("Channel-hiding resolver & coordinate conversion", () => {
     await runEffectPromise(coord.tap({ testID: "hero-cta" }));
     expect(fake.dumps).toBe(0);
     expect(fake.taps[0]).toEqual({ x: 180, y: 222 });
+  });
+
+  test("invalid DOM selector errors fail instead of falling back to native", async () => {
+    const screen = { xml: IOS_SF_SAFARI_OAUTH_SHEET_XML };
+    const domChannel = createStubDomChannel({});
+    domChannel.query = async () => {
+      throw new Error("Invalid CSS selector: ##broken");
+    };
+    const fake = createFakeDriver(screen, domChannel);
+    const diagnostics: { lastDomError?: string } = {};
+
+    const message = await rejectionOf(
+      runEffectPromise(
+        resolveElementAcrossChannels(
+          fake.driver,
+          { testID: "broken" },
+          parseIOSHierarchy,
+          undefined,
+          {
+            platform: "ios",
+            diagnostics,
+          },
+        ),
+      ),
+    );
+
+    expect(message).toBe("Invalid CSS selector: ##broken");
+    expect(diagnostics.lastDomError).toBe(
+      "DOM channel query failed: Invalid CSS selector: ##broken",
+    );
+    expect(fake.dumps).toBe(0);
+  });
+
+  test("disconnected non-DOM selectors go straight to native without lazy connect", async () => {
+    const screen = { xml: IOS_SF_SAFARI_OAUTH_SHEET_XML };
+    const base = createStubDomChannel({}, { connected: false });
+    let connects = 0;
+    const domChannel: DomChannel = {
+      ...base,
+      connect: async () => {
+        connects += 1;
+        await base.connect();
+      },
+    };
+    const fake = createFakeDriver(screen, domChannel);
+
+    const resolved = await runEffectPromise(
+      resolveElementAcrossChannels(
+        fake.driver,
+        { text: "Continue" },
+        parseIOSHierarchy,
+        undefined,
+        {
+          platform: "ios",
+        },
+      ),
+    );
+
+    expect(resolved?.channel).toBe("native");
+    expect(connects).toBe(0);
+    expect(base.queryCount).toBe(0);
+  });
+
+  test("a corrupt only WebView frame fails instead of tapping at a zero origin", async () => {
+    const screen = { xml: "unused" };
+    const domChannel = createStubDomChannel({
+      "sign-in": [
+        {
+          id: "sign-in",
+          rect: { x: 24, y: 300, width: 342, height: 48 },
+          scrollX: 0,
+          scrollY: 0,
+          devicePixelRatio: 3,
+          viewportWidth: 390,
+          viewportHeight: 751,
+          visible: true,
+          enabled: true,
+          clickable: true,
+        },
+      ],
+    });
+    const fake = createFakeDriver(screen, domChannel);
+    const corruptRoot = {
+      bounds: { x: 0, y: 0, width: 390, height: 844 },
+      children: [
+        {
+          bounds: { x: Number.NaN, y: 59, width: 390, height: 751 },
+          children: [],
+          visible: true,
+          elementType: "XCUIElementTypeWebView",
+        },
+      ],
+    };
+
+    const message = await rejectionOf(
+      runEffectPromise(
+        resolveElementAcrossChannels(
+          fake.driver,
+          { testID: "sign-in" },
+          () => corruptRoot,
+          undefined,
+          {
+            forAction: true,
+            platform: "ios",
+          },
+        ),
+      ),
+    );
+
+    expect(message).toContain("corrupt WebView frame");
+  });
+
+  test("an answered empty web DOM query is a definitive miss with zero native dumps", async () => {
+    const screen = { xml: "<xml />" };
+    const domChannel = createStubDomChannel({});
+    const fake = createFakeDriver(screen, domChannel);
+
+    const resolved = await runEffectPromise(
+      resolveElementAcrossChannels(
+        fake.driver,
+        { testID: "missing" },
+        parseIOSHierarchy,
+        undefined,
+        {
+          platform: "web",
+        },
+      ),
+    );
+
+    expect(resolved).toBeUndefined();
+    expect(domChannel.queryCount).toBe(1);
+    expect(fake.dumps).toBe(0);
   });
 });

@@ -144,7 +144,7 @@ describe("Android WebView socket and PID parsing", () => {
       return "123abc 1e2 -4 0 999999999999999999999999 42 777\n";
     });
     expect(pids).toEqual([42, 777]);
-    expect(calls).toEqual(["-s emulator-5554 shell pidof com.acme.app"]);
+    expect(calls).toEqual(["-s emulator-5554 shell pidof 'com.acme.app'"]);
     expect(
       resolveAndroidPackagePids("emulator-5554", "com.acme.app", () => {
         throw new Error("adb offline");
@@ -170,7 +170,7 @@ describe("AndroidWebViewCdpChannel error paths and network routing", () => {
     const { channel, adbCalls } = createHarness();
     expect(
       await rejectionOf(channel.mockNetwork("**/api", { body: "raw", json: { ok: true } })),
-    ).toBe("mockNetwork() response cannot include both body and json.");
+    ).toBe("mockNetwork() response cannot include multiple body forms.");
     expect(adbCalls).toEqual([]);
   });
 

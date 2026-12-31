@@ -22,7 +22,9 @@ describe("whenObj", () => {
 
 describe("ifDefined", () => {
   test("builds only for undefined semantics, preserving null and falsy defined values", () => {
-    expect(ifDefined(undefined, (value: string | null | number) => ({ value }))).toEqual({});
+    const undefinedResult = ifDefined(undefined, (value: string | null | number) => ({ value }));
+    expect(undefinedResult).toEqual({});
+    expect(Object.keys(undefinedResult)).toEqual([]);
     expect(ifDefined(null, (value: string | null | number) => ({ value }))).toEqual({
       value: null,
     });

@@ -30,6 +30,7 @@ import {
   type DomWaitForMatchResult,
   type DomWaitForSelectorOptions,
 } from "./dom-channel.js";
+import { serializeEvaluateArg } from "./dom-channel-serialize.js";
 
 interface BidiWebSocketEvent {
   readonly data?: unknown;
@@ -170,6 +171,14 @@ function deserializeBidiObjectPairs(entries: readonly Schema.Json[]): BidiRemote
   return out;
 }
 
+function deserializeBidiNumber(value: Schema.Json | undefined): BidiRemotePlainValue {
+  if (value === "NaN") return Number.NaN;
+  if (value === "Infinity") return Number.POSITIVE_INFINITY;
+  if (value === "-Infinity") return Number.NEGATIVE_INFINITY;
+  if (value === "-0") return -0;
+  return jsonToPlainValue(value);
+}
+
 function deserializeBidiPrimitive(
   type: string,
   value: Schema.Json | undefined,
@@ -181,6 +190,8 @@ function deserializeBidiPrimitive(
       return null;
     case "bigint":
       return deserializeBidiBigInt(value);
+    case "number":
+      return deserializeBidiNumber(value);
     default:
       return jsonToPlainValue(value);
   }
@@ -240,12 +251,16 @@ export class WebDriverBidiClient {
   private pending = new Map<number, PendingCommand>();
   private eventListeners = new Map<string, Set<(params: BidiJsonObject) => void>>();
   private activeContextId: string | undefined;
+  private connectInFlight: Promise<void> | undefined;
 
   constructor(options: WebDriverBidiClientOptions) {
     this.webSocketUrl = options.webSocketUrl;
     this.activeContextId = options.contextId;
     this.skipAutoContext = options.skipAutoContext ?? false;
     this.commandTimeoutMs = options.commandTimeoutMs ?? 15_000;
+    if (!Number.isFinite(this.commandTimeoutMs) || this.commandTimeoutMs < 0) {
+      throw new RangeError("WebDriver BiDi commandTimeoutMs must be a finite non-negative number");
+    }
     this.createWebSocket = options.createWebSocket ?? ((url) => new WebSocket(url));
   }
 
@@ -261,8 +276,15 @@ export class WebDriverBidiClient {
     return this.ws !== null && this.ws.readyState === 1;
   }
 
-  async connect(): Promise<void> {
-    if (this.isConnected()) return;
+  connect(): Promise<void> {
+    if (this.isConnected()) return Promise.resolve();
+    this.connectInFlight ??= this.connectOnce().finally(() => {
+      this.connectInFlight = undefined;
+    });
+    return this.connectInFlight;
+  }
+
+  private async connectOnce(): Promise<void> {
     await new Promise<void>((resolve, reject) => {
       const ws = this.createWebSocket(this.webSocketUrl);
       this.ws = ws;
@@ -278,6 +300,7 @@ export class WebDriverBidiClient {
         done(new Error(`BiDi WebSocket error: ${stringifyEventField(ev, "message")}`)),
       );
       ws.addEventListener("close", () => {
+        done(new Error("WebDriver BiDi WebSocket closed before connect"));
         for (const [, p] of this.pending) {
           clearTimeout(p.timer);
           p.reject(new Error("WebDriver BiDi WebSocket closed"));
@@ -572,6 +595,13 @@ function sleepMs(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+function validDomTimeoutMs(value: number, name: string): number {
+  if (!Number.isFinite(value) || value < 0) {
+    throw new RangeError(`${name} must be a finite non-negative number`);
+  }
+  return value;
+}
+
 export class BidiDomChannel implements DomChannel {
   readonly kind = "bidi" as const;
   readonly client: WebDriverBidiClient;
@@ -766,13 +796,16 @@ export class BidiDomChannel implements DomChannel {
     if (typeof script === "string") {
       return this.client.evaluate<T>(script, true);
     }
-    const serializedArgs = args.map((a) => JSON.stringify(a)).join(", ");
+    const serializedArgs = args.map((a) => serializeEvaluateArg(a)).join(", ");
     return this.client.evaluate<T>(`(${script.toString()})(${serializedArgs})`, true);
   }
 
   async waitForIdle(options?: DomIdleOptions): Promise<void> {
     const quietMs = 150;
-    const timeoutMs = Math.max(50, options?.timeout ?? 5000);
+    const timeoutMs = Math.max(
+      50,
+      validDomTimeoutMs(options?.timeout ?? 5000, "Bidi waitForIdle timeout"),
+    );
     await this.client.evaluate(
       `new Promise((resolve) => {
         const native = ${PAGE_NATIVE};
@@ -832,7 +865,7 @@ export class BidiDomChannel implements DomChannel {
   }
 
   async fillDom(selector: Selector, value: string, options?: DomFillOptions): Promise<boolean> {
-    const timeoutMs = options?.timeoutMs ?? 5000;
+    const timeoutMs = validDomTimeoutMs(options?.timeoutMs ?? 5000, "Bidi fillDom timeoutMs");
     return this.runInCrossOriginFrameWithRetry(
       selector,
       timeoutMs,
@@ -850,7 +883,10 @@ export class BidiDomChannel implements DomChannel {
     selector: Selector,
     options?: DomWaitForSelectorOptions,
   ): Promise<DomElementMatch[]> {
-    const timeoutMs = options?.timeoutMs ?? 5000;
+    const timeoutMs = validDomTimeoutMs(
+      options?.timeoutMs ?? 5000,
+      "Bidi waitForSelector timeoutMs",
+    );
     return this.runInCrossOriginFrameWithRetry(
       selector,
       timeoutMs,
@@ -886,7 +922,7 @@ export class BidiDomChannel implements DomChannel {
   }
 
   async waitForHidden(selector: Selector, options?: DomWaitForHiddenOptions): Promise<boolean> {
-    const timeoutMs = options?.timeoutMs ?? 5000;
+    const timeoutMs = validDomTimeoutMs(options?.timeoutMs ?? 5000, "Bidi waitForHidden timeoutMs");
     return this.runInCrossOriginFrameWithRetry(
       selector,
       timeoutMs,
@@ -904,7 +940,7 @@ export class BidiDomChannel implements DomChannel {
     selector: Selector,
     options: DomWaitForMatchOptions,
   ): Promise<DomWaitForMatchResult> {
-    const timeoutMs = options.timeoutMs ?? 5000;
+    const timeoutMs = validDomTimeoutMs(options.timeoutMs ?? 5000, "Bidi waitForMatch timeoutMs");
     return this.runInCrossOriginFrameWithRetry(
       selector,
       timeoutMs,

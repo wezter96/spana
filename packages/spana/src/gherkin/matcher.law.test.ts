@@ -88,4 +88,20 @@ describe("step matcher laws", () => {
     expect(match.match("frozen solid")?.args).toEqual(["solid"]);
     expect(handlers).toEqual([]);
   });
+
+  test("stateful regex flags never make matching depend on call order", () => {
+    fc.assert(
+      fc.property(
+        fc.array(fc.integer({ min: 0, max: 99 }), { minLength: 2, maxLength: 12 }),
+        fc.constantFrom("g", "y", "gy"),
+        (values, statefulFlags) => {
+          const match = matcher(new RegExp("^I have (\\d+) items?$", statefulFlags));
+          for (const value of values) {
+            const suffix = value === 1 ? "item" : "items";
+            expect(match.match(`I have ${value} ${suffix}`)?.args).toEqual([value]);
+          }
+        },
+      ),
+    );
+  });
 });

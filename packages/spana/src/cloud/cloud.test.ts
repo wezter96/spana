@@ -48,6 +48,12 @@ beforeAll(async () => {
       } else if (req.url === "/err") {
         res.writeHead(400, { "content-type": "application/json" });
         res.end(JSON.stringify({ message: "bad upload" }));
+      } else if (req.url === "/error-field") {
+        res.writeHead(400, { "content-type": "application/json" });
+        res.end(JSON.stringify({ error: "bad error field" }));
+      } else if (req.url === "/empty-error") {
+        res.writeHead(400, { "content-type": "application/json" });
+        res.end(JSON.stringify({}));
       } else {
         res.writeHead(500, { "content-type": "text/plain" });
         res.end("not json");
@@ -87,6 +93,50 @@ describe("cloud common helpers", () => {
     expect(hasConfig({})).toBe(false);
     expect(hasConfig({ key: false })).toBe(true);
     expect(hasConfig(undefined)).toBe(false);
+  });
+
+  test("rejects cyclic option values and traverses deep option trees iteratively", () => {
+    const cyclic: Record<string, unknown> = {};
+    cyclic["self"] = cyclic;
+    expect(() => readOptionRecord({ cyclic }, "test:options")).toThrow(
+      "test:options must be an object.",
+    );
+
+    const deep: Record<string, unknown> = {};
+    let cursor = deep;
+    for (let index = 0; index < 10_000; index += 1) {
+      const next: Record<string, unknown> = {};
+      cursor["next"] = next;
+      cursor = next;
+    }
+    cursor["leaf"] = true;
+    const deepRecord = { deep };
+    expect(Object.is(readOptionRecord(deepRecord, "test:options"), deepRecord)).toBe(true);
+
+    const shared = { value: [1, "two"] };
+    expect(readOptionRecord({ first: shared, second: shared }, "test:options")).toEqual({
+      first: shared,
+      second: shared,
+    });
+    const cyclicArray: unknown[] = [];
+    cyclicArray.push(cyclicArray);
+    expect(() => readOptionRecord({ cyclicArray }, "test:options")).toThrow(
+      "test:options must be an object.",
+    );
+    expect(() => readOptionRecord({ nested: { invalid: () => true } }, "test:options")).toThrow(
+      "test:options must be an object.",
+    );
+    expect(() => readOptionRecord({ date: new Date(0) }, "test:options")).toThrow(
+      "test:options must be an object.",
+    );
+    expect(() => readOptionRecord(new Date(0), "test:options")).toThrow(
+      "test:options must be an object.",
+    );
+    for (const nonFinite of [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY]) {
+      expect(() => readOptionRecord({ nonFinite }, "test:options")).toThrow(
+        "test:options must be an object.",
+      );
+    }
   });
 
   test("parses percent-encoded Appium credentials exactly and requires both parts", () => {
@@ -146,6 +196,69 @@ describe("cloud common helpers", () => {
         }),
       ),
     ).toBe("Upload request returned invalid JSON: not json");
+    expect(
+      await rejectionOf(
+        uploadMultipartJson({
+          url: `${uploadUrl}/error-field`,
+          auth: "Basic auth",
+          fileField: "file",
+          filePath: uploadFilePath,
+        }),
+      ),
+    ).toBe("Upload request failed with 400: bad error field");
+    expect(
+      await rejectionOf(
+        uploadMultipartJson({
+          url: `${uploadUrl}/empty-error`,
+          auth: "Basic auth",
+          fileField: "file",
+          filePath: uploadFilePath,
+        }),
+      ),
+    ).toBe("Upload request failed with 400: {}");
+  });
+
+  test("rejects managed process spawn and premature-exit failures with exact diagnostics", async () => {
+    expect(
+      await rejectionOf(
+        startManagedProcess({
+          label: "missing daemon",
+          command: "/definitely/missing/spana-cloud-daemon",
+          args: [],
+          readyWhen: ["ready"],
+        }),
+      ),
+    ).toContain("Failed to start missing daemon:");
+
+    expect(
+      await rejectionOf(
+        startManagedProcess({
+          label: "exiting daemon",
+          command: process.execPath,
+          args: ["-e", 'console.error("startup boom"); process.exit(7)'],
+          readyWhen: ["ready"],
+        }),
+      ),
+    ).toBe("exiting daemon exited before it became ready (code=7, signal=null).\nstartup boom");
+  });
+
+  test("isolates stateful regular-expression readiness matchers across process starts", async () => {
+    const readyMatcher = /ready/g;
+    const firstStop = await startManagedProcess({
+      label: "first regex daemon",
+      command: process.execPath,
+      args: ["-e", 'console.log("ready"); setInterval(() => {}, 1000)'],
+      readyWhen: [readyMatcher],
+    });
+    await firstStop();
+    const secondStop = await startManagedProcess({
+      label: "second regex daemon",
+      command: process.execPath,
+      args: ["-e", 'console.log("ready"); setInterval(() => {}, 1000)'],
+      readyWhen: [readyMatcher],
+    });
+    await secondStop();
+    expect(readyMatcher.lastIndex).toBe(0);
   });
 
   test("starts a managed process only after its readiness output and stops it cleanly", async () => {

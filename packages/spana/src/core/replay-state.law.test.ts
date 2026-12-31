@@ -92,3 +92,70 @@ test("checkReplayEnd fails with its contract message when no recorded control ap
   );
   expect(error).toBe("Replay did not produce a recorded control change");
 });
+
+test("the page probe is privacy-preserving and reads the SPA route shape", async () => {
+  let source = "";
+  const probe = uncheckedCast<PromiseApp>({
+    evaluate: async (script: unknown) => {
+      source = String(script);
+      return { route: "/x", controls: [] };
+    },
+    url: async () => "",
+  });
+  await readReplayState(probe, upper);
+  expect(source.length).toBeGreaterThan(100);
+  expect(source).toContain('location.pathname + location.hash.split("?")[0]');
+  expect(source).toContain("button,a,input,textarea,select,[role],[data-testid]");
+  expect(source).not.toContain(".value");
+});
+
+test("valid controls are hashed in order for arbitrary string payloads", async () => {
+  await fc.assert(
+    fc.asyncProperty(
+      fc.array(fc.oneof(fc.string(), fc.integer(), fc.constant(null))),
+      async (controls) => {
+        const state = await readReplayState(app({ route: "/", controls }), upper);
+        expect(state.controls).toEqual(
+          controls.flatMap((value) => (typeof value === "string" ? [hash(upper(value))] : [])),
+        );
+      },
+    ),
+  );
+});
+
+test("a configured zero-length verification window performs no reads", async () => {
+  let reads = 0;
+  const error = await rejectionOf(
+    checkReplayEnd(
+      async () => {
+        reads++;
+        return { controls: [] };
+      },
+      { controls: [] },
+      ["after"],
+      -1500,
+    ),
+  );
+  expect(error).toBe("Replay did not produce a recorded control change");
+  expect(reads).toBe(0);
+});
+
+test("aborted replay verification propagates interruption instead of the stale-replay contract", async () => {
+  const controller = new AbortController();
+  controller.abort();
+  let reads = 0;
+  const error = await rejectionOf(
+    checkReplayEnd(
+      async () => {
+        reads++;
+        return { controls: [] };
+      },
+      { controls: [] },
+      ["after"],
+      -1480,
+      controller.signal,
+    ),
+  );
+  expect(error).toContain("interrupted");
+  expect(reads).toBeLessThanOrEqual(1);
+});

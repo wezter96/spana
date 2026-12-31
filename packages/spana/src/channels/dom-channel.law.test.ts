@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import fc from "fast-check";
 import vm from "node:vm";
+import { isRecord } from "../core/type-guards.js";
 import { uncheckedCast } from "../core/unchecked-generic.js";
 import {
   buildDomFrameEvaluateScript,
@@ -270,6 +271,43 @@ describe("DOM channel serialization laws", () => {
     expect(serializeSelectorForDom(3)).toBe(3);
     expect(serializeSelectorForDom(() => 1)).toBeUndefined();
     expect(serializeSelectorForDom(["a", /x/y])).toEqual(["a", { __spanaRegex: "x", flags: "y" }]);
+  });
+
+  test("selector serialization contains cycles and preserves hostile proto keys as data", () => {
+    const cyclic: Record<string, unknown> = { text: "ready" };
+    cyclic["within"] = cyclic;
+    expect(() => serializeSelectorForDom(cyclic)).toThrow("cyclic selector composition");
+    expect(() => serializeSelectorForDom({ point: { x: Number.NaN, y: 0 } })).toThrow("finite");
+
+    const hostile: Record<string, unknown> = {};
+    Object.defineProperty(hostile, "__proto__", {
+      value: { testID: "payload" },
+      enumerable: true,
+      configurable: true,
+      writable: true,
+    });
+    const serialized = serializeSelectorForDom(hostile);
+    expect(Object.getOwnPropertyDescriptor(serialized ?? {}, "__proto__")?.value).toEqual({
+      testID: "payload",
+    });
+  });
+
+  test("deep selector chains serialize without recursive stack usage", () => {
+    const depth = 50_000;
+    let selector: Record<string, unknown> = { text: "leaf" };
+    for (let index = 0; index < depth; index++) {
+      selector = { within: selector };
+    }
+
+    const serialized = serializeSelectorForDom(selector);
+    let current: unknown = serialized;
+    let observedDepth = 0;
+    while (isRecord(current) && isRecord(current["within"])) {
+      observedDepth += 1;
+      current = current["within"];
+    }
+    expect(observedDepth).toBe(depth);
+    expect(isRecord(current) ? current["text"] : undefined).toBe("leaf");
   });
 
   test("DOM matches convert exactly to rounded element bounds and optional fields", () => {

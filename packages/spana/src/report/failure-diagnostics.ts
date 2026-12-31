@@ -112,20 +112,22 @@ function summarizeHierarchy(root: Schema.JsonObject): string {
   const limit = 24;
   let visited = 0;
 
-  const walk = (element: Schema.JsonObject, depth: number) => {
+  const stack: Array<{ element: Schema.JsonObject; depth: number }> = [{ element: root, depth: 0 }];
+  while (stack.length > 0) {
+    const current = stack.pop();
+    if (!current) break;
     visited += 1;
     if (lines.length < limit) {
-      lines.push(`${"  ".repeat(Math.min(depth, 6))}- ${describeElement(element)}`);
+      lines.push(`${"  ".repeat(Math.min(current.depth, 6))}- ${describeElement(current.element)}`);
     }
-    const children = element["children"];
+    const children = current.element["children"];
     if (Array.isArray(children)) {
-      for (const child of children) {
-        if (isJsonObject(child)) walk(child, depth + 1);
+      for (let index = children.length - 1; index >= 0; index--) {
+        const child = children[index];
+        if (isJsonObject(child)) stack.push({ element: child, depth: current.depth + 1 });
       }
     }
-  };
-
-  walk(root, 0);
+  }
 
   if (visited > limit) {
     lines.push(`... truncated ${visited - limit} more element(s)`);

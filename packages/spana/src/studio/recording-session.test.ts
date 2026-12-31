@@ -28,10 +28,14 @@ describe("RecordingSessionStore", () => {
       expect(session.id.length).toBeGreaterThan(0);
     });
 
-    it("assigns unique IDs to each session", () => {
+    it("assigns unique prefixed IDs with increasing counters to each session", () => {
       const a = store.start("android");
       const b = store.start("ios");
       expect(a.id).not.toBe(b.id);
+      expect(a.id).toMatch(/^session-\d+-\d+$/);
+      const aCounter = Number(a.id.split("-").at(-1));
+      const bCounter = Number(b.id.split("-").at(-1));
+      expect(bCounter).toBeGreaterThan(aCounter);
     });
 
     it("supports ios and web platforms", () => {
@@ -157,6 +161,10 @@ describe("RecordingSessionStore", () => {
       });
       const actions = expectDefined(store.get(session.id), "session").actions;
       expect(actions[0]?.id).not.toBe(actions[1]?.id);
+      expect(actions[0]?.id).toMatch(/^action-\d+-\d+$/);
+      const firstCounter = Number(actions[0]?.id.split("-").at(-1));
+      const secondCounter = Number(actions[1]?.id.split("-").at(-1));
+      expect(secondCounter).toBeGreaterThan(firstCounter);
     });
 
     it("returns undefined for unknown session", () => {
@@ -280,6 +288,34 @@ describe("RecordingSessionStore", () => {
       expect(result?.actions[2]?.id).toBe(a2.id);
     });
 
+    it("rejects partial and duplicate ordering IDs without dropping recorded actions", () => {
+      const session = store.start("android");
+      const a1 = expectDefined(
+        store.addAction(session.id, {
+          type: "tap",
+          selectorAlternatives: [],
+          params: {},
+          timestamp: 1,
+        }),
+        "a1",
+      );
+      const a2 = expectDefined(
+        store.addAction(session.id, {
+          type: "back",
+          selectorAlternatives: [],
+          params: {},
+          timestamp: 2,
+        }),
+        "a2",
+      );
+
+      expect(store.reorderActions(session.id, [a2.id])).toBeUndefined();
+      expect(store.get(session.id)?.actions.map((action) => action.id)).toEqual([a1.id, a2.id]);
+
+      expect(store.reorderActions(session.id, [a2.id, a2.id])).toBeUndefined();
+      expect(store.get(session.id)?.actions.map((action) => action.id)).toEqual([a1.id, a2.id]);
+    });
+
     it("returns undefined for unknown session", () => {
       expect(store.reorderActions("nonexistent", [])).toBeUndefined();
     });
@@ -339,9 +375,27 @@ describe("RecordingSessionStore", () => {
       expect(store.updateSelector("nonexistent", "action-id", "selector")).toBeUndefined();
     });
 
-    it("returns undefined for unknown action", () => {
+    it("returns undefined for unknown action without changing another action", () => {
       const session = store.start("android");
-      expect(store.updateSelector(session.id, "nonexistent-action", "selector")).toBeUndefined();
+      store.addAction(session.id, {
+        type: "tap",
+        selector: "first",
+        selectorAlternatives: [],
+        params: {},
+        timestamp: 1,
+      });
+      store.addAction(session.id, {
+        type: "back",
+        selector: "second",
+        selectorAlternatives: [],
+        params: {},
+        timestamp: 2,
+      });
+      expect(store.updateSelector(session.id, "nonexistent-action", "replacement")).toBeUndefined();
+      expect(store.get(session.id)?.actions.map((action) => action.selector)).toEqual([
+        "first",
+        "second",
+      ]);
     });
 
     it("returns the updated session", () => {

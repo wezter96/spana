@@ -17,16 +17,13 @@ interface SauceConnectState {
   generatedTunnelName: string | undefined;
 }
 
-function detectSauceRegion(hostname: string): string {
-  if (hostname.includes("eu-central")) {
-    return "eu-central";
-  }
+function detectSauceApiRegion(hostname: string): string {
+  const regional = /^ondemand\.([a-z]+-[a-z]+-\d+)\.saucelabs\.com$/.exec(hostname);
+  return regional?.[1] ?? "us-west-1";
+}
 
-  if (hostname.includes("us-east")) {
-    return "us-east";
-  }
-
-  return "us-west";
+function detectSauceConnectRegion(hostname: string): string {
+  return detectSauceApiRegion(hostname).replace(/-\d+$/, "");
 }
 
 function extractSauceAppId(
@@ -62,7 +59,7 @@ async function resolveSauceAppReference(
 
   const { url, username, password } = parseAppiumCredentials(appiumUrl, "Sauce Labs");
   const auth = `Basic ${Buffer.from(`${username}:${password}`).toString("base64")}`;
-  const region = detectSauceRegion(url.hostname);
+  const region = detectSauceApiRegion(url.hostname);
   const response = await uploadMultipartJson({
     url: `https://api.${region}.saucelabs.com/v1/storage/upload`,
     auth,
@@ -88,7 +85,7 @@ async function startSauceConnect(
   tunnelName: string,
 ): Promise<() => Promise<void>> {
   const { url, username, password } = parseAppiumCredentials(appiumUrl, "Sauce Labs");
-  const region = detectSauceRegion(url.hostname);
+  const region = detectSauceConnectRegion(url.hostname);
   const args = [
     "run",
     "--username",
@@ -201,7 +198,7 @@ export class SauceLabsProvider implements CloudProvider {
     const auth = Buffer.from(`${url.username}:${url.password}`).toString("base64");
     const sessionId = meta["sessionId"];
 
-    const region = url.hostname.includes("eu-central") ? "eu-central-1" : "us-west-1";
+    const region = detectSauceApiRegion(url.hostname);
 
     await fetch(`https://api.${region}.saucelabs.com/rest/v1/${url.username}/jobs/${sessionId}`, {
       method: "PUT",

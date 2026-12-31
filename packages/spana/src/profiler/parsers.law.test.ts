@@ -310,6 +310,143 @@ describe("parser survivor boundaries", () => {
   });
 });
 
+describe("profiler parser corruption boundaries", () => {
+  test("summarizeFrames drops corrupt durations and keeps huge finite values finite", () => {
+    expect(summarizeFrames([10, Number.NaN, Infinity, -1, 20], 100)).toEqual({
+      total: 2,
+      janky: 1,
+      jankPercent: 50,
+      fps: 20,
+      p50Ms: 10,
+      p90Ms: 20,
+      p95Ms: 20,
+      p99Ms: 20,
+    });
+    const huge = summarizeFrames([Number.MAX_VALUE], 1);
+    expect(huge.p50Ms).toBe(Number.MAX_VALUE);
+    expect(Number.isFinite(huge.p99Ms)).toBe(true);
+  });
+
+  test("meminfo rejects overflowing totals and accepts compact whitespace", () => {
+    expect(parseAndroidMemInfo(`TOTAL RSS: ${"9".repeat(400)}`)).toBeUndefined();
+    expect(parseAndroidMemInfo("TOTAL RSS:2048")).toEqual({ rssMb: 2 });
+    expect(parseAndroidMemInfo("TOTAL PSS:1536")).toEqual({ rssMb: 1.5 });
+  });
+
+  test("gfx summaries accept compact numeric lines", () => {
+    expect(
+      parseAndroidGfxInfoFramestats(
+        "Total frames rendered:2\nJanky frames:1\n50th percentile:10ms",
+      ),
+    ).toMatchObject({ total: 2, janky: 1, jankPercent: 50, p50Ms: 10 });
+  });
+
+  test("multiple framestats sections and first-position columns are parsed independently", () => {
+    const output = [
+      "noise",
+      "---PROFILEDATA---",
+      "FrameCompleted,Flags,IntendedVsync,",
+      "2000000,0,1000000,",
+      "---PROFILEDATA---",
+      "between",
+      "---PROFILEDATA---",
+      "Flags,IntendedVsync,FrameCompleted,\r",
+      "0,3000000,5000000,\r",
+      "---PROFILEDATA---",
+    ].join("\n");
+    expect(parseAndroidGfxInfoFramestats(output)).toMatchObject({
+      total: 2,
+      fps: 500,
+      p50Ms: 1,
+      p99Ms: 2,
+    });
+  });
+
+  test("backtrace aliases and referenced backtraces keep their first leaf", () => {
+    const row = (tag: string, weightMs: number, body: string) =>
+      `<row><weight>${weightMs * 1_000_000}</weight><${tag}>${body}</${tag}></row>`;
+    const xml = `<x><schema name="time-profile"/>
+      <backtrace id="9"><frame name="referenced"/><frame name="outer"/></backtrace>
+      ${row("tagged-backtrace", 3, '<frame name="tagged"/><frame name="tagged-outer"/>')}
+      ${row("kperf-bt", 2, '<frame name="kperf"/><frame name="kperf-outer"/>')}
+      <row><weight>1000000</weight><backtrace ref="9"/></row>
+    </x>`;
+    expect(parseXctraceExportXml(xml).cpu).toEqual({
+      totalCpuMs: 6,
+      topFunctions: [
+        { functionName: "tagged", selfTimeMs: 3, hitCount: 1 },
+        { functionName: "kperf", selfTimeMs: 2, hitCount: 1 },
+        { functionName: "referenced", selfTimeMs: 1, hitCount: 1 },
+      ],
+    });
+  });
+
+  test("rows without backtraces use an unknown leaf rather than crashing", () => {
+    const xml = '<x><schema name="time-profile"/><row><weight>1000000</weight></row></x>';
+    expect(parseXctraceExportXml(xml).cpu?.topFunctions).toEqual([
+      { functionName: "(unknown)", selfTimeMs: 1, hitCount: 1 },
+    ]);
+  });
+
+  test("hitch events cannot exceed the frame count and corrupt-only rows omit frame metrics", () => {
+    const frames = [
+      "<row><start-time>0</start-time><duration>10000000</duration></row>",
+      "<row><start-time>10000000</start-time><duration>10000000</duration></row>",
+      "<row><duration>10000000</duration></row>",
+    ].join("");
+    const hitches = [
+      "<row><duration>10000000</duration></row>",
+      "<row><duration>10000000</duration></row>",
+      "<row><duration>10000000</duration></row>",
+      "<row><duration>10000000</duration></row>",
+    ].join("");
+    const xml = `<x><schema name="hitches-lifetime-interval"/>${frames}<schema name="hitches-summary"/>${hitches}</x>`;
+    expect(parseXctraceExportXml(xml).frames).toMatchObject({
+      total: 2,
+      janky: 2,
+      jankPercent: 100,
+      fps: 100,
+    });
+    const corruptOnly = `<x><schema name="hitches-lifetime-interval"/><row><start-time>bad</start-time><duration>-1</duration></row><schema name="hitches-summary"/><row><duration>0</duration></row></x>`;
+    expect(parseXctraceExportXml(corruptOnly).frames).toBeUndefined();
+  });
+
+  test("invalid frame timestamps neither stretch span nor count as frame measurements", () => {
+    const frames = [
+      "<row><start-time>0</start-time><duration>10000000</duration></row>",
+      "<row><start-time>20000000</start-time><duration>10000000</duration></row>",
+      "<row><duration>10000000</duration></row>",
+      "<row><start-time>Infinity</start-time><duration>10000000</duration></row>",
+      "<row><start-time>bad</start-time><duration>10000000</duration></row>",
+    ].join("");
+    const xml = `<x><schema name="hitches-lifetime-interval"/>${frames}<schema name="hitches-summary"/><row><duration>0</duration></row><row><duration>30000000</duration></row></x>`;
+    expect(parseXctraceExportXml(xml).frames).toMatchObject({
+      total: 2,
+      janky: 1,
+      jankPercent: 50,
+      fps: 66.67,
+    });
+  });
+
+  test("hitch ratio attributes are accepted and supported tables suppress warnings", () => {
+    const hitches =
+      '<x><schema name="hitches-summary"/><row><duration>20000000</duration></row><hitch-time-ratio units="percent">0.25</hitch-time-ratio></x>';
+    const parsedHitches = parseXctraceExportXml(hitches);
+    expect(parsedHitches.frames?.hitchTimeRatio).toBe(0.25);
+    expect(parsedHitches.warnings).toBeUndefined();
+    const cpuOnly = '<x><schema name="time-profile"/><row><weight>1000000</weight></row></x>';
+    expect(parseXctraceExportXml(cpuOnly).warnings).toBeUndefined();
+  });
+
+  test("rows in unknown schemas stay inert before and after a supported table", () => {
+    const xml = `<x><schema name="unknown"/><row><weight>9000000</weight></row><schema name="time-profile"/><row><weight>1000000</weight><backtrace><frame name="leaf"/></backtrace></row><schema name="unknown"/><row><weight>9000000</weight></row></x>`;
+    expect(parseXctraceExportXml(xml).cpu).toEqual({
+      totalCpuMs: 1,
+      topFunctions: [{ functionName: "leaf", selfTimeMs: 1, hitCount: 1 }],
+    });
+  });
+});
+
 describe("Android profiler error-path contracts", () => {
   const execFor = (framestats: string, meminfo = "") => {
     return async (args: readonly string[]) => {

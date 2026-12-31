@@ -696,11 +696,11 @@ function restoreSanitizedIframes(html: string, depth = 0): string {
 function withBase(html: string, baseUri: string | undefined): string {
   if (!baseUri || !/^(?:https?|file):/i.test(baseUri)) return html;
   const tag = `<base href="${escapeAttr(baseUri)}">`;
-  const head = /<head(?:\s[^>]*)?>/i.exec(html);
-  if (head)
-    return (
-      html.slice(0, head.index + head[0].length) + tag + html.slice(head.index + head[0].length)
-    );
+  const head = /<head(?=[\t\n\f\r />])/i.exec(html);
+  if (head) {
+    const body = scanTagBody(html, head.index + 5);
+    if (body.closed) return html.slice(0, body.next) + tag + html.slice(body.next);
+  }
   return tag + html;
 }
 
@@ -754,6 +754,7 @@ function parseMeta(value: Record<string, unknown>): DomSnapshotMeta | undefined 
   const bytes = finite(value.bytes);
   const timestampMs = finite(value.timestampMs);
   if (!viewport || !scroll || bytes === undefined || timestampMs === undefined) return undefined;
+  if (!Number.isInteger(bytes) || bytes < 0 || timestampMs < 0) return undefined;
   if (typeof value.url !== "string" || typeof value.title !== "string") return undefined;
   return { bytes, url: value.url, title: value.title, viewport, scroll, timestampMs };
 }

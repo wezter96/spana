@@ -19,6 +19,124 @@ function makeElement(overrides: Partial<Element> = {}): Element {
 }
 
 describe("element-matcher", () => {
+  test("cyclic element trees terminate during flattening and action resolution", () => {
+    const cyclic = {
+      id: "cycle",
+      bounds: { x: 0, y: 0, width: 10, height: 10 },
+      children: [] as Element[],
+    };
+    const target: Element = {
+      id: "target",
+      text: "Target",
+      bounds: { x: 20, y: 0, width: 10, height: 10 },
+      clickable: true,
+      children: [],
+    };
+    const root: Element = {
+      id: "root",
+      bounds: { x: 0, y: 0, width: 100, height: 100 },
+      children: [cyclic, target],
+    };
+    cyclic.children = [root];
+
+    expect(flattenElements(root).map((element) => element.id)).toEqual(["root", "cycle", "target"]);
+    expect(findElement(root, { testID: "target" })).toBe(target);
+    expect(findActionElementExtended(root, { testID: "target" })).toBe(target);
+  });
+
+  test("accessible-name collection terminates for cyclic descendants", () => {
+    const button = {
+      attributes: { role: "button" },
+      bounds: { x: 0, y: 0, width: 100, height: 40 },
+      children: [] as Element[],
+    };
+    const label: Element = {
+      text: "Open",
+      bounds: { x: 0, y: 0, width: 50, height: 20 },
+      children: [button],
+    };
+    button.children = [label];
+
+    expect(matchesSelector(button, { role: "button", name: "Open" })).toBe(true);
+  });
+
+  test("unicode whitespace normalizes like ASCII whitespace", () => {
+    const element: Element = {
+      text: "Save\u2000\u3000now",
+      bounds: { x: 0, y: 0, width: 10, height: 10 },
+      children: [],
+    };
+    expect(matchesSelector(element, { text: "save now" })).toBe(true);
+  });
+
+  test("whitespace-only text selectors never match every label", () => {
+    const element: Element = {
+      text: "Save now",
+      bounds: { x: 0, y: 0, width: 10, height: 10 },
+      children: [],
+    };
+    for (const text of [" ", "\u3000", "\t\n"]) {
+      expect(matchesSelector(element, { text })).toBe(false);
+      expect(matchesSelector(element, { text, exact: true })).toBe(false);
+    }
+  });
+
+  test("cyclic descendant filters do not match the candidate itself", () => {
+    const candidate = {
+      id: "candidate",
+      elementType: "button",
+      bounds: { x: 0, y: 0, width: 10, height: 10 },
+      children: [] as Element[],
+    };
+    const child: Element = {
+      id: "child",
+      bounds: { x: 0, y: 0, width: 5, height: 5 },
+      children: [candidate],
+    };
+    candidate.children = [child];
+    const root: Element = {
+      id: "root",
+      bounds: { x: 0, y: 0, width: 20, height: 20 },
+      children: [candidate],
+    };
+
+    expect(findElement(root, { type: "button", has: { testID: "candidate" } })).toBeUndefined();
+    expect(findElement(root, { type: "button", hasNot: { testID: "candidate" } })).toBe(candidate);
+  });
+
+  test("blank shorthand descendant exclusions fail closed", () => {
+    const child: Element = {
+      text: "labeled",
+      bounds: { x: 0, y: 0, width: 5, height: 5 },
+      children: [],
+    };
+    const candidate: Element = {
+      elementType: "button",
+      bounds: { x: 0, y: 0, width: 10, height: 10 },
+      children: [child],
+    };
+    const root: Element = {
+      bounds: { x: 0, y: 0, width: 20, height: 20 },
+      children: [candidate],
+    };
+
+    expect(findElement(root, { type: "button", hasNot: "\u3000" })).toBeUndefined();
+    expect(findElement(root, { type: "button", hasNot: "" })).toBeUndefined();
+  });
+
+  test("non-finite bounds are not visible on-screen matches or point hit targets", () => {
+    for (const bounds of [
+      { x: Infinity, y: 0, width: 10, height: 10 },
+      { x: 0, y: Number.NaN, width: 10, height: 10 },
+      { x: 0, y: 0, width: Infinity, height: 10 },
+      { x: 0, y: 0, width: 10, height: Infinity },
+    ]) {
+      const element: Element = { id: "target", bounds, children: [] };
+      expect(findElement(element, { testID: "target" })).toBeUndefined();
+      expect(matchesSelector(element, { point: { x: 1, y: 1 } })).toBe(false);
+    }
+  });
+
   test("flattenElements returns a depth-first list", () => {
     const tree = makeElement({
       id: "root",
@@ -123,6 +241,13 @@ describe("element-matcher", () => {
 describe("formatSelector", () => {
   test("formats string selector", () => {
     expect(formatSelector("Login")).toBe('"Login"');
+  });
+
+  test("formats hostile selector strings as escaped data", () => {
+    expect(formatSelector('x"\ny')).toBe('"x\\"\\ny"');
+    expect(formatSelector({ testID: 'x"\ny' })).toBe('testID: "x\\"\\ny"');
+    expect(formatSelector({ role: 'button"\ny' })).toBe('role: "button\\"\\ny"');
+    expect(formatSelector({ css: '.x"\ny' })).toBe('css: ".x\\"\\ny"');
   });
 
   test("formats testID selector", () => {

@@ -280,20 +280,106 @@ interface SerializedDomObject {
  * Convert a `Selector` (which may contain RegExp values in `name`, `hasText`, `hasNotText`,
  * and nested `within` / `frame` selectors) into a JSON-safe payload for remote DOM evaluation.
  */
-function serializeSelectorObject(sel: object): SerializedDomValue {
-  if (Predicate.isRegExp(sel)) {
-    return { __spanaRegex: sel.source, flags: sel.flags };
-  }
-  if (Array.isArray(sel)) {
-    return sel.map((item) => serializeSelectorForDom(item));
-  }
-  const out: SerializedDomObject = {};
-  for (const [k, v] of Object.entries(sel)) {
-    if (v !== undefined) {
-      out[k] = serializeSelectorForDom(v);
+function serializeRegexForDom(sel: RegExp): SerializedDomObject {
+  return { __spanaRegex: sel.source, flags: sel.flags };
+}
+
+function defineSerializedKey(
+  target: SerializedDomObject,
+  key: string,
+  value: SerializedDomValue,
+): void {
+  Object.defineProperty(target, key, {
+    value,
+    enumerable: true,
+    configurable: true,
+    writable: true,
+  });
+}
+
+function serializeObjectGraph(rootValue: object): SerializedDomValue {
+  type Assign = (value: SerializedDomValue) => void;
+  type Task =
+    | { readonly type: "value"; readonly value: unknown; readonly assign: Assign }
+    | { readonly type: "close"; readonly value: object };
+
+  let root: SerializedDomValue = undefined;
+  const active = new Set<object>();
+  const tasks: Task[] = [
+    {
+      type: "value",
+      value: rootValue,
+      assign: (value) => {
+        root = value;
+      },
+    },
+  ];
+
+  while (tasks.length > 0) {
+    const task = tasks.pop();
+    if (!task) break;
+    if (task.type === "close") {
+      active.delete(task.value);
+      continue;
+    }
+
+    const value = task.value;
+    if (isSerializedDomPrimitive(value)) {
+      if (Predicate.isNumber(value) && !Number.isFinite(value)) {
+        throw new TypeError("selector numeric values must be finite");
+      }
+      task.assign(value);
+      continue;
+    }
+    if (Predicate.isRegExp(value)) {
+      task.assign(serializeRegexForDom(value));
+      continue;
+    }
+    if (typeof value !== "object" || value === null) {
+      task.assign(undefined);
+      continue;
+    }
+    if (active.has(value)) {
+      throw new TypeError("cyclic selector composition is not supported");
+    }
+
+    active.add(value);
+    if (Array.isArray(value)) {
+      const target: SerializedDomValue[] = [];
+      target.length = value.length;
+      task.assign(target);
+      tasks.push({ type: "close", value });
+      for (let index = value.length - 1; index >= 0; index--) {
+        const itemIndex = index;
+        if (!(itemIndex in value)) continue;
+        tasks.push({
+          type: "value",
+          value: value[itemIndex],
+          assign: (child) => {
+            target[itemIndex] = child;
+          },
+        });
+      }
+      continue;
+    }
+
+    const target: SerializedDomObject = {};
+    task.assign(target);
+    tasks.push({ type: "close", value });
+    const entries = Object.entries(value);
+    for (let index = entries.length - 1; index >= 0; index--) {
+      const entry = entries[index];
+      if (!entry || entry[1] === undefined) continue;
+      const [key, childValue] = entry;
+      tasks.push({
+        type: "value",
+        value: childValue,
+        assign: (child) => defineSerializedKey(target, key, child),
+      });
     }
   }
-  return out;
+
+  return root;
 }
 
 function isSerializedDomPrimitive(val: unknown): val is SerializedDomPrimitive {
@@ -307,7 +393,11 @@ function isSerializedDomPrimitive(val: unknown): val is SerializedDomPrimitive {
 }
 
 export function serializeSelectorForDom(sel: unknown): SerializedDomValue {
+  if (Predicate.isNumber(sel) && !Number.isFinite(sel)) {
+    throw new TypeError("selector numeric values must be finite");
+  }
   if (isSerializedDomPrimitive(sel)) return sel;
-  if (typeof sel === "object") return serializeSelectorObject(sel);
+  if (Predicate.isRegExp(sel)) return serializeRegexForDom(sel);
+  if (typeof sel === "object" && sel !== null) return serializeObjectGraph(sel);
   return undefined;
 }

@@ -94,18 +94,21 @@ function pushChildrenReversed(stack: Element[], children: readonly Element[] | u
 /** Flatten an element tree into a list (iterative DFS — avoids recursive spread allocation) */
 export function flattenElements(root: Element): Element[] {
   const result: Element[] = [];
+  const seen = new Set<Element>();
   const stack: Element[] = [root];
   while (stack.length > 0) {
     const node = stack.pop();
-    if (!node) continue;
+    if (!node || seen.has(node)) continue;
+    seen.add(node);
     result.push(node);
     pushChildrenReversed(stack, node.children);
   }
   return result;
 }
 
-const WS_RUN_RE = /[\s\u00a0\u202f]+/g;
-const NEEDS_WS_NORM_RE = /[\t\n\r\v\f\u00a0\u202f]|  |^ | $/;
+const WS_RUN_RE = /\s+/g;
+const NEEDS_WS_NORM_RE =
+  /[\t\n\r\v\f\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]|  |^ | $/;
 
 function normalizeWs(s: string): string {
   if (s.length === 0 || !NEEDS_WS_NORM_RE.test(s)) return s;
@@ -131,6 +134,9 @@ function compileTextSpec(spec: unknown, exact?: boolean): CompiledTextSpec {
   }
   if (typeof spec !== "string") return { exact: Boolean(exact), never: true };
   const norm = normalizeWs(spec);
+  if (norm.length === 0 && (spec.length > 0 || !exact)) {
+    return { exact: Boolean(exact), never: true };
+  }
   return { needle: exact ? norm : norm.toLowerCase(), exact: Boolean(exact) };
 }
 
@@ -156,12 +162,15 @@ function getOwnAccessibleName(element: Element): string | undefined {
 
 function collectDescendantNames(children: readonly Element[]): string[] {
   const parts: string[] = [];
+  const seen = new Set<Element>();
   const stack: Element[] = [];
   pushChildrenReversed(stack, children);
 
   while (stack.length > 0) {
     const child = stack.pop();
-    if (!child || child.attributes?.["aria-hidden"] === "true" || child.visible === false) {
+    if (!child || seen.has(child)) continue;
+    seen.add(child);
+    if (child.attributes?.["aria-hidden"] === "true" || child.visible === false) {
       continue;
     }
     const directLabel = normalizeNonEmpty(
@@ -190,12 +199,14 @@ function computeAccessibleName(element: Element): string {
 
 function hasMatchingDescendant(element: Element, predicate: (el: Element) => boolean): boolean {
   if (!element.children || element.children.length === 0) return false;
+  const seen = new Set<Element>();
   const stack: Element[] = [];
   pushChildrenReversed(stack, element.children);
   while (stack.length > 0) {
     const node = stack.pop();
-    if (!node) continue;
-    if (predicate(node)) return true;
+    if (!node || seen.has(node)) continue;
+    seen.add(node);
+    if (node !== element && predicate(node)) return true;
     pushChildrenReversed(stack, node.children);
   }
   return false;
@@ -333,7 +344,7 @@ function compileSelectorResult(
     const compiled = compileTextSpec(selector, false);
     return {
       match: (el) => el.text !== undefined && matchCompiledTextSpec(el.text, compiled),
-      unevaluable: false,
+      unevaluable: Boolean(compiled.never),
     };
   }
   if (!isObjectSelector(selector) || visiting.has(selector) || depth >= 128) {
@@ -356,7 +367,13 @@ function compileSelectorResult(
       return {
         match: (el) => {
           const b = el.bounds;
-          return x >= b.x && x <= b.x + b.width && y >= b.y && y <= b.y + b.height;
+          return (
+            [b.x, b.y, b.width, b.height].every(Number.isFinite) &&
+            x >= b.x &&
+            x <= b.x + b.width &&
+            y >= b.y &&
+            y <= b.y + b.height
+          );
         },
         unevaluable: false,
       };
@@ -453,10 +470,12 @@ function evaluateSimpleSelectorSet(
   const matcher = compileSelectorMatcher(selector, visiting, depth);
   const stopOnFirst = isFirstOnlySelector(selector);
   const matched: Element[] = [];
+  const seen = new Set<Element>();
   const stack: Element[] = [root];
   while (stack.length > 0) {
     const element = stack.pop();
-    if (!element) continue;
+    if (!element || seen.has(element)) continue;
+    seen.add(element);
     if (skipAriaHidden && element.attributes?.["aria-hidden"] === "true") continue;
     if (matcher(element)) {
       matched.push(element);
@@ -516,9 +535,11 @@ interface ElementPath {
 }
 
 function isProbablyOnScreen(element: Element): boolean {
-  const centerX = element.bounds.x + element.bounds.width / 2;
-  const centerY = element.bounds.y + element.bounds.height / 2;
-  return element.bounds.width > 0 && element.bounds.height > 0 && centerX >= 0 && centerY >= 0;
+  const b = element.bounds;
+  if (![b.x, b.y, b.width, b.height].every(Number.isFinite)) return false;
+  const centerX = b.x + b.width / 2;
+  const centerY = b.y + b.height / 2;
+  return b.width > 0 && b.height > 0 && centerX >= 0 && centerY >= 0;
 }
 
 function isElementNode(value: unknown): value is Element {
@@ -534,10 +555,12 @@ function isElementNode(value: unknown): value is Element {
 }
 
 function findPathToElement(root: Element, target: Element): ElementPath | undefined {
+  const seen = new Set<Element>();
   const stack: ElementPath[] = [{ element: root, ancestors: [] }];
   while (stack.length > 0) {
     const current = stack.pop();
-    if (!current) continue;
+    if (!current || seen.has(current.element)) continue;
+    seen.add(current.element);
     if (current.element === target) return current;
     const children: readonly unknown[] | undefined = current.element.children;
     if (!children) continue;
@@ -612,17 +635,19 @@ function formatTextPattern(spec: string | RegExp): string {
 }
 
 function formatRoleSelector(sel: RoleSelector): string {
-  const parts = [`role: "${sel.role}"`];
+  const parts = [`role: ${JSON.stringify(sel.role)}`];
   if (sel.name !== undefined) parts.push(`name: ${formatTextPattern(sel.name)}`);
   if (sel.level !== undefined) parts.push(`level: ${sel.level}`);
   return parts.join(", ");
 }
 
 function formatIdentitySelectorBase(sel: NonPointObjectSelector): string | undefined {
-  if ("testID" in sel) return `testID: "${sel.testID}"`;
+  if ("testID" in sel) return `testID: ${JSON.stringify(sel.testID)}`;
   if ("text" in sel) return `text: ${formatTextPattern(sel.text)}`;
-  if ("accessibilityLabel" in sel) return `accessibilityLabel: "${sel.accessibilityLabel}"`;
-  if ("type" in sel) return `type: "${sel.type}"`;
+  if ("accessibilityLabel" in sel) {
+    return `accessibilityLabel: ${JSON.stringify(sel.accessibilityLabel)}`;
+  }
+  if ("type" in sel) return `type: ${JSON.stringify(sel.type)}`;
   return undefined;
 }
 
@@ -634,7 +659,7 @@ function formatSelectorBase(
   const identity = formatIdentitySelectorBase(sel);
   if (identity !== undefined) return identity;
   if ("role" in sel) return formatRoleSelector(sel);
-  if ("css" in sel) return `css: "${sel.css}"`;
+  if ("css" in sel) return `css: ${JSON.stringify(sel.css)}`;
   if ("anyOf" in sel) {
     const branches = Array.isArray(sel.anyOf) ? sel.anyOf : [];
     return `or(${branches.map((branch) => formatSimpleSelector(branch, visiting, depth)).join(", ")})`;
@@ -673,7 +698,7 @@ function formatSelectorModifiers(
 }
 
 function formatSimpleSelector(sel: Selector, visiting: Set<object>, depth: number): string {
-  if (typeof sel === "string") return `"${sel}"`;
+  if (typeof sel === "string") return JSON.stringify(sel);
   if (!isRuntimeSelectorInput(sel)) return JSON.stringify(sel) ?? "undefined";
   if (visiting.has(sel)) return "[circular]";
   if (depth >= 128) return "[max-depth]";

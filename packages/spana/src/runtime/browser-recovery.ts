@@ -33,9 +33,9 @@ export function withBrowserRecovery(
 ): { driver: RawDriverService; close: () => Promise<void>; relaunches: () => number } {
   let current: RecoverableBrowser = { driver: initial };
   let count = 0;
+  let relaunching: Promise<void> | undefined;
 
-  const ensureLive = async (): Promise<void> => {
-    if (!connectionLost(current.driver)) return;
+  const startRelaunch = async (): Promise<void> => {
     const previous = current;
     console.warn(
       "spana: the browser connection was lost; starting a new browser for the next flow.",
@@ -43,6 +43,14 @@ export function withBrowserRecovery(
     current = await relaunch();
     count++;
     await previous.close?.().catch(() => {});
+  };
+
+  const ensureLive = async (): Promise<void> => {
+    if (!connectionLost(current.driver)) return;
+    relaunching ??= startRelaunch().finally(() => {
+      relaunching = undefined;
+    });
+    await relaunching;
   };
 
   const beginFlow = (flowName: string) =>
@@ -82,6 +90,7 @@ export function withBrowserRecovery(
   return {
     driver,
     close: async () => {
+      await relaunching?.catch(() => {});
       await current.close?.().catch(() => {});
     },
     relaunches: () => count,

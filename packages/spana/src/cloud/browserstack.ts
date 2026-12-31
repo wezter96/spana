@@ -91,13 +91,11 @@ async function startBrowserStackLocal(
   });
 }
 
-async function configureBrowserStackLocal(
-  appiumUrl: string,
+function configureBrowserStackLocalOptions(
   helperConfig: BrowserStackHelperConfig,
   mergedOptions: CloudOptionRecord,
-  existingCleanup: (() => Promise<void>) | undefined,
-): Promise<(() => Promise<void>) | undefined> {
-  if (!helperConfig.local?.enabled) return existingCleanup;
+): string | undefined {
+  if (!helperConfig.local?.enabled) return undefined;
 
   if (mergedOptions["local"] !== undefined && mergedOptions["local"] !== true) {
     throw new Error("BrowserStack local helper requires bstack:options.local to be true when set.");
@@ -112,9 +110,7 @@ async function configureBrowserStackLocal(
   if (localIdentifier) {
     mergedOptions["localIdentifier"] = localIdentifier;
   }
-
-  if (existingCleanup) return existingCleanup;
-  return await startBrowserStackLocal(appiumUrl, helperConfig, localIdentifier);
+  return localIdentifier;
 }
 
 export class BrowserStackProvider implements CloudProvider {
@@ -124,7 +120,9 @@ export class BrowserStackProvider implements CloudProvider {
 
   createHelper(appiumUrl: string, config: AppiumExecutionConfig): CloudProviderHelper {
     const helperConfig = config.browserstack;
+    let localStartPromise: Promise<() => Promise<void>> | undefined;
     let localCleanup: (() => Promise<void>) | undefined;
+    let activeLocalIdentifier: string | undefined;
     const uploadedApps = new Map<string, string>();
 
     return {
@@ -139,12 +137,27 @@ export class BrowserStackProvider implements CloudProvider {
           ...existingOptions,
         };
 
-        localCleanup = await configureBrowserStackLocal(
-          appiumUrl,
-          helperConfig,
-          mergedOptions,
-          localCleanup,
-        );
+        const localIdentifier = configureBrowserStackLocalOptions(helperConfig, mergedOptions);
+        if (helperConfig.local?.enabled) {
+          if (!localStartPromise) {
+            activeLocalIdentifier = localIdentifier;
+            localStartPromise = startBrowserStackLocal(appiumUrl, helperConfig, localIdentifier);
+          } else if (activeLocalIdentifier !== localIdentifier) {
+            throw new Error(
+              `BrowserStack local tunnel already uses local identifier "${activeLocalIdentifier ?? "(default)"}" and cannot also prepare "${localIdentifier ?? "(default)"}".`,
+            );
+          }
+          const startPromise = localStartPromise;
+          try {
+            localCleanup = await startPromise;
+          } catch (error) {
+            if (localStartPromise === startPromise) {
+              localStartPromise = undefined;
+              activeLocalIdentifier = undefined;
+            }
+            throw error;
+          }
+        }
 
         const nextCaps = { ...caps };
         if (Object.keys(mergedOptions).length > 0) {
@@ -166,9 +179,17 @@ export class BrowserStackProvider implements CloudProvider {
         return nextCaps;
       },
       cleanup: async () => {
-        if (localCleanup) {
-          const cleanup = localCleanup;
-          localCleanup = undefined;
+        const readyCleanup = localCleanup;
+        const startPromise = localStartPromise;
+        localCleanup = undefined;
+        localStartPromise = undefined;
+        activeLocalIdentifier = undefined;
+        if (readyCleanup) {
+          await readyCleanup();
+          return;
+        }
+        if (startPromise) {
+          const cleanup = await startPromise;
           await cleanup();
         }
       },

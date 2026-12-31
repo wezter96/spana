@@ -37,6 +37,33 @@ function png(width: number, height: number, rgba: Rgba = [255, 0, 0, 255]) {
   for (let i = 0; i < width * height * 4; i += 4) image.data.set(rgba, i);
   return PNG.sync.write(image);
 }
+function coordinatePng(width: number, height: number) {
+  const image = new PNG({ width, height });
+  for (let y = 0; y < height; y += 1) {
+    for (let x = 0; x < width; x += 1) {
+      image.data.set([x, y, 0, 255], (y * width + x) * 4);
+    }
+  }
+  return PNG.sync.write(image);
+}
+function pixelAt(buffer: Buffer, x: number, y: number) {
+  const image = PNG.sync.read(buffer);
+  return Array.from(image.data.subarray((y * image.width + x) * 4, (y * image.width + x) * 4 + 4));
+}
+function pngWithPixels(
+  width: number,
+  height: number,
+  pixels: Array<readonly [number, number, Rgba]>,
+  rgba: Rgba = [0, 0, 0, 255],
+) {
+  const image = new PNG({ width, height });
+  for (let i = 0; i < width * height * 4; i += 4) image.data.set(rgba, i);
+  for (const [x, y, color] of pixels) image.data.set(color, (y * width + x) * 4);
+  return PNG.sync.write(image);
+}
+function flipRun<A, E>(effect: Effect.Effect<A, E>): Promise<E> {
+  return runEffectPromise(Effect.flip(effect));
+}
 function axeRun(
   driver: RawDriverService,
   options: Record<string, unknown> = {},
@@ -229,6 +256,47 @@ describe("accessibility audit laws", () => {
     expect(error).toBeInstanceOf(DriverError);
     expect(error.message).toBe("Accessibility audit failed: boom");
   });
+  test("empty axe filters collapse to document and omit empty rule/tag objects", async () => {
+    const scripts: string[] = [];
+    const driver = makeDriver((script) => {
+      scripts.push(script);
+      return { violations: [] };
+    });
+    await runEffectPromise(
+      axeRun(driver, {
+        includeSelectors: [],
+        excludeSelectors: [],
+        rules: [],
+        disableRules: [],
+        tags: [],
+      }),
+    );
+    expect(scripts[0]).toContain("axe.run(document,");
+    expect(scripts[0]).not.toContain('"include"');
+    expect(scripts[0]).not.toContain('"exclude"');
+    expect(scripts[0]).not.toContain('"rules"');
+    expect(scripts[0]).not.toContain('"runOnly"');
+  });
+
+  test("missing axe violations map to empty and WCAG criteria require the prefix", async () => {
+    const missing = await runEffectPromise(axeRun(makeDriver(() => undefined)));
+    expect(missing).toEqual([]);
+    const driver = makeDriver(() => ({
+      violations: [
+        {
+          id: "rule",
+          impact: "serious",
+          description: "description",
+          helpUrl: "help",
+          tags: ["wcag2a", "xwcag2aa", "best-practice"],
+          nodes: [{ target: ["html", "body"], html: "<body>", failureSummary: "fix" }],
+        },
+      ],
+    }));
+    const violations = await runEffectPromise(axeRun(driver));
+    expect(violations[0]?.wcagCriteria).toEqual(["wcag2a"]);
+    expect(violations[0]?.elements[0]?.selector).toBe("html, body");
+  });
 });
 
 describe("screenshot assertion laws", () => {
@@ -346,5 +414,215 @@ describe("screenshot assertion laws", () => {
     expect(clips).toEqual([{ x: 3, y: 4, width: 1, height: 1 }]);
     expect(fullCaptures).toBe(0);
     expect(readFileSync(baselinePath(dir)).equals(clipped)).toBe(true);
+  });
+
+  test("web metrics scale crop origins and use exact viewport or full-page scripts", async () => {
+    const dir = testDir();
+    const target = element({ id: "target", bounds: { x: 1, y: 1, width: 1, height: 1 } });
+    const scripts: string[] = [];
+    const channel = makeChannel(
+      (script) => {
+        scripts.push(script);
+        return { x: 1, y: 1, width: 4 };
+      },
+      () => true,
+    );
+    const source = coordinatePng(8, 8);
+    const driver = makeDriver(() => undefined, {
+      domChannel: channel,
+      dumpHierarchy: Effect.succeed(JSON.stringify(target)),
+      takeScreenshot: Effect.succeed(source),
+    });
+    await runEffectPromise(updateElementShot(driver, dir));
+    const written = readFileSync(baselinePath(dir));
+    expect({ width: PNG.sync.read(written).width, height: PNG.sync.read(written).height }).toEqual({
+      width: 2,
+      height: 2,
+    });
+    expect(pixelAt(written, 0, 0)).toEqual([4, 4, 0, 255]);
+    expect(scripts).toEqual(["({ x: 0, y: 0, width: innerWidth })"]);
+
+    scripts.length = 0;
+    const fullDriver = makeDriver(() => undefined, {
+      domChannel: channel,
+      dumpHierarchy: Effect.succeed(JSON.stringify(target)),
+      takeFullPageScreenshot: () => Effect.succeed(source),
+      takeScreenshot: Effect.succeed(png(8, 8)),
+    });
+    await runEffectPromise(
+      shot(
+        fullDriver,
+        dir,
+        { updateBaselines: true, baselinesDir: dir, fullPage: true },
+        {
+          selector: { testID: "target" },
+        },
+      ),
+    );
+    expect(scripts).toEqual([
+      "({ x: scrollX, y: scrollY, width: Math.max(innerWidth, document.documentElement.scrollWidth) })",
+    ]);
+  });
+
+  test("ios capture metrics come from device screen width when no explicit metrics exist", async () => {
+    const dir = testDir();
+    const target = element({ id: "target", bounds: { x: 0, y: 0, width: 1, height: 1 } });
+    const driver = makeDriver(() => undefined, {
+      dumpHierarchy: Effect.succeed(JSON.stringify(target)),
+      getDeviceInfo: Effect.succeed({ screenWidth: 4 }),
+      takeScreenshot: Effect.succeed(coordinatePng(8, 8)),
+    });
+    await runEffectPromise(
+      shot(
+        driver,
+        dir,
+        { updateBaselines: true, baselinesDir: dir },
+        {
+          platform: "ios",
+          selector: { testID: "target" },
+        },
+      ),
+    );
+    const written = PNG.sync.read(readFileSync(join(dir, "flow-name-ios", "shot.png")));
+    expect({ width: written.width, height: written.height }).toEqual({ width: 2, height: 2 });
+  });
+
+  test("direct clipped capture is limited to element screenshots that are not full-page", async () => {
+    const dir = testDir();
+    const clips: unknown[] = [];
+    const driver = makeDriver(() => undefined, {
+      takeClippedScreenshot: (clip: unknown) => {
+        clips.push(clip);
+        return Effect.succeed(png(1, 1));
+      },
+    });
+    await runEffectPromise(shot(driver, dir, { updateBaselines: true, baselinesDir: dir }));
+    expect(clips).toEqual([]);
+
+    let fullCaptures = 0;
+    const target = element({ id: "target", bounds: { x: 0, y: 0, width: 1, height: 1 } });
+    const fullDriver = makeDriver(() => undefined, {
+      dumpHierarchy: Effect.succeed(JSON.stringify(target)),
+      takeClippedScreenshot: (clip: unknown) => {
+        clips.push(clip);
+        return Effect.succeed(png(1, 1));
+      },
+      takeFullPageScreenshot: () => {
+        fullCaptures += 1;
+        return Effect.succeed(png(2, 2));
+      },
+    });
+    await runEffectPromise(
+      shot(
+        fullDriver,
+        dir,
+        { updateBaselines: true, baselinesDir: dir, fullPage: true },
+        {
+          selector: { testID: "target" },
+        },
+      ),
+    );
+    expect(fullCaptures).toBe(1);
+    expect(clips).toEqual([]);
+  });
+
+  test("every dynamic mask match is covered before comparison", async () => {
+    const dir = testDir();
+    mkdirSync(join(dir, "flow-name-web"), { recursive: true });
+    writeFileSync(baselinePath(dir), png(4, 4, [0, 0, 0, 255]));
+    const white: Rgba = [255, 255, 255, 255];
+    const driver = imageDriver(
+      pngWithPixels(4, 4, [
+        [0, 0, white],
+        [3, 3, white],
+      ]),
+    );
+    await runEffectPromise(
+      shot(
+        driver,
+        dir,
+        { baselinesDir: dir, maskSelectors: [{ testID: "dynamic" }] },
+        {
+          resolveAllBounds: () =>
+            Effect.succeed([
+              { x: 0, y: 0, width: 1, height: 1 },
+              { x: 3, y: 3, width: 1, height: 1 },
+            ]),
+        },
+      ),
+    );
+  });
+
+  test("element masks are adjusted into cropped coordinates before comparison", async () => {
+    const dir = testDir();
+    mkdirSync(join(dir, "flow-name-web"), { recursive: true });
+    writeFileSync(baselinePath(dir), png(2, 2, [0, 0, 0, 255]));
+    const target = element({ id: "target", bounds: { x: 1, y: 1, width: 2, height: 2 } });
+    const white: Rgba = [255, 255, 255, 255];
+    const driver = makeDriver(() => undefined, {
+      dumpHierarchy: Effect.succeed(JSON.stringify(target)),
+      takeScreenshot: Effect.succeed(pngWithPixels(4, 4, [[2, 2, white]])),
+    });
+    await runEffectPromise(
+      shot(
+        driver,
+        dir,
+        { baselinesDir: dir, maskSelectors: [{ testID: "dynamic" }] },
+        {
+          selector: { testID: "target" },
+          resolveAllBounds: () => Effect.succeed([{ x: 2, y: 2, width: 1, height: 1 }]),
+        },
+      ),
+    );
+  });
+
+  test("baseline writes apply static masks with the requested color", async () => {
+    const dir = testDir();
+    const driver = imageDriver(png(2, 2, [255, 255, 255, 255]));
+    await runEffectPromise(
+      shot(driver, dir, {
+        updateBaselines: true,
+        baselinesDir: dir,
+        mask: [{ x: 0, y: 0, width: 1, height: 1 }],
+        maskColor: "#010203",
+      }),
+    );
+    const written = readFileSync(baselinePath(dir));
+    expect(pixelAt(written, 0, 0)).toEqual([1, 2, 3, 255]);
+    expect(pixelAt(written, 1, 0)).toEqual([255, 255, 255, 255]);
+  });
+
+  test("size mismatches and corrupt comparisons keep distinct error contracts", async () => {
+    const dir = testDir();
+    mkdirSync(join(dir, "flow-name-web"), { recursive: true });
+    writeFileSync(baselinePath(dir), png(2, 2));
+    const sizeError = await flipRun(
+      shot(imageDriver(png(3, 3)), dir, { baselinesDir: dir, outputDir: dir }),
+    );
+    expect(sizeError.message).toContain('Screenshot mismatch for "shot": image dimensions differ');
+    expect(existsSync(join(dir, "flow-name-web-shot-expected.png"))).toBe(true);
+    expect(existsSync(join(dir, "flow-name-web-shot-actual.png"))).toBe(true);
+
+    const corruptDir = testDir();
+    mkdirSync(join(corruptDir, "flow-name-web"), { recursive: true });
+    writeFileSync(baselinePath(corruptDir), Buffer.from("not a png"));
+    const corruptError = await flipRun(
+      shot(imageDriver(png(2, 2)), corruptDir, { baselinesDir: corruptDir }),
+    );
+    expect(corruptError).toBeInstanceOf(DriverError);
+    expect(corruptError.message).toContain("Screenshot comparison failed:");
+  });
+
+  test("nested screenshot names create parent directories for review artifacts", async () => {
+    const dir = testDir();
+    const error = await flipRun(
+      shot(imageDriver(png(2, 2)), dir, { baselinesDir: dir }, { name: "nested/shot" }),
+    );
+    const nestedBaseline = join(dir, "flow-name-web", "nested", "shot.png");
+    const actual = join(dir, "out", "flow-name-web-nested", "shot-actual.png");
+    expect(error.message).toContain(
+      `Screenshot baseline for "nested/shot" does not exist: ${nestedBaseline}`,
+    );
+    expect(readFileSync(actual).equals(png(2, 2))).toBe(true);
   });
 });
