@@ -184,3 +184,269 @@ describe("collectDiagnosticSections", () => {
     expect(JSON.parse(section?.body ?? "")).toEqual(logs);
   });
 });
+
+describe("collectDiagnosticSections adversarial formatting", () => {
+  test("driver logs normalize CRLF and clip exactly at line and character boundaries", () => {
+    const dir = tempDir();
+    const crlf = writeAttachment(dir, "crlf-driver-logs", "one\r\n\r\ntwo\r\n");
+    expect(collectDiagnosticSections([crlf])[0]?.body).toBe("one\n\ntwo");
+
+    const exactLines = Array.from({ length: 80 }, (_, index) => `line-${index}`).join("\n");
+    const exact = writeAttachment(dir, "exact-driver-logs", exactLines);
+    expect(collectDiagnosticSections([exact])[0]?.body).toBe(exactLines);
+
+    const eightyOneLines = `${exactLines}\nline-80`;
+    const overLines = writeAttachment(dir, "over-driver-logs", eightyOneLines);
+    expect(collectDiagnosticSections([overLines])[0]?.body).toBe(`${exactLines}\n... truncated`);
+
+    const exactChars = writeAttachment(dir, "chars-driver-logs", "x".repeat(8_000));
+    expect(collectDiagnosticSections([exactChars])[0]?.body).toBe("x".repeat(8_000));
+
+    const whitespaceCut = writeAttachment(dir, "whitespace-driver-logs", `${"x".repeat(7_999)} y`);
+    expect(collectDiagnosticSections([whitespaceCut])[0]?.body).toBe(
+      `${"x".repeat(7_999)}\n... truncated`,
+    );
+  });
+
+  test("driver log verbose mode uses the larger line budget", () => {
+    const dir = tempDir();
+    const hundredLines = Array.from({ length: 100 }, (_, index) => `line-${index}`).join("\n");
+    const attachment = writeAttachment(dir, "app-driver-logs", hundredLines);
+
+    expect(collectDiagnosticSections([attachment])[0]?.body.endsWith("\n... truncated")).toBe(true);
+    expect(collectDiagnosticSections([attachment], { verbose: true })[0]?.body).toBe(hundredLines);
+  });
+
+  test("identity shortening is exact at the boundary and unknown values fall back to element", () => {
+    const dir = tempDir();
+    const id48 = "a".repeat(48);
+    const id49 = "b".repeat(49);
+    const hierarchy = {
+      children: [
+        { id: id48 },
+        { id: id49 },
+        {
+          id: "",
+          text: 42,
+          accessibilityLabel: null,
+          resourceId: false,
+          elementType: [],
+          visible: "false",
+          enabled: true,
+          bounds: { x: -1.4, y: 2.5, width: "bad", height: null },
+        },
+      ],
+    };
+    const attachment = writeAttachment(dir, "app-hierarchy", JSON.stringify(hierarchy));
+    const lines = collectDiagnosticSections([attachment])[0]?.body.split("\n") ?? [];
+
+    expect(lines[1]).toBe(`  - testID="${id48}" [bounds=0,0 0x0]`);
+    expect(lines[2]).toBe(`  - testID="${"b".repeat(45)}..." [bounds=0,0 0x0]`);
+    expect(lines[3]).toBe("  - element [bounds=-1,3 0x0]");
+  });
+
+  test("hierarchy traversal preserves child order, caps indentation, and ignores non-object children", () => {
+    const dir = tempDir();
+    let nested: Record<string, unknown> = { id: "leaf" };
+    for (let depth = 8; depth >= 1; depth--) {
+      nested = { id: `depth-${depth}`, children: [nested] };
+    }
+    const ordered = {
+      id: "root",
+      children: [nested, { id: "second" }, "not-an-element", null, 42],
+    };
+    const attachment = writeAttachment(dir, "app-hierarchy", JSON.stringify(ordered));
+    const lines = collectDiagnosticSections([attachment])[0]?.body.split("\n") ?? [];
+
+    expect(lines[0]).toBe('- testID="root" [bounds=0,0 0x0]');
+    expect(lines[1]).toBe('  - testID="depth-1" [bounds=0,0 0x0]');
+    expect(lines[9]).toBe('            - testID="leaf" [bounds=0,0 0x0]');
+    expect(lines[10]).toBe('  - testID="second" [bounds=0,0 0x0]');
+    expect(lines.some((line) => line.includes("not-an-element"))).toBe(false);
+    expect(lines.at(-1)?.startsWith("... truncated")).toBe(false);
+  });
+
+  test("hierarchy arrays and malformed JSON use their exact distinct formats", () => {
+    const dir = tempDir();
+    const array = writeAttachment(dir, "array-hierarchy", JSON.stringify([1, true, null]));
+    const malformed = writeAttachment(dir, "malformed-hierarchy", '{"x":');
+
+    expect(collectDiagnosticSections([array])[0]?.body).toBe(
+      JSON.stringify([1, true, null], null, 2),
+    );
+    expect(collectDiagnosticSections([malformed])[0]?.body).toBe('{"x":');
+  });
+
+  test("console entries use exact defaults and partial locations", () => {
+    const dir = tempDir();
+    const logs = [
+      "scalar",
+      { type: 42, text: 99, location: "bad" },
+      { text: "line", location: { url: "https://u.test/", lineNumber: 2 } },
+      { text: "column", location: { url: "https://u.test/", columnNumber: 3 } },
+      { text: "empty", location: { url: "", lineNumber: 9, columnNumber: 9 } },
+    ];
+    const attachment = writeAttachment(dir, "app-console-logs", JSON.stringify(logs));
+
+    expect(collectDiagnosticSections([attachment])[0]?.body).toBe(
+      [
+        "Entries: 5",
+        "1. [log] ",
+        "2. [log] ",
+        "3. [log] line @ https://u.test/:2",
+        "4. [log] column @ https://u.test/:3",
+        "5. [log] empty",
+      ].join("\n"),
+    );
+  });
+
+  test("non-array console and JavaScript error JSON falls back to the raw payload", () => {
+    const dir = tempDir();
+    const consoleAttachment = writeAttachment(dir, "app-console-logs", '{"entries":0}');
+    const errorAttachment = writeAttachment(dir, "app-js-errors", "not json");
+
+    expect(collectDiagnosticSections([consoleAttachment])[0]?.body).toBe('{"entries":0}');
+    expect(collectDiagnosticSections([errorAttachment])[0]?.body).toBe("not json");
+  });
+
+  test("JavaScript error entries use exact defaults for malformed records", () => {
+    const dir = tempDir();
+    const errors = [null, { name: 42, message: 99 }, { name: "CustomError" }];
+    const attachment = writeAttachment(dir, "app-js-errors", JSON.stringify(errors));
+
+    expect(collectDiagnosticSections([attachment])[0]?.body).toBe(
+      ["Entries: 3", "1. Error: ", "2. Error: ", "3. CustomError: "].join("\n"),
+    );
+  });
+
+  test("HAR entries use exact defaults for malformed records and keep zero statuses", () => {
+    const dir = tempDir();
+    const entries = [
+      null,
+      { request: { method: 7, url: null }, response: { status: 0 } },
+      {
+        request: { method: "POST", url: "https://app.test/post" },
+        response: { status: "200" },
+        _failureText: "boom",
+      },
+      { request: { method: "DELETE", url: "https://app.test/delete" } },
+    ];
+    const har = { log: { pages: "bad", entries } };
+    const attachment = writeAttachment(dir, "app-network-har", JSON.stringify(har));
+
+    expect(collectDiagnosticSections([attachment])[0]?.body).toBe(
+      [
+        "Pages: 0",
+        "Requests: 4",
+        "",
+        "GET failed unknown",
+        "GET 0 unknown",
+        "POST boom https://app.test/post",
+        "DELETE failed https://app.test/delete",
+      ].join("\n"),
+    );
+  });
+
+  test("HAR collection shapes, empty previews, and exact eight-entry boundaries are precise", () => {
+    const dir = tempDir();
+    const empty = writeAttachment(
+      dir,
+      "empty-network-har",
+      JSON.stringify({ log: { pages: [{}], entries: [] } }),
+    );
+    const primitive = writeAttachment(dir, "primitive-network-har", "null");
+    const entries = Array.from({ length: 8 }, (_, index) => ({
+      request: { method: "GET", url: `https://app.test/${index}` },
+      response: { status: 200 },
+    }));
+    const exactEight = writeAttachment(
+      dir,
+      "exact-network-har",
+      JSON.stringify({ log: { pages: [], entries } }),
+    );
+
+    expect(collectDiagnosticSections([empty])[0]?.body).toBe("Pages: 1\nRequests: 0");
+    expect(collectDiagnosticSections([primitive])[0]?.body).toBe("Pages: 0\nRequests: 0");
+    const exactBody = collectDiagnosticSections([exactEight])[0]?.body ?? "";
+    expect(exactBody.split("\n")).toHaveLength(11);
+    expect(exactBody.endsWith("GET 200 https://app.test/7")).toBe(true);
+  });
+
+  test("HAR verbose mode preserves parsed JSON while invalid JSON stays raw", () => {
+    const dir = tempDir();
+    const har = { log: { pages: [], entries: [] }, extra: true };
+    const valid = writeAttachment(dir, "valid-network-har", JSON.stringify(har));
+    const invalid = writeAttachment(dir, "invalid-network-har", "{bad har");
+
+    expect(collectDiagnosticSections([valid], { verbose: true })[0]?.body).toBe(
+      JSON.stringify(har, null, 2),
+    );
+    expect(collectDiagnosticSections([invalid])[0]?.body).toBe("{bad har");
+  });
+
+  test("attachment suffix recognition and section ordering are exact", () => {
+    const dir = tempDir();
+    const unknown = writeAttachment(dir, "driver-logs-extra", "unknown");
+    const driver = writeAttachment(dir, "noise-driver-logs", "driver");
+    const har = writeAttachment(dir, "noise-network-har", "null");
+    const sections = collectDiagnosticSections([unknown, driver, har], {});
+
+    expect(sections.map((section) => section.title)).toEqual(["Driver logs", "Network HAR"]);
+    expect(sections[0]?.body).toBe("driver");
+    expect(sections[1]?.body).toBe("Pages: 0\nRequests: 0");
+    expect(collectDiagnosticSections(undefined)).toEqual([]);
+    expect(collectDiagnosticSections([], undefined)).toEqual([]);
+  });
+});
+
+describe("collectDiagnosticSections mutation boundary contracts", () => {
+  test("a hierarchy with exactly twenty-four elements is not truncated", () => {
+    const dir = tempDir();
+    const hierarchy = {
+      id: "root",
+      children: Array.from({ length: 23 }, (_, index) => ({ id: `child-${index}` })),
+    };
+    const attachment = writeAttachment(dir, "app-hierarchy", JSON.stringify(hierarchy));
+    const body = collectDiagnosticSections([attachment])[0]?.body ?? "";
+
+    expect(body.split("\n")).toHaveLength(24);
+    expect(body.includes("... truncated")).toBe(false);
+  });
+
+  test("verbose hierarchy output preserves the complete parsed JSON", () => {
+    const dir = tempDir();
+    const hierarchy = { id: "root", children: [{ id: "child" }] };
+    const attachment = writeAttachment(dir, "app-hierarchy", JSON.stringify(hierarchy));
+
+    expect(collectDiagnosticSections([attachment], { verbose: true })[0]?.body).toBe(
+      JSON.stringify(hierarchy, null, 2),
+    );
+  });
+
+  test("leading whitespace still allows hierarchy JSON detection", () => {
+    const dir = tempDir();
+    const attachment = writeAttachment(dir, "app-hierarchy", '  {"id":"root"}');
+
+    expect(collectDiagnosticSections([attachment])[0]?.body).toBe(
+      '- testID="root" [bounds=0,0 0x0]',
+    );
+  });
+
+  test("valid non-array JavaScript error JSON falls back instead of being sliced", () => {
+    const dir = tempDir();
+    const raw = '{"errors":0}';
+    const attachment = writeAttachment(dir, "app-js-errors", raw);
+
+    expect(collectDiagnosticSections([attachment])[0]?.body).toBe(raw);
+  });
+
+  test("verbose JavaScript errors preserve the complete parsed array", () => {
+    const dir = tempDir();
+    const errors = [{ name: "TypeError", message: "broken" }];
+    const attachment = writeAttachment(dir, "app-js-errors", JSON.stringify(errors));
+
+    expect(collectDiagnosticSections([attachment], { verbose: true })[0]?.body).toBe(
+      JSON.stringify(errors, null, 2),
+    );
+  });
+});
