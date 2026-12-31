@@ -141,6 +141,29 @@ describe("createApiEmulator resources", () => {
       await api.close();
     }
   });
+
+  test("rejects resource names that collide in SQLite table storage", () => {
+    expect(() =>
+      createApiEmulator({
+        resources: {
+          "todo-items": {},
+          todo_items: {},
+        },
+      }),
+    ).toThrow('Emulator resources "todo-items" and "todo_items" collide in SQLite table storage');
+    expect(() => createApiEmulator({ resources: { "": {} } })).toThrow(
+      "Emulator resource names must not be empty",
+    );
+    expect(() =>
+      createApiEmulator({
+        resources: {
+          first: { path: "/api/shared" },
+          second: { path: "/api/shared/" },
+        },
+      }),
+    ).toThrow('Emulator resources "first" and "second" collide on route path "/api/shared"');
+  });
+
   test("supports a resource mounted at the root path", async () => {
     const api = createApiEmulator({
       resources: {
@@ -262,6 +285,118 @@ describe("createApiEmulator routing and control", () => {
         (await api.handleRequest(req("/api/todos/worker-only?slot=worker-1", { headers: admin })))
           .status,
       ).toBe(404);
+    } finally {
+      await api.close();
+    }
+  });
+
+  test("control seed rejects malformed records before inserting anything", async () => {
+    const api = todoEmulator();
+    try {
+      const response = await api.handleRequest(
+        req("/__spana/seed", {
+          method: "POST",
+          body: {
+            resource: "todos",
+            records: [{ id: "valid-partial", title: "Valid" }, "not-a-record"],
+          },
+        }),
+      );
+      expect(response.status).toBe(400);
+      expect(await response.json()).toEqual({ error: "Expected records to be JSON objects" });
+      expect(
+        (await api.handleRequest(req("/api/todos/valid-partial", { headers: admin }))).status,
+      ).toBe(404);
+    } finally {
+      await api.close();
+    }
+  });
+
+  test("rejects empty bearer roles and accepts case-insensitive bearer schemes", async () => {
+    const api = todoEmulator();
+    try {
+      const lower = await api.handleRequest(
+        req("/api/todos", { headers: { authorization: "bearer member-id:member" } }),
+      );
+      expect(lower.status).toBe(200);
+      const empty = await api.handleRequest(
+        req("/api/todos", { headers: { authorization: "Bearer   " } }),
+      );
+      expect(empty.status).toBe(401);
+      const emptyQuery = await api.handleRequest(req("/api/todos?role="));
+      expect(emptyQuery.status).toBe(401);
+    } finally {
+      await api.close();
+    }
+  });
+
+  test("control and direct seeding reject inherited object properties as resources", async () => {
+    const api = todoEmulator();
+    try {
+      const control = await api.handleRequest(
+        req("/__spana/seed", {
+          method: "POST",
+          body: { resource: "constructor", records: [{ id: "injected", title: "Injected" }] },
+        }),
+      );
+      expect(control.status).toBe(404);
+      expect(await control.json()).toEqual({ error: 'Unknown resource "constructor"' });
+      expect(() => api.seed("constructor", [{ id: "injected" }])).toThrow(
+        'Unknown emulator resource "constructor"',
+      );
+    } finally {
+      await api.close();
+    }
+  });
+
+  test("preserves prototype-named route params and headers as own values", async () => {
+    const api = createApiEmulator();
+    try {
+      api.route("GET", "/proto/:__proto__", ({ params, headers }) => ({
+        json: {
+          param: params["__proto__"],
+          paramIsOwn: Object.hasOwn(params, "__proto__"),
+          header: headers["__proto__"],
+          headerIsOwn: Object.hasOwn(headers, "__proto__"),
+        },
+      }));
+      const hostileHeaders = uncheckedCast<Record<string, string>>(
+        JSON.parse('{"__proto__":"hostile-header"}'),
+      );
+      const response = await api.handleRequest(
+        req("/proto/hostile-param", { headers: hostileHeaders }),
+      );
+      expect(response.status).toBe(200);
+      expect(await response.json()).toEqual({
+        param: "hostile-param",
+        paramIsOwn: true,
+        header: "hostile-header",
+        headerIsOwn: true,
+      });
+    } finally {
+      await api.close();
+    }
+  });
+
+  test("request history returns copies isolated from caller mutation", async () => {
+    const api = todoEmulator();
+    try {
+      await api.handleRequest(req("/api/todos", { headers: admin }));
+      const entries = uncheckedCast<Array<Record<string, unknown> & { status: number }>>(
+        api.requests(),
+      );
+      entries[0]!.status = 999;
+      entries.push({
+        timestampMs: 0,
+        method: "POST",
+        path: "/injected",
+        slot: "injected",
+        status: 200,
+      });
+
+      const fresh = api.requests();
+      expect(fresh).toHaveLength(1);
+      expect(fresh[0]?.status).toBe(200);
     } finally {
       await api.close();
     }
