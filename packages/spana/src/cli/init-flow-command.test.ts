@@ -166,7 +166,7 @@ describe("runInitFlowCommand", () => {
     process.chdir(tempDir);
     mkdirSync(join(tempDir, "flows"), { recursive: true });
     const legacyPath = join(tempDir, "flows", "sa-test.flow.ts");
-    writeFileSync(legacyPath, "// existing scaffold", "utf8");
+    writeFileSync(legacyPath, generateFlowTemplate("Åsa Test", { platforms: [] }), "utf8");
 
     expect(runInitFlowCommand({ name: "Åsa Test", platforms: [], force: false })).toBe(false);
     expect(existsSync(join(tempDir, "flows", "åsa-test.flow.ts"))).toBe(false);
@@ -174,6 +174,27 @@ describe("runInitFlowCommand", () => {
     expect(runInitFlowCommand({ name: "Åsa Test", platforms: [], force: true })).toBe(true);
     expect(readFileSync(legacyPath, "utf8")).toContain('"Åsa Test"');
     expect(existsSync(join(tempDir, "flows", "åsa-test.flow.ts"))).toBe(false);
+  });
+
+  test("does not overwrite a distinct ASCII-named flow that collides with Unicode input", () => {
+    const tempDir = createTempDir();
+    process.chdir(tempDir);
+    mkdirSync(join(tempDir, "flows"), { recursive: true });
+    const legacyPath = join(tempDir, "flows", "sa-test.flow.ts");
+    writeFileSync(legacyPath, generateFlowTemplate("Sa Test", { platforms: [] }), "utf8");
+
+    expect(runInitFlowCommand({ name: "Åsa Test", platforms: [], force: true })).toBe(true);
+    expect(readFileSync(legacyPath, "utf8")).toContain('"Sa Test"');
+    expect(existsSync(join(tempDir, "flows", "åsa-test.flow.ts"))).toBe(true);
+  });
+
+  test("ignores an unreadable legacy path instead of failing the scaffold", () => {
+    const tempDir = createTempDir();
+    process.chdir(tempDir);
+    mkdirSync(join(tempDir, "flows", "sa-test.flow.ts"), { recursive: true });
+
+    expect(runInitFlowCommand({ name: "Åsa Test", platforms: [], force: false })).toBe(true);
+    expect(existsSync(join(tempDir, "flows", "åsa-test.flow.ts"))).toBe(true);
   });
 
   test("rejects names that cannot produce a portable default filename", () => {

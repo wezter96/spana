@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, statSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { formatError } from "../errors.js";
 import type { FlowStubPreset } from "./scaffolds.js";
@@ -28,11 +28,19 @@ function toLegacyAsciiFlowFileName(name: string): string {
     .replaceAll(/^-+|-+$/g, "");
 }
 
+function isLegacyScaffoldForName(path: string, name: string): boolean {
+  try {
+    return readFileSync(path, "utf8").includes(`  ${JSON.stringify(name)},`);
+  } catch {
+    return false;
+  }
+}
+
 function defaultFlowFilePath(name: string, fileName: string): string {
   const modernPath = join("flows", `${fileName}.flow.ts`);
   const legacyFileName = toLegacyAsciiFlowFileName(name);
   const legacyPath = join("flows", `${legacyFileName}.flow.ts`);
-  if (existsSync(legacyPath)) return legacyPath;
+  if (isLegacyScaffoldForName(legacyPath, name)) return legacyPath;
   return modernPath;
 }
 
