@@ -194,8 +194,8 @@ export async function launchElectronForCdp(
 }
 
 export function resolveElectronAttachUrl(options: ElectronDriverOptions): string | undefined {
-  validateElectronCdpPort(options.cdpPort);
   if (options.cdpUrl) return options.cdpUrl;
+  validateElectronCdpPort(options.cdpPort);
   if (options.cdpPort && !options.entry && !options.executablePath) {
     return `http://127.0.0.1:${options.cdpPort}`;
   }
@@ -226,7 +226,10 @@ function runProcessCleanup(fn: () => Promise<void>): Effect.Effect<void> {
 export const makeElectronCdpDriver = Effect.fn("Spana.makeElectronCdpDriver")(function* (
   options: ElectronDriverOptions,
 ): Effect.fn.Return<RawDriverService, DriverError> {
-  const attachUrl = resolveElectronAttachUrl(options);
+  const attachUrl = yield* Effect.try({
+    try: () => resolveElectronAttachUrl(options),
+    catch: (e) => new DriverError({ message: formatError(e) }),
+  });
   const warmScope =
     options.warmAppScope ?? `electron:${options.entry ?? options.executablePath ?? "default"}`;
   let warmAttachedUrl: string | undefined;

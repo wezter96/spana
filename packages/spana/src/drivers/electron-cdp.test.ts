@@ -2,9 +2,12 @@ import { afterAll, describe, expect, test } from "bun:test";
 import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { Cause, Exit } from "effect";
+import { runEffectPromiseExit } from "../effect/runtime.js";
 import { rejectionOf } from "../testing/rejection-of.js";
 import {
   launchElectronForCdp,
+  makeElectronCdpDriver,
   normalizeBrowserCdpEndpoint,
   resolveElectronAttachUrl,
   resolveElectronExecutable,
@@ -172,6 +175,20 @@ describe("Electron CDP endpoint resolution", () => {
         entry: "main.js",
       }),
     ).toBe("http://127.0.0.1:9222");
+  });
+
+  test("an explicit cdpUrl wins without validating an unused cdpPort", () => {
+    expect(resolveElectronAttachUrl({ cdpUrl: "http://127.0.0.1:9222", cdpPort: 65_536 })).toBe(
+      "http://127.0.0.1:9222",
+    );
+  });
+
+  test("invalid attach ports surface as typed driver errors rather than defects", async () => {
+    const exit = await runEffectPromiseExit(makeElectronCdpDriver({ cdpPort: 65_536 }));
+    expect(Exit.isFailure(exit) && Cause.hasFails(exit.cause)).toBe(true);
+    expect(Exit.isFailure(exit) ? Cause.pretty(exit.cause) : "").toContain(
+      "cdpPort must be a safe integer between 0 and 65535",
+    );
   });
 
   test("cdpPort attaches only when no local launch input is present", () => {
