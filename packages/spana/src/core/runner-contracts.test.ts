@@ -19,6 +19,23 @@ describe("runner adversarial contracts", () => {
     expect(filterFlows(flows, { grepInvert: /pass/g })).toEqual([]);
   });
 
+  it.skipIf(process.platform === "win32")(
+    "does not treat a literal POSIX backslash as a path separator",
+    async () => {
+      const root = await mkdtemp(join(tmpdir(), "spana-runner-backslash-"));
+      try {
+        const weird = join(root, "nested\\steps");
+        await mkdir(weird, { recursive: true });
+        await writeFile(join(weird, "ordinary.ts"), "export {};\n");
+
+        const discovered = await discoverStepFiles(root);
+        expect(discovered.some((path) => path.endsWith("ordinary.ts"))).toBe(false);
+      } finally {
+        await rm(root, { recursive: true, force: true });
+      }
+    },
+  );
+
   it("does not treat stepsmith directories as step-definition directories", async () => {
     const root = await mkdtemp(join(tmpdir(), "spana-runner-steps-"));
     try {

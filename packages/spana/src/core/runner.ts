@@ -2,7 +2,7 @@ import { Predicate } from "effect";
 import type { compileFeature as CompileFeatureFn } from "../gherkin/compiler.js";
 import { ifTruthy } from "./compact.js";
 import { readdir, readFile, stat } from "node:fs/promises";
-import { join, resolve } from "node:path";
+import { join, resolve, sep } from "node:path";
 import { pathToFileURL } from "node:url";
 import { isRecord } from "./type-guards.js";
 import type { FlowDefinition, FlowSkipCondition } from "../api/flow.js";
@@ -221,7 +221,8 @@ export async function discoverStepFiles(pathOrDir: string): Promise<string[]> {
         subdirs.push(walk(fullPath));
       } else if (
         entry.name.endsWith(".steps.ts") ||
-        (dir.split(/[\\/]/).includes("steps") && entry.name.endsWith(".ts"))
+        ((sep === "\\" ? dir.split(/[\\/]/) : dir.split("/")).includes("steps") &&
+          entry.name.endsWith(".ts"))
       ) {
         results.push(fullPath);
       }
