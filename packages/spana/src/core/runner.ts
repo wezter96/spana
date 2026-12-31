@@ -19,7 +19,7 @@ export interface DiscoverOptions {
 }
 
 function compileGrepPattern(pattern: string | RegExp): RegExp {
-  if (Predicate.isRegExp(pattern)) return pattern;
+  if (Predicate.isRegExp(pattern)) return new RegExp(pattern.source, pattern.flags);
   // Support /pattern/flags literal syntax
   const slashMatch = /^\/(.+)\/([dgimsuvy]*)$/.exec(pattern);
   const slashBody = slashMatch?.[1];
@@ -221,7 +221,7 @@ export async function discoverStepFiles(pathOrDir: string): Promise<string[]> {
         subdirs.push(walk(fullPath));
       } else if (
         entry.name.endsWith(".steps.ts") ||
-        (dir.includes("/steps") && entry.name.endsWith(".ts"))
+        (dir.split(/[\\/]/).includes("steps") && entry.name.endsWith(".ts"))
       ) {
         results.push(fullPath);
       }
@@ -246,8 +246,12 @@ function matchesGrepFilter(
 ): boolean {
   if (!grepRe && !grepInvertRe) return true;
   const haystack = flowGrepHaystack(flow);
-  if (grepRe && !grepRe.test(haystack)) return false;
-  if (grepInvertRe && grepInvertRe.test(haystack)) return false;
+  const matches = (re: RegExp) => {
+    re.lastIndex = 0;
+    return re.test(haystack);
+  };
+  if (grepRe && !matches(grepRe)) return false;
+  if (grepInvertRe && matches(grepInvertRe)) return false;
   return true;
 }
 
