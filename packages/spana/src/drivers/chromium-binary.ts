@@ -164,7 +164,10 @@ function findInPlaywrightCache(
 }
 
 /** Relative executable layouts Playwright uses for full Chromium on one platform. */
-export function playwrightChromiumExecutableCandidates(platform: string): string[] {
+export function playwrightChromiumExecutableCandidates(
+  platform: string,
+  arch: string = process.arch,
+): string[] {
   if (platform === "darwin") {
     return [
       "chrome-mac-arm64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing",
@@ -173,13 +176,18 @@ export function playwrightChromiumExecutableCandidates(platform: string): string
     ];
   }
   if (platform === "linux") {
-    return ["chrome-linux64/chrome", "chrome-linux-arm64/chrome", "chrome-linux/chrome"];
+    return arch === "arm64"
+      ? ["chrome-linux-arm64/chrome", "chrome-linux/chrome"]
+      : ["chrome-linux64/chrome", "chrome-linux/chrome"];
   }
   return ["chrome-win64/chrome.exe", "chrome-win/chrome.exe"];
 }
 
 /** Relative executable layouts Playwright uses for chrome-headless-shell on one platform. */
-export function playwrightHeadlessShellExecutableCandidates(platform: string): string[] {
+export function playwrightHeadlessShellExecutableCandidates(
+  platform: string,
+  arch: string = process.arch,
+): string[] {
   if (platform === "darwin") {
     return [
       "chrome-headless-shell-mac-arm64/chrome-headless-shell",
@@ -188,11 +196,9 @@ export function playwrightHeadlessShellExecutableCandidates(platform: string): s
     ];
   }
   if (platform === "linux") {
-    return [
-      "chrome-headless-shell-linux64/chrome-headless-shell",
-      "chrome-headless-shell-linux-arm64/chrome-headless-shell",
-      "chrome-linux/headless_shell",
-    ];
+    return arch === "arm64"
+      ? ["chrome-headless-shell-linux-arm64/chrome-headless-shell", "chrome-linux/headless_shell"]
+      : ["chrome-headless-shell-linux64/chrome-headless-shell", "chrome-linux/headless_shell"];
   }
   return ["chrome-headless-shell-win64/chrome-headless-shell.exe", "chrome-win/headless_shell.exe"];
 }

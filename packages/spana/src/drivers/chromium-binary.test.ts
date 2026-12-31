@@ -106,8 +106,11 @@ describe("cross-platform Playwright cache contracts", () => {
       "chrome-mac/Chromium.app/Contents/MacOS/Chromium",
       "chrome-mac-x64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing",
     ]);
-    expect(playwrightChromiumExecutableCandidates("linux")).toEqual([
+    expect(playwrightChromiumExecutableCandidates("linux", "x64")).toEqual([
       "chrome-linux64/chrome",
+      "chrome-linux/chrome",
+    ]);
+    expect(playwrightChromiumExecutableCandidates("linux", "arm64")).toEqual([
       "chrome-linux-arm64/chrome",
       "chrome-linux/chrome",
     ]);
@@ -120,8 +123,11 @@ describe("cross-platform Playwright cache contracts", () => {
       "chrome-headless-shell-mac-x64/chrome-headless-shell",
       "chrome-mac/headless_shell",
     ]);
-    expect(playwrightHeadlessShellExecutableCandidates("linux")).toEqual([
+    expect(playwrightHeadlessShellExecutableCandidates("linux", "x64")).toEqual([
       "chrome-headless-shell-linux64/chrome-headless-shell",
+      "chrome-linux/headless_shell",
+    ]);
+    expect(playwrightHeadlessShellExecutableCandidates("linux", "arm64")).toEqual([
       "chrome-headless-shell-linux-arm64/chrome-headless-shell",
       "chrome-linux/headless_shell",
     ]);
