@@ -3,6 +3,7 @@ import { ifTruthy } from "./compact.js";
 import type { FlowDefinition } from "../api/flow.js";
 import type { Platform } from "../schemas/selector.js";
 import { executeFlow, type EngineConfig, type TestResult } from "./engine.js";
+import { formatError } from "../errors.js";
 import type { RawDriverService } from "../drivers/raw-driver.js";
 
 // A run must never report fewer flows than it set out to run without saying why.
@@ -10,7 +11,7 @@ import type { RawDriverService } from "../drivers/raw-driver.js";
 // exited, a result was lost) into a failed result that names the reason.
 
 function errorMessage(error: unknown): string {
-  return Predicate.isError(error) ? error.message : String(error);
+  return formatError(error);
 }
 
 /** A failed result for a flow that has no result of its own. */
@@ -32,6 +33,7 @@ function noResultFailure(
         "spana counted this flow as started or queued but never got a result for it. The reason above says what stopped it; rerun the flow on its own to see its own error.",
     },
     ...ifTruthy(flow.config?.tags, (tags) => ({ tags })),
+    ...ifTruthy(flow.config?.annotations, (annotations) => ({ annotations })),
   };
 }
 
@@ -109,7 +111,7 @@ export function warnMissing(scope: string, missing: readonly TestResult[]): void
   if (missing.length === 0) return;
   const names = missing
     .slice(0, 5)
-    .map((r) => `"${r.name}"`)
+    .map((r) => JSON.stringify(r.name))
     .join(", ");
   console.warn(
     `spana: ${scope}: ${missing.length} flow(s) produced no result and are reported as failed (${names}${missing.length > 5 ? ", ..." : ""}).`,
