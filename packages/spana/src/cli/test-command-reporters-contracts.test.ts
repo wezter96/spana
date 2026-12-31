@@ -203,7 +203,7 @@ describe("test command reporter contracts", () => {
     }
   });
 
-  test("passes the resolved artifact output directory to custom reporter factories", async () => {
+  test("passes the documented config directory to custom reporter factories", async () => {
     const root = mkdtempSync(join(tmpdir(), "spana-custom-reporter-output-"));
     try {
       writeFileSync(
@@ -219,7 +219,7 @@ describe("test command reporter contracts", () => {
         { cwd: root },
       );
       const custom = uncheckedCast<Reporter & { receivedOutputDir: string }>(setup.reporters[0]);
-      expect(custom.receivedOutputDir).toBe(outputDir);
+      expect(custom.receivedOutputDir).toBe(root);
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
@@ -292,27 +292,6 @@ describe("test command reporter contracts", () => {
           setupReporters("json:", {}, (path) => join(root, path), undefined, { cwd: root }),
         ),
       ).toBe("Reporter \"json:\" has an empty output target after ':'.");
-    } finally {
-      rmSync(root, { recursive: true, force: true });
-    }
-  });
-
-  test("uses the default resolved artifact directory for custom reporter factories", async () => {
-    const root = mkdtempSync(join(tmpdir(), "spana-default-reporter-output-"));
-    try {
-      writeFileSync(
-        join(root, "factory-reporter.ts"),
-        "export default ({ outputDir }) => ({ onRunComplete() {}, receivedOutputDir: outputDir });",
-      );
-      const setup = await setupReporters(
-        "./factory-reporter.ts",
-        {},
-        (path) => join(root, path),
-        undefined,
-        { cwd: root },
-      );
-      const custom = uncheckedCast<Reporter & { receivedOutputDir: string }>(setup.reporters[0]);
-      expect(custom.receivedOutputDir).toBe(join(root, "spana-output"));
     } finally {
       rmSync(root, { recursive: true, force: true });
     }

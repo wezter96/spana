@@ -52,11 +52,7 @@ function isCustomReporterFactory(value: unknown): value is CustomReporterFactory
   return typeof value === "function";
 }
 
-export async function loadCustomReporter(
-  modulePath: string,
-  configDir: string,
-  outputDir = configDir,
-): Promise<Reporter> {
+export async function loadCustomReporter(modulePath: string, configDir: string): Promise<Reporter> {
   const resolvedPath = modulePath.startsWith(".") ? resolve(configDir, modulePath) : modulePath;
 
   let loadedModule: unknown;
@@ -80,7 +76,7 @@ export async function loadCustomReporter(
   if (isCustomReporterFactory(exported)) {
     let created: unknown;
     try {
-      created = exported({ outputDir });
+      created = exported({ outputDir: configDir });
     } catch (err) {
       throw new Error(`Custom reporter "${modulePath}" factory threw: ${formatError(err)}`, {
         cause: err,
@@ -202,7 +198,7 @@ async function loadSingleReporter(
 
   const configDir = resolve(resolveFromConfig("."));
   try {
-    return await loadCustomReporter(trimmed, configDir, deps.resolvedOutputDir);
+    return await loadCustomReporter(trimmed, configDir);
   } catch (err) {
     console.log(Predicate.isError(err) ? err.message : String(err));
     throw err;
