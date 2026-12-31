@@ -4,6 +4,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { asOptString, isRecord } from "../core/type-guards.js";
 import { uncheckedCast } from "../core/unchecked-generic.js";
 import { runEffectPromise } from "../effect/runtime.js";
+import { rejectionOf } from "../testing/rejection-of.js";
 import { resolveWebEngine, speculativelyPrelaunchWebBrowser } from "../runtime/web-prelaunch.js";
 import { validateConfig } from "../schemas/config.js";
 import type { DesktopFetchFn } from "./common/w3c-desktop.js";
@@ -178,9 +179,10 @@ function createMockWebDriverServer() {
         return json({ value: state.onAsyncScript(script) });
       }
       if (script.includes("ranHook")) {
+        const parsedUrl = URL.parse(state.url);
         const origin =
-          state.url.startsWith("http://") || state.url.startsWith("https://")
-            ? new URL(state.url).origin
+          parsedUrl?.protocol === "http:" || parsedUrl?.protocol === "https:"
+            ? parsedUrl.origin
             : null;
         return json({
           value: {
@@ -630,6 +632,53 @@ describe("Safari WebDriver standalone driver", () => {
     expect(mock.state.alertText).toBeNull();
   });
 
+  test("rejects malformed key chords and non-finite actions before transport", async () => {
+    const mock = createMockWebDriverServer();
+    cleanups.push(() => mock.stop());
+    const driver = await runEffectPromise(createSafariWebDriver({ serverUrl: mock.serverUrl }));
+    cleanups.push(() => driver.close());
+
+    await runEffectPromise(driver.pressKey("Control++"));
+    const chord = mock.state.requests.findLast((r) => r.path.endsWith("/actions"))?.body;
+    expect(chord).toEqual({
+      actions: [
+        {
+          type: "key",
+          id: "keyboard",
+          actions: [
+            { type: "keyDown", value: "\uE009" },
+            { type: "keyDown", value: "+" },
+            { type: "keyUp", value: "+" },
+            { type: "keyUp", value: "\uE009" },
+          ],
+        },
+      ],
+    });
+
+    const before = mock.state.requests.length;
+    for (const key of ["", "Control+", "+Control", "Control++a+"]) {
+      expect(await rejectionOf(runEffectPromise(driver.pressKey(key)))).toContain(
+        "empty key names",
+      );
+    }
+    const finiteMessage = "coordinates and durations must be finite";
+    expect(await rejectionOf(runEffectPromise(driver.tapAtCoordinate(Number.NaN, 0)))).toContain(
+      finiteMessage,
+    );
+    expect(
+      await rejectionOf(
+        runEffectPromise(driver.longPressAtCoordinate(0, 0, Number.POSITIVE_INFINITY)),
+      ),
+    ).toContain(finiteMessage);
+    expect(
+      await rejectionOf(runEffectPromise(driver.swipe(0, 0, 1, 1, Number.NEGATIVE_INFINITY))),
+    ).toContain(finiteMessage);
+    expect(await rejectionOf(runEffectPromise(driver.mouseWheel!(0, 0, Number.NaN, 1)))).toContain(
+      finiteMessage,
+    );
+    expect(mock.state.requests).toHaveLength(before);
+  });
+
   test("isolation modes: fresh recreates session, hot-cache wipes state & navigates blank, hydrated runs reset hook and skips reload", async () => {
     const mock = createMockWebDriverServer();
     cleanups.push(() => mock.stop());
@@ -675,12 +724,12 @@ describe("Safari WebDriver standalone driver", () => {
         hydratedResetScript: "window.__customReset()",
       }),
     );
-    await runEffectPromise(hydratedDriver.launchApp("http://127.0.0.1:3000/spa"));
+    await runEffectPromise(hydratedDriver.launchApp("HTTP://127.0.0.1:3000/spa"));
     const urlCallsBefore = mock.state.requests.filter(
       (r) => r.method === "POST" && r.path.endsWith("/url"),
     ).length;
     await runEffectPromise(hydratedDriver.beginFlow!("flow-3"));
-    expect(mock.state.url).toBe("http://127.0.0.1:3000/spa"); // stayed on booted SPA
+    expect(mock.state.url).toBe("HTTP://127.0.0.1:3000/spa"); // stayed on booted SPA
     const resetReq = mock.state.requests.find(
       (r) =>
         r.path.endsWith("/execute/async") &&
@@ -688,7 +737,7 @@ describe("Safari WebDriver standalone driver", () => {
     );
     expect(resetReq).toBeDefined();
     // Redundant launchApp reload is skipped because reset hook returned truthy
-    await runEffectPromise(hydratedDriver.launchApp("http://127.0.0.1:3000/spa"));
+    await runEffectPromise(hydratedDriver.launchApp("HTTP://127.0.0.1:3000/spa"));
     const urlCallsAfter = mock.state.requests.filter(
       (r) => r.method === "POST" && r.path.endsWith("/url"),
     ).length;

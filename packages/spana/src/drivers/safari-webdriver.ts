@@ -255,10 +255,16 @@ function resolveTargetUrl(rawUrl: string, baseUrl: string | undefined): string {
 }
 
 function extractHttpOrigin(url: string): string | null {
-  if (!url.startsWith("http://") && !url.startsWith("https://")) return null;
   const parsed = URL.parse(url);
   if (!parsed) return null;
   return parsed.protocol === "http:" || parsed.protocol === "https:" ? parsed.origin : null;
+}
+
+function roundedFiniteActionValue(value: number): number {
+  if (!Number.isFinite(value)) {
+    throw new Error("W3C action coordinates and durations must be finite");
+  }
+  return Math.round(value);
 }
 
 function isAsyncEnvelope(
@@ -299,17 +305,28 @@ function resolveKeyValue(token: string): string {
 
 function buildKeyActionsForPress(key: string): Array<{ type: "keyDown" | "keyUp"; value: string }> {
   const trimmed = key.trim();
+  if (trimmed.length === 0) {
+    throw new Error("Safari key combinations must not contain empty key names");
+  }
   if (trimmed.includes("+") && trimmed.length > 1) {
-    const parts = trimmed
-      .split("+")
-      .map((part) => part.trim())
-      .filter((part) => part.length > 0);
+    const plusKey = trimmed.endsWith("++");
+    const prefix = plusKey ? trimmed.slice(0, -2) : trimmed;
+    const parts = prefix.split("+").map((part) => part.trim());
+    if (parts.some((part) => part.length === 0)) {
+      throw new Error("Safari key combinations must not contain empty key names");
+    }
+    if (plusKey) parts.push("+");
     if (parts.length > 1) {
       const resolved = parts.map(resolveKeyValue);
       const downs = resolved.map((value) => ({ type: "keyDown" as const, value }));
       const ups = resolved.toReversed().map((value) => ({ type: "keyUp" as const, value }));
       return [...downs, ...ups];
     }
+    const value = resolveKeyValue(parts[0] ?? trimmed);
+    return [
+      { type: "keyDown", value },
+      { type: "keyUp", value },
+    ];
   }
   const value = resolveKeyValue(trimmed);
   return [
@@ -992,7 +1009,12 @@ export function createSafariWebDriver(
                   id: "mouse",
                   parameters: { pointerType: "mouse" },
                   actions: [
-                    { type: "pointerMove", duration: 0, x: Math.round(x), y: Math.round(y) },
+                    {
+                      type: "pointerMove",
+                      duration: 0,
+                      x: roundedFiniteActionValue(x),
+                      y: roundedFiniteActionValue(y),
+                    },
                     { type: "pointerDown", button: 0 },
                     { type: "pause", duration: 10 },
                     { type: "pointerUp", button: 0 },
@@ -1011,7 +1033,12 @@ export function createSafariWebDriver(
                   id: "mouse",
                   parameters: { pointerType: "mouse" },
                   actions: [
-                    { type: "pointerMove", duration: 0, x: Math.round(x), y: Math.round(y) },
+                    {
+                      type: "pointerMove",
+                      duration: 0,
+                      x: roundedFiniteActionValue(x),
+                      y: roundedFiniteActionValue(y),
+                    },
                     { type: "pointerDown", button: 0 },
                     { type: "pointerUp", button: 0 },
                     { type: "pause", duration: 25 },
@@ -1032,9 +1059,14 @@ export function createSafariWebDriver(
                   id: "mouse",
                   parameters: { pointerType: "mouse" },
                   actions: [
-                    { type: "pointerMove", duration: 0, x: Math.round(x), y: Math.round(y) },
+                    {
+                      type: "pointerMove",
+                      duration: 0,
+                      x: roundedFiniteActionValue(x),
+                      y: roundedFiniteActionValue(y),
+                    },
                     { type: "pointerDown", button: 0 },
-                    { type: "pause", duration: Math.max(0, Math.round(duration)) },
+                    { type: "pause", duration: Math.max(0, roundedFiniteActionValue(duration)) },
                     { type: "pointerUp", button: 0 },
                   ],
                 },
@@ -1054,15 +1086,15 @@ export function createSafariWebDriver(
                     {
                       type: "pointerMove",
                       duration: 0,
-                      x: Math.round(startX),
-                      y: Math.round(startY),
+                      x: roundedFiniteActionValue(startX),
+                      y: roundedFiniteActionValue(startY),
                     },
                     { type: "pointerDown", button: 0 },
                     {
                       type: "pointerMove",
-                      duration: Math.max(0, Math.round(duration)),
-                      x: Math.round(endX),
-                      y: Math.round(endY),
+                      duration: Math.max(0, roundedFiniteActionValue(duration)),
+                      x: roundedFiniteActionValue(endX),
+                      y: roundedFiniteActionValue(endY),
                     },
                     { type: "pointerUp", button: 0 },
                   ],
@@ -1080,7 +1112,12 @@ export function createSafariWebDriver(
                   id: "mouse",
                   parameters: { pointerType: "mouse" },
                   actions: [
-                    { type: "pointerMove", duration: 0, x: Math.round(x), y: Math.round(y) },
+                    {
+                      type: "pointerMove",
+                      duration: 0,
+                      x: roundedFiniteActionValue(x),
+                      y: roundedFiniteActionValue(y),
+                    },
                   ],
                 },
               ],
@@ -1097,10 +1134,10 @@ export function createSafariWebDriver(
                   actions: [
                     {
                       type: "scroll",
-                      x: Math.round(x),
-                      y: Math.round(y),
-                      deltaX: Math.round(deltaX),
-                      deltaY: Math.round(deltaY),
+                      x: roundedFiniteActionValue(x),
+                      y: roundedFiniteActionValue(y),
+                      deltaX: roundedFiniteActionValue(deltaX),
+                      deltaY: roundedFiniteActionValue(deltaY),
                       duration: 0,
                     },
                   ],
