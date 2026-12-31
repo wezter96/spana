@@ -186,6 +186,9 @@ export const recordingRouter = {
       }),
     )
     .handler(async ({ input }) => {
+      if (input.action.type.startsWith("expect.") && input.action.selector === undefined) {
+        throw new Error("expectation actions require an element selector");
+      }
       const action = store.addAction(input.sessionId, input.action);
       if (!action) throw new Error(`Session not found: ${input.sessionId}`);
       return { actionId: action.id };

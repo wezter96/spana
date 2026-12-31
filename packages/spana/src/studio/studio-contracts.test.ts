@@ -10,7 +10,11 @@ import { rejectionOf } from "../testing/rejection-of.js";
 import { studioRouter } from "./api.js";
 import type { StudioContext } from "./context.js";
 import { devicesRouter } from "./routers/devices.js";
-import { executeRecordedAction, recordingRouter } from "./routers/recording.js";
+import {
+  executeRecordedAction,
+  recordingRouter,
+  type RecordedActionExecutionInput,
+} from "./routers/recording.js";
 
 type RpcHandler<Input, Output> = (args: {
   input: Input;
@@ -110,6 +114,11 @@ describe("recorded flow generation", () => {
   });
 });
 
+const ALTERNATIVE_SELECTOR = {
+  suggestedSelector: { testID: "alternative" },
+  bounds: { x: 1, y: 2, width: 3, height: 4 },
+};
+
 function fakeRecordingAgent() {
   const events: string[] = [];
   const agent = uncheckedCast<Record<string, unknown>>({
@@ -125,12 +134,7 @@ function fakeRecordingAgent() {
     swipe: async (direction: string) => void events.push(`swipe:${direction}`),
     pressKey: async (key: string) => void events.push(`pressKey:${key}`),
     back: async () => void events.push("back"),
-    selectors: async () => [
-      {
-        suggestedSelector: { testID: "alternative" },
-        bounds: { x: 1, y: 2, width: 3, height: 4 },
-      },
-    ],
+    selectors: async () => [ALTERNATIVE_SELECTOR],
   });
   const connectCalls: string[] = [];
   const connect = async (platform: string, _config: unknown, deviceId?: string) => {
@@ -140,86 +144,55 @@ function fakeRecordingAgent() {
   return { events, connectCalls, connect: uncheckedCast<never>(connect) };
 }
 
+function executeFake(
+  fake: ReturnType<typeof fakeRecordingAgent>,
+  input: RecordedActionExecutionInput,
+) {
+  return executeRecordedAction(input, uncheckedCast<never>({}), fake.connect);
+}
+
 describe("recording execution contracts", () => {
   test("uses exact default action parameters and returns selector alternatives", async () => {
     const fake = fakeRecordingAgent();
-    const result = await executeRecordedAction(
-      { platform: "web", deviceId: "device-1", actionType: "inputText", params: {} },
-      uncheckedCast<never>({}),
-      fake.connect,
-    );
-    expect(result).toEqual({
-      selectorAlternatives: [
-        {
-          suggestedSelector: { testID: "alternative" },
-          bounds: { x: 1, y: 2, width: 3, height: 4 },
-        },
-      ],
+    const result = await executeFake(fake, {
+      platform: "web",
+      deviceId: "device-1",
+      actionType: "inputText",
+      params: {},
     });
+    expect(result).toEqual({ selectorAlternatives: [ALTERNATIVE_SELECTOR] });
     expect(fake.connectCalls).toEqual(["web:device-1"]);
     expect(fake.events).toEqual(["inputText:"]);
   });
 
   test("uses point params as the tap selector when no element selector exists", async () => {
     const fake = fakeRecordingAgent();
-    await executeRecordedAction(
-      { platform: "web", actionType: "tap", params: { x: 25, y: 40 } },
-      uncheckedCast<never>({}),
-      fake.connect,
-    );
+    await executeFake(fake, { platform: "web", actionType: "tap", params: { x: 25, y: 40 } });
     expect(fake.events).toEqual(["tapXY:25,40"]);
   });
 
   test("prefers an explicit selector over point params", async () => {
     const fake = fakeRecordingAgent();
-    await executeRecordedAction(
-      {
-        platform: "web",
-        actionType: "doubleTap",
-        selector: { testID: "submit" },
-        params: { x: 25, y: 40 },
-      },
-      uncheckedCast<never>({}),
-      fake.connect,
-    );
+    await executeFake(fake, {
+      platform: "web",
+      actionType: "doubleTap",
+      selector: { testID: "submit" },
+      params: { x: 25, y: 40 },
+    });
     expect(fake.events).toEqual(['doubleTap:{"testID":"submit"}']);
   });
 
   test("uses documented scroll, swipe, key, and back defaults", async () => {
     const fake = fakeRecordingAgent();
     for (const actionType of ["scroll", "swipe", "pressKey", "back"] as const) {
-      await executeRecordedAction(
-        { platform: "web", actionType, params: {} },
-        uncheckedCast<never>({}),
-        fake.connect,
-      );
+      await executeFake(fake, { platform: "web", actionType, params: {} });
     }
     expect(fake.events).toEqual(["scroll:down", "swipe:left", "pressKey:", "back"]);
   });
 
   test("does not invoke pointer actions without a usable selector", async () => {
     const fake = fakeRecordingAgent();
-    await executeRecordedAction(
-      { platform: "web", actionType: "longPress", params: {} },
-      uncheckedCast<never>({}),
-      fake.connect,
-    );
-    expect(fake.events).toEqual([]);
-  });
-
-  test("keeps expectation actions local while still refreshing alternatives", async () => {
-    const fake = fakeRecordingAgent();
-    const result = await executeRecordedAction(
-      { platform: "web", actionType: "expect.toBeVisible", params: {} },
-      uncheckedCast<never>({}),
-      fake.connect,
-    );
-    expect(result.selectorAlternatives).toEqual([
-      {
-        suggestedSelector: { testID: "alternative" },
-        bounds: { x: 1, y: 2, width: 3, height: 4 },
-      },
-    ]);
+    await executeFake(fake, { platform: "web", actionType: "longPress", params: {} });
     expect(fake.events).toEqual([]);
   });
 });
@@ -328,7 +301,7 @@ describe("recording action contracts", () => {
       {
         sessionId: string;
         action: {
-          type: "tap";
+          type: "tap" | "expect.toBeVisible";
           selectorAlternatives: [];
           params: { x: number; y: number };
           timestamp: number;
@@ -362,6 +335,22 @@ describe("recording action contracts", () => {
     expect(session.actions[0]?.selector).toBeUndefined();
     const generated = await generate({ input: { sessionId, flowName: "Point tap" }, context });
     expect(generated.code).toContain("await app.tapXY(25, 40);");
+
+    const message = await rejectionOf(
+      addAction({
+        input: {
+          sessionId,
+          action: {
+            type: "expect.toBeVisible",
+            selectorAlternatives: [],
+            params: { x: 25, y: 40 },
+            timestamp: 2,
+          },
+        },
+        context,
+      }),
+    );
+    expect(message).toBe("expectation actions require an element selector");
   });
 });
 
