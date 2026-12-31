@@ -113,7 +113,11 @@ export function resolveArtifactConfig(
 ): ResolvedArtifactConfig {
   const resolved: ResolvedArtifactConfig = { ...DEFAULT_ARTIFACT_CONFIG };
   for (const config of configs) {
-    if (config) Object.assign(resolved, config);
+    if (!config) continue;
+    const definedValues = Object.fromEntries(
+      Object.entries(config).filter(([, value]) => value !== undefined),
+    );
+    Object.assign(resolved, definedValues);
   }
   return resolved;
 }
