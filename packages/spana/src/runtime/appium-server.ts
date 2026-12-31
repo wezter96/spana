@@ -98,6 +98,7 @@ function spawnAppiumChild(
 
 function attachProcessListeners(
   child: ChildProcess,
+  binary: string,
   port: number,
   log: (line: string) => void,
 ): ExitTracker {
@@ -116,17 +117,21 @@ function attachProcessListeners(
   // Fail fast if the child exits before we see readiness. "close" comes after its output ended.
   const tracker: ExitTracker = { error: null };
   child.once("close", (code, signal) => {
-    if (code !== 0 && code !== null) {
-      const message = `Appium server exited early with code ${code}`;
-      tracker.error = /EADDRINUSE|already in use|port \d+ in use/i.test(outputTail)
-        ? new PortInUseError({ message: `${message}: port ${port} is in use` })
-        : new Error(message);
-    } else if (signal) {
-      tracker.error = new Error(`Appium server exited early with signal ${signal}`);
-    }
+    if (tracker.error) return;
+    const message =
+      code === null
+        ? `Appium server exited early with signal ${signal ?? "unknown"}`
+        : `Appium server exited early with code ${code}`;
+    tracker.error = /EADDRINUSE|already in use|port \d+ in use/i.test(outputTail)
+      ? new PortInUseError({ message: `${message}: port ${port} is in use` })
+      : new Error(message);
   });
   child.once("error", (err) => {
-    tracker.error = err;
+    tracker.error = new Error(
+      `Failed to spawn \`${binary}\`: ${err.message}. ` +
+        `Install Appium globally (npm i -g appium) and its drivers, or point --appium-url at an existing server.`,
+      { cause: err },
+    );
   });
 
   return tracker;
@@ -139,7 +144,8 @@ async function isAppiumReady(url: string): Promise<boolean> {
   if (!res?.ok) return false;
   const text = await res.text().catch(() => "");
   const parsed = Schema.decodeOption(AppiumStatusJsonSchema)(text);
-  return !(Option.isSome(parsed) && parsed.value.value?.ready === false);
+  if (Option.isNone(parsed)) return false;
+  return parsed.value.value?.ready === true;
 }
 
 async function pollUntilReady(
@@ -206,7 +212,7 @@ async function startOnce(opts: AutoStartOptions): Promise<AutoStartedAppium> {
   log(`[appium] starting on ${url}`);
 
   const child = spawnAppiumChild(binary, port, opts.extraArgs);
-  const tracker = attachProcessListeners(child, port, log);
+  const tracker = attachProcessListeners(child, binary, port, log);
 
   try {
     await pollUntilReady(url, Date.now() + readyTimeout, tracker, log);
