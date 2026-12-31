@@ -272,12 +272,16 @@ export const batch = (
             batchStartedAt,
           );
           if (!batchRes.ok) {
-            const failed =
+            const indexed =
               batchRes.failedIndex !== undefined ? batchRes.steps[batchRes.failedIndex] : undefined;
+            const hasFailedIndex = indexed?.status === "failed";
+            const failed = hasFailedIndex
+              ? indexed
+              : batchRes.steps.find((step) => step.status === "failed");
             const cmd = failed?.command ?? "batch";
-            const idxLabel = batchRes.failedIndex !== undefined ? `#${batchRes.failedIndex} ` : "";
+            const idxLabel = hasFailedIndex ? `#${batchRes.failedIndex} ` : "";
             return yield* new DriverError({
-              message: `batch step ${idxLabel}(${cmd}) failed: ${batchRes.error ?? "unknown error"}`,
+              message: `batch step ${idxLabel}(${cmd}) failed: ${batchRes.error ?? failed?.error ?? "unknown error"}`,
             });
           }
           return undefined;
