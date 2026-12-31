@@ -518,6 +518,29 @@ describe("Android profiler error-path contracts", () => {
     };
   };
 
+  test("an already-expired Perfetto recorder does not wedge the profiler", async () => {
+    const profiler = createAndroidProfiler({
+      serial: "s",
+      packageName: "com.app",
+      perfetto: true,
+      outputPath: "/tmp/expired.perfetto-trace",
+      exec: async (args) => {
+        const cmd = args.join(" ");
+        if (cmd.includes("perfetto --background")) return "123";
+        if (cmd.endsWith("framestats")) return "Total frames rendered: 1";
+        if (cmd.includes("kill -TERM") || cmd.includes("kill -0")) {
+          throw new Error("No such process");
+        }
+        return "";
+      },
+    });
+    await profiler.start();
+    const report = await profiler.stop();
+    expect(report.rawTracePath).toBe("/tmp/expired.perfetto-trace");
+    await profiler.start();
+    await profiler.stop();
+  });
+
   test("missing frames and missing memory become warnings or omissions, never throw", async () => {
     const profiler = createAndroidProfiler({
       serial: "s",

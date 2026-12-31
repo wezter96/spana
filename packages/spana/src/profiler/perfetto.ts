@@ -197,7 +197,15 @@ export function createAndroidProfiler(options: AndroidProfilerOptions): Profiler
       ]);
       let rawTracePath: string | undefined;
       if (perfettoPid) {
-        await shell("kill", "-TERM", perfettoPid);
+        try {
+          await shell("kill", "-TERM", perfettoPid);
+        } catch (error) {
+          const alive = await shell("kill", "-0", perfettoPid).then(
+            () => true,
+            () => false,
+          );
+          if (alive) throw error;
+        }
         // Perfetto writes the trace on exit; wait (up to 5 s) until the process is gone.
         for (let i = 0; i < 50; i++) {
           const alive = await shell("kill", "-0", perfettoPid).then(
