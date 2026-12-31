@@ -108,6 +108,7 @@ describe("cross-platform Playwright cache contracts", () => {
     ]);
     expect(playwrightChromiumExecutableCandidates("linux")).toEqual([
       "chrome-linux64/chrome",
+      "chrome-linux-arm64/chrome",
       "chrome-linux/chrome",
     ]);
     expect(playwrightChromiumExecutableCandidates("win32")).toEqual([

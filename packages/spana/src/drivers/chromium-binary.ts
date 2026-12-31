@@ -170,7 +170,7 @@ export function playwrightChromiumExecutableCandidates(platform: string): string
     ];
   }
   if (platform === "linux") {
-    return ["chrome-linux64/chrome", "chrome-linux/chrome"];
+    return ["chrome-linux64/chrome", "chrome-linux-arm64/chrome", "chrome-linux/chrome"];
   }
   return ["chrome-win64/chrome.exe", "chrome-win/chrome.exe"];
 }
