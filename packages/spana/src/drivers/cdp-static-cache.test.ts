@@ -218,6 +218,19 @@ describe("fresh cache warm: which assets a flow gets", () => {
       "http://a.test/common.js",
     ]);
 
+    const obsolete = new WarmAssetList(10, 2, 4, 0.5);
+    obsolete.nextFlow();
+    obsolete.add("http://a.test", "http://a.test/old.js", "Script");
+    obsolete.nextFlow();
+    obsolete.observeFlowOrigin("http://a.test");
+    obsolete.nextFlow();
+    obsolete.observeFlowOrigin("http://document-only-b.test");
+    obsolete.nextFlow();
+    obsolete.observeFlowOrigin("http://document-only-c.test");
+    obsolete.nextFlow();
+    obsolete.observeFlowOrigin("http://a.test");
+    expect(obsolete.get("http://a.test")).toEqual([]);
+
     const ordered = new WarmAssetList(10, 4, 4, 0.5);
     for (let flow = 0; flow < 4; flow++) {
       ordered.nextFlow();

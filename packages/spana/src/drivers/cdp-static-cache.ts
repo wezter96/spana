@@ -188,9 +188,16 @@ export class WarmAssetList {
       flows = [];
       this.activeFlowsByOrigin.set(topOrigin, flows);
       while (this.activeFlowsByOrigin.size > this.maxOrigins) {
-        const oldest = this.activeFlowsByOrigin.keys().next().value;
-        if (oldest === undefined) break;
-        this.activeFlowsByOrigin.delete(oldest);
+        let victim: string | undefined;
+        for (const candidate of this.activeFlowsByOrigin.keys()) {
+          if (!this.byOrigin.has(candidate)) {
+            victim = candidate;
+            break;
+          }
+        }
+        victim ??= this.activeFlowsByOrigin.keys().next().value;
+        if (victim === undefined) break;
+        this.activeFlowsByOrigin.delete(victim);
       }
     }
     if (flows[flows.length - 1] !== this.flowSeq) flows.push(this.flowSeq);
@@ -203,7 +210,6 @@ export class WarmAssetList {
   }
 
   add(topOrigin: string, url: string, type: WarmResourceType, varies = false): void {
-    this.rememberActiveFlow(topOrigin);
     let o = this.byOrigin.get(topOrigin);
     if (!o) {
       o = { assets: new Map() };
@@ -214,6 +220,7 @@ export class WarmAssetList {
         this.byOrigin.delete(oldest);
       }
     }
+    this.rememberActiveFlow(topOrigin);
     const prev = o.assets.get(url);
     const seen = prev?.seen ?? [];
     if (seen[seen.length - 1] !== this.flowSeq) seen.push(this.flowSeq);
