@@ -94,6 +94,51 @@ function connectAuthenticatedClient(
   });
 }
 
+function connectRawWebSocket(
+  server: ReturnType<typeof createSpanaBridgeChannel>,
+): Promise<WebSocket> {
+  return new Promise((resolve, reject) => {
+    const url = server.url;
+    if (!url) {
+      reject(new Error("bridge server is not listening"));
+      return;
+    }
+    const ws = new WebSocket(url);
+    ws.addEventListener("open", () => resolve(ws));
+    ws.addEventListener("error", () => reject(new Error("bridge websocket failed")));
+  });
+}
+
+function closeCode(ws: WebSocket): Promise<number> {
+  return new Promise((resolve) => {
+    ws.addEventListener("close", (event) => resolve(event.code));
+  });
+}
+
+describe("SpanaBridgeChannel lifecycle", () => {
+  it("shares one listener between concurrent start calls", async () => {
+    const server = createSpanaBridgeChannel({ port: 0 });
+    const [first, second] = await Promise.all([server.start(), server.start()]);
+    try {
+      expect(second).toEqual(first);
+      expect(server.url).toBe(first.url);
+      expect(server.port).toBe(first.port);
+    } finally {
+      await server.disconnect();
+    }
+  });
+
+  it("does not leak a listener when disconnect races startup", async () => {
+    const server = createSpanaBridgeChannel({ port: 0 });
+    const starting = server.start();
+    await server.disconnect();
+    await starting;
+    expect(server.url).toBeNull();
+    expect(server.port).toBeNull();
+    expect(server.isConnected()).toBe(false);
+  });
+});
+
 describe("SpanaBridgeChannel hardening", () => {
   it("rejects invalid ports and timing options eagerly", () => {
     for (const options of [
@@ -135,6 +180,148 @@ describe("SpanaBridgeChannel hardening", () => {
         await rejectionOf(server.query({ point: { x: 0, y: Number.POSITIVE_INFINITY } })),
       ).toContain("finite");
       expect(methods).toEqual([]);
+    } finally {
+      ws.close();
+      await server.disconnect();
+    }
+  });
+
+  it("routes only the exact native selector subset to bridge methods", async () => {
+    const server = createSpanaBridgeChannel({ port: 0 });
+    await server.start();
+    const ws = await connectAuthenticatedClient(server, (proof) =>
+      JSON.stringify({ type: "auth-response", proof, meta: {} }),
+    );
+    const calls: Array<{ method: string; script: unknown; selector: unknown }> = [];
+    ws.addEventListener("message", (event) => {
+      const message: unknown = JSON.parse(String(event.data));
+      if (!isRecord(message) || typeof message["id"] !== "number") return;
+      const params = isRecord(message["params"]) ? message["params"] : {};
+      calls.push({
+        method: String(message["method"]),
+        script: params["script"],
+        selector: params["selector"],
+      });
+      ws.send(JSON.stringify({ id: message["id"], result: [] }));
+    });
+
+    try {
+      for (const selector of [
+        "ready",
+        { testID: "ready" },
+        { text: "ready" },
+        { accessibilityLabel: "ready" },
+        { role: "button" },
+        { role: "button", name: "Ready" },
+        { point: { x: 1, y: 2 } },
+      ]) {
+        expect(await server.query(uncheckedCast(selector))).toEqual([]);
+      }
+      expect(calls.map((call) => call.method)).toEqual(Array.from({ length: 7 }, () => "query"));
+      expect(calls[0]?.selector).toBe("ready");
+      expect(calls[1]?.selector).toEqual({ testID: "ready" });
+      expect(calls[6]?.selector).toEqual({ point: { x: 1, y: 2 } });
+
+      calls.length = 0;
+      for (const selector of [
+        { css: "button" },
+        { testID: "ready", exact: true },
+        { text: /ready/ },
+        { role: "button", name: /Ready/ },
+      ]) {
+        expect(await server.query(uncheckedCast(selector))).toEqual([]);
+      }
+      expect(calls.map((call) => call.method)).toEqual(Array.from({ length: 4 }, () => "evaluate"));
+      expect(calls.every((call) => typeof call.script === "string")).toBe(true);
+    } finally {
+      ws.close();
+      await server.disconnect();
+    }
+  });
+
+  it("cleans pending calls when a websocket write throws and normalizes malformed match results", async () => {
+    const server = createSpanaBridgeChannel({ port: 0 });
+    await server.start();
+    const ws = await connectAuthenticatedClient(server, (proof) =>
+      JSON.stringify({ type: "auth-response", proof, meta: {} }),
+    );
+    ws.addEventListener("message", (event) => {
+      const message: unknown = JSON.parse(String(event.data));
+      if (!isRecord(message) || typeof message["id"] !== "number") return;
+      ws.send(JSON.stringify({ id: message["id"], result: [] }));
+    });
+
+    try {
+      expect(
+        await server.waitForMatch({ testID: "ready" }, { kind: "text", expected: "ready" }),
+      ).toEqual({
+        matched: false,
+      });
+
+      const conn = await server.waitForClient();
+      const internals = uncheckedCast<{ pending: Map<number, unknown> }>(server);
+      uncheckedCast<{ send(text: string): void }>(conn).send = () => {
+        throw new Error("socket exploded");
+      };
+      expect(await rejectionOf(server.query("ready"))).toBe("socket exploded");
+      expect(internals.pending.size).toBe(0);
+    } finally {
+      ws.close();
+      await server.disconnect();
+    }
+  });
+
+  it("closes malformed or incorrect authentication handshakes with a policy violation", async () => {
+    const server = createSpanaBridgeChannel({ port: 0 });
+    await server.start();
+
+    const badNonce = await connectRawWebSocket(server);
+    const badNonceClosed = closeCode(badNonce);
+    badNonce.send(JSON.stringify({ type: "auth-init", nonce: "not-hex" }));
+    expect(await badNonceClosed).toBe(1008);
+
+    const wrongProof = await connectRawWebSocket(server);
+    const wrongProofClosed = closeCode(wrongProof);
+    const nonce = randomBytes(32).toString("hex");
+    wrongProof.addEventListener("message", (event) => {
+      const message: unknown = JSON.parse(String(event.data));
+      if (isRecord(message) && message["type"] === "auth-challenge") {
+        wrongProof.send(JSON.stringify({ type: "auth-response", proof: "00".repeat(32) }));
+      }
+    });
+    wrongProof.send(JSON.stringify({ type: "auth-init", nonce }));
+    expect(await wrongProofClosed).toBe(1008);
+    expect(server.isConnected()).toBe(false);
+
+    await server.disconnect();
+  });
+
+  it("times out brand-new-client waiters and formats bridge error payloads exactly", async () => {
+    const server = createSpanaBridgeChannel({ port: 0, requestTimeoutMs: 20 });
+    expect(await rejectionOf(server.waitForNextClient(1))).toContain(
+      "Timed out after 1ms waiting for spana-bridge client on 127.0.0.1:0",
+    );
+    expect(await rejectionOf(server.waitForNextClient(Number.NaN))).toContain(
+      "finite non-negative number",
+    );
+
+    await server.start();
+    const ws = await connectAuthenticatedClient(server, (proof) =>
+      JSON.stringify({ type: "auth-response", proof, meta: {} }),
+    );
+    ws.addEventListener("message", (event) => {
+      const message: unknown = JSON.parse(String(event.data));
+      if (!isRecord(message) || typeof message["id"] !== "number") return;
+      const errors: unknown[] = ["plain failure", { message: "object failure" }, true, {}];
+      const error = errors[message["id"] - 1];
+      ws.send(JSON.stringify({ id: message["id"], error }));
+    });
+
+    try {
+      expect(await rejectionOf(server.call("probe"))).toBe("spana-bridge error: plain failure");
+      expect(await rejectionOf(server.call("probe"))).toBe("spana-bridge error: object failure");
+      expect(await rejectionOf(server.call("probe"))).toBe("spana-bridge error: true");
+      expect(await rejectionOf(server.call("probe"))).toBe("spana-bridge error: {}");
     } finally {
       ws.close();
       await server.disconnect();

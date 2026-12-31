@@ -165,6 +165,7 @@ export class SpanaBridgeChannel implements DomChannel {
   private readonly requestTimeoutMs: number;
 
   private server: MinimalWsServer | null = null;
+  private startInFlight: Promise<{ host: string; port: number; url: string }> | undefined;
   private activeConn: WsConnection | null = null;
   private nextId = 1;
   private pending = new Map<number, PendingBridgeCall>();
@@ -221,13 +222,17 @@ export class SpanaBridgeChannel implements DomChannel {
     if (this.server) {
       return { host: this.server.host, port: this.server.port, url: this.server.url };
     }
-
-    const server = await startMinimalWsServer(this.host, this.requestedPort);
-    this.server = server;
-
-    server.onConnection((conn) => this.authenticateConnection(conn));
-
-    return { host: server.host, port: server.port, url: server.url };
+    if (!this.startInFlight) {
+      this.startInFlight = (async () => {
+        const server = await startMinimalWsServer(this.host, this.requestedPort);
+        this.server = server;
+        server.onConnection((conn) => this.authenticateConnection(conn));
+        return { host: server.host, port: server.port, url: server.url };
+      })().finally(() => {
+        this.startInFlight = undefined;
+      });
+    }
+    return this.startInFlight;
   }
 
   private authenticateConnection(conn: WsConnection): void {
@@ -363,7 +368,13 @@ export class SpanaBridgeChannel implements DomChannel {
         reject,
         timer,
       });
-      conn.send(JSON.stringify({ id, method, params: params ?? {} }));
+      try {
+        conn.send(JSON.stringify({ id, method, params: params ?? {} }));
+      } catch (error) {
+        this.pending.delete(id);
+        clearTimeout(timer);
+        throw error;
+      }
     });
   }
 
@@ -448,7 +459,7 @@ export class SpanaBridgeChannel implements DomChannel {
     const res = await this.evaluate<DomWaitForMatchResult>(
       buildDomWaitForMatchScript(selector, options),
     );
-    return res && typeof res === "object" ? res : { matched: false };
+    return isRecord(res) ? res : { matched: false };
   }
 
   async dispatch(selector: Selector, eventType: string, eventInit?: object): Promise<boolean> {
@@ -506,6 +517,9 @@ export class SpanaBridgeChannel implements DomChannel {
   }
 
   async disconnect(): Promise<void> {
+    if (this.startInFlight) {
+      await this.startInFlight.catch(() => undefined);
+    }
     for (const waiter of this.connectionWaiters) {
       clearTimeout(waiter.timer);
       waiter.reject(new Error("spana-bridge server stopped"));
