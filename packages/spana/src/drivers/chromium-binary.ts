@@ -63,12 +63,15 @@ export function playwrightCacheRootsForPlatform(
   env: Record<string, string | undefined>,
   home: string,
   cwd: string,
+  playwrightBases: string[] = [import.meta.url],
 ): string[] {
   const roots: string[] = [];
   // Playwright uses only PLAYWRIGHT_BROWSERS_PATH when it is set, so spana does too.
   const envRoot = env["PLAYWRIGHT_BROWSERS_PATH"];
   if (envRoot === "0") {
-    return playwrightCorePackageJsons().map((file) => join(dirname(file), ".local-browsers"));
+    return playwrightCorePackageJsons(playwrightBases)
+      .slice(0, 1)
+      .map((file) => join(dirname(file), ".local-browsers"));
   }
   if (envRoot) {
     const platformPath = platform === "win32" ? win32 : posix;

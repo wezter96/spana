@@ -178,28 +178,21 @@ describe("3.39 Playwright cache revision", () => {
     expect(resolveChromiumBinary({})).toEqual({ kind: "headless-shell", executablePath: valid });
   });
 
-  test("PLAYWRIGHT_BROWSERS_PATH=0 uses the project's local playwright browser cache", () => {
-    const project = join(cache, "local-proj");
-    const exe = touch(
-      join(
-        project,
-        "node_modules",
-        "playwright-core",
-        ".local-browsers",
-        "chromium_headless_shell-1300",
-        shellRel,
-      ),
-    );
-    writeFileSync(join(project, "package.json"), "{}");
-    writeFileSync(join(project, "node_modules", "playwright-core", "package.json"), "{}");
-    process.env["PLAYWRIGHT_BROWSERS_PATH"] = "0";
-    const cwd = process.cwd();
-    process.chdir(project);
-    try {
-      expect(findPlaywrightCachedHeadlessShell()).toBe(exe);
-    } finally {
-      process.chdir(cwd);
+  test("PLAYWRIGHT_BROWSERS_PATH=0 uses only the first resolved Playwright installation", () => {
+    const first = join(cache, "first-proj");
+    const second = join(cache, "second-proj");
+    for (const project of [first, second]) {
+      mkdirSync(join(project, "node_modules", "playwright-core"), { recursive: true });
+      writeFileSync(join(project, "package.json"), "{}");
+      writeFileSync(join(project, "node_modules", "playwright-core", "package.json"), "{}");
     }
+    process.env["PLAYWRIGHT_BROWSERS_PATH"] = "0";
+    expect(
+      playwrightCacheRootsForPlatform("linux", process.env, join(cache, "home"), cache, [
+        join(first, "package.json"),
+        join(second, "package.json"),
+      ]),
+    ).toEqual([join(first, "node_modules", "playwright-core", ".local-browsers")]);
   });
 
   test("reads the revision from a playwright-core install", () => {
