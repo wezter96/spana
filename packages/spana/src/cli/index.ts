@@ -226,7 +226,7 @@ if (command === "test") {
     } else if (arg === "--caps" && next) {
       capsPath = next;
       i++;
-    } else if (arg === "--caps-json" && next) {
+    } else if (arg === "--caps-json" && next !== undefined) {
       capsJson = next;
       i++;
     } else if (arg === "--no-provider-reporting") {
