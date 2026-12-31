@@ -273,7 +273,9 @@ export const batch = (
           );
           if (!batchRes.ok) {
             const failed =
-              batchRes.failedIndex !== undefined ? batchRes.steps[batchRes.failedIndex] : undefined;
+              batchRes.failedIndex !== undefined
+                ? batchRes.steps[batchRes.failedIndex]
+                : batchRes.steps.find((step) => step.status === "failed");
             const cmd = failed?.command ?? "batch";
             const idxLabel = batchRes.failedIndex !== undefined ? `#${batchRes.failedIndex} ` : "";
             return yield* new DriverError({
