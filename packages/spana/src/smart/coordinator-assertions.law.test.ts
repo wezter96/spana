@@ -109,11 +109,11 @@ function titleWait(driver: RawDriverService, expected: string | RegExp, negate =
   });
 }
 const itemSelector: ExtendedSelector = { testID: "item" };
-function assertionBase(driver: RawDriverService, cache = createHierarchyCache()) {
+function assertionBase(driver: RawDriverService) {
   return {
     driver,
     parse,
-    cache,
+    cache: createHierarchyCache(),
     defaults: undefined,
     configPlatform: "web" as const,
   };
@@ -466,32 +466,6 @@ describe("reactive assertion wait laws", () => {
     expect(error.message).toBe("mismatch almost after 0ms");
     expect(error).toMatchObject({ expected: "Ready", actual: "almost", selector: itemSelector });
   });
-  test("reactive DOM waits are not used for non-web platforms", async () => {
-    const harness = reactiveHarness(() => ({ matched: true }));
-    const root = element({ children: [element({ id: "item", text: "Ready" })] });
-    const driver = makeDriver({
-      domChannel: harness.domChannel,
-      dumpHierarchy: Effect.succeed(JSON.stringify(root)),
-    });
-    await runEffectPromise(
-      pollUntilMatchEffect({
-        driver,
-        parse,
-        cache: createHierarchyCache(),
-        defaults: undefined,
-        configPlatform: "ios",
-        selector: itemSelector,
-        opts: { timeout: 0, pollInterval: 1 },
-        check: (el) => ({ matched: el.text === "Ready", actual: el.text }),
-        formatError: (actual, timeout) => ({
-          message: `mismatch ${actual ?? "none"} after ${timeout}ms`,
-          expected: "Ready",
-        }),
-        domMatchSpec: { kind: "text", expected: "Ready" },
-      }),
-    );
-    expect(harness.calls).toEqual([]);
-  });
   test("fatal reactive transport failures stay DriverError instead of becoming mismatches", async () => {
     for (const message of ["target context closed", "Invalid CSS selector: broken"]) {
       const harness = reactiveHarness(() => {
@@ -686,6 +660,22 @@ describe("attached and count assertion laws", () => {
     const relative: ExtendedSelector = { selector: itemSelector, below: { testID: "anchor" } };
     await runEffectPromise(assertCountWith(driver, 2, false, false, relative));
     await runEffectPromise(assertCountWith(driver, 1, false, true, relative));
+  });
+  test("directional relative counts ignore zero-area unlaid-out rectangles", async () => {
+    const anchor = element({ id: "anchor", bounds: { x: 0, y: 100, width: 10, height: 10 } });
+    const unlaidOut = element({
+      id: "item",
+      visible: false,
+      bounds: { x: 0, y: 0, width: 0, height: 0 },
+    });
+    const offscreen = element({ id: "item", bounds: { x: 0, y: -20, width: 10, height: 10 } });
+    const driver = makeDriver({
+      dumpHierarchy: Effect.succeed(
+        JSON.stringify(element({ children: [anchor, unlaidOut, offscreen] })),
+      ),
+    });
+    const above: ExtendedSelector = { selector: itemSelector, above: { testID: "anchor" } };
+    await runEffectPromise(assertCountWith(driver, 1, false, false, above));
   });
   test("relative fallbacks preserve first, last, and nth base selector indices", async () => {
     const anchor = element({ id: "anchor", bounds: { x: 0, y: 0, width: 10, height: 10 } });

@@ -819,17 +819,24 @@ function applyChildOfConstraint(
   return candidates.filter((el) => descendantSet.has(el) && el !== parent);
 }
 
+function hasLayoutGeometry(element: Element): boolean {
+  const bounds = element.bounds;
+  return (
+    [bounds.x, bounds.y, bounds.width, bounds.height].every(Number.isFinite) &&
+    bounds.width > 0 &&
+    bounds.height > 0
+  );
+}
+
 function resolveRelativeElements(
   root: Element,
   rel: RelativeSelector,
   initial: readonly Element[],
 ): Element[] {
   if (initial.length === 0) return [];
-  const narrowed = applyDirectionalConstraints(
-    root,
-    [...initial],
-    collectDirectionalConstraints(rel),
-  );
+  const constraints = collectDirectionalConstraints(rel);
+  const candidates = constraints.length > 0 ? initial.filter(hasLayoutGeometry) : [...initial];
+  const narrowed = applyDirectionalConstraints(root, candidates, constraints);
   if (!narrowed) return [];
   return (rel.childOf ? applyChildOfConstraint(root, narrowed, rel.childOf) : narrowed) ?? [];
 }
