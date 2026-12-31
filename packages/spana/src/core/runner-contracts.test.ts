@@ -1,5 +1,5 @@
 import { describe, expect, it } from "bun:test";
-import { mkdir, mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -46,11 +46,13 @@ describe("runner adversarial contracts", () => {
       const gherkinModule = fileURLToPath(new URL("../gherkin/index.ts", import.meta.url));
       const stepPath = join(stepsDir, "main.steps.ts");
       const evaluationsPath = join(root, "evaluations.log");
-      await writeFile(
-        join(stepsDir, "dep.ts"),
-        `export const suffix = "step";
+      const writeDep = async (suffix: string) => {
+        await writeFile(
+          join(stepsDir, "dep.ts"),
+          `export const suffix = ${JSON.stringify(suffix)};
 `,
-      );
+        );
+      };
       const writeSteps = async (prefix: string) => {
         await writeFile(
           stepPath,
@@ -63,26 +65,52 @@ Given(${JSON.stringify(`${prefix} `)} + suffix, async () => {});
         );
       };
 
+      await writeDep("one");
       await writeSteps("first");
       globalRegistry.clear();
       await loadStepFiles([stepPath]);
       await loadStepFiles([stepPath]);
-      expect(globalRegistry.getSteps().map((step) => step.pattern)).toEqual(["first step"]);
+      expect(globalRegistry.getSteps().map((step) => step.pattern)).toEqual(["first one"]);
       expect((await Bun.file(evaluationsPath).text()).trim().split("\n")).toEqual(["first"]);
 
       globalRegistry.clear();
+      await writeDep("two");
       await writeSteps("second");
-      await loadStepFiles([stepPath], { reloadKey: "watch-1" });
-      expect(globalRegistry.getSteps().map((step) => step.pattern)).toEqual(["second step"]);
+      await loadStepFiles([stepPath], { reloadKey: "watch-contract-1" });
+      expect(globalRegistry.getSteps().map((step) => step.pattern)).toEqual(["second two"]);
+      await loadStepFiles([stepPath], { reloadKey: "watch-contract-1" });
+      expect(globalRegistry.getSteps().map((step) => step.pattern)).toEqual(["second two"]);
       expect((await Bun.file(evaluationsPath).text()).trim().split("\n")).toEqual([
         "first",
         "second",
       ]);
-      expect((await readdir(stepsDir)).filter((name) => name.startsWith(".spana-reload-"))).toEqual(
-        [],
-      );
     } finally {
       globalRegistry.clear();
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it("reloads step files whose directories are read-only", async () => {
+    const root = await mkdtemp(join(tmpdir(), "spana-runner-readonly-steps-"));
+    const stepsDir = join(root, "steps");
+    try {
+      await mkdir(stepsDir, { recursive: true });
+      const gherkinModule = fileURLToPath(new URL("../gherkin/index.ts", import.meta.url));
+      const stepPath = join(stepsDir, "readonly.steps.ts");
+      await writeFile(
+        stepPath,
+        `import { Given } from ${JSON.stringify(gherkinModule)};
+Given("readonly step", async () => {});
+`,
+      );
+      await chmod(stepsDir, 0o555);
+
+      globalRegistry.clear();
+      await loadStepFiles([stepPath], { reloadKey: "watch-readonly" });
+      expect(globalRegistry.getSteps().map((step) => step.pattern)).toEqual(["readonly step"]);
+    } finally {
+      globalRegistry.clear();
+      await chmod(stepsDir, 0o755).catch(() => {});
       await rm(root, { recursive: true, force: true });
     }
   });

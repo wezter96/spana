@@ -1,4 +1,5 @@
 import { Predicate } from "effect";
+import { uncheckedCast } from "../core/unchecked-generic.js";
 import type { ScenarioStepKeyword } from "../report/types.js";
 import type { FlowContext } from "../api/flow.js";
 
@@ -62,4 +63,11 @@ class StepRegistry {
   }
 }
 
-export const globalRegistry = new StepRegistry();
+const globalRegistryKey = Symbol.for("spana.gherkin.globalRegistry");
+const existingRegistry: unknown = Reflect.get(globalThis, globalRegistryKey);
+const registry = existingRegistry ?? new StepRegistry();
+if (existingRegistry === undefined) Reflect.set(globalThis, globalRegistryKey, registry);
+
+// Watch reloads evaluate step files in a fresh module graph. Keep the registry itself shared
+// across those module instances so their registrations reach the host runner.
+export const globalRegistry = uncheckedCast<StepRegistry>(registry);

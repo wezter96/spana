@@ -1,9 +1,9 @@
 import { Predicate } from "effect";
-import { randomUUID } from "node:crypto";
 import type { compileFeature as CompileFeatureFn } from "../gherkin/compiler.js";
 import { ifTruthy } from "./compact.js";
-import { copyFile, readdir, readFile, stat, unlink } from "node:fs/promises";
-import { dirname, join, resolve, sep } from "node:path";
+import { readdir, readFile, stat } from "node:fs/promises";
+import { join, resolve, sep } from "node:path";
+import { pathToFileURL } from "node:url";
 import { isRecord } from "./type-guards.js";
 import type { FlowDefinition, FlowSkipCondition } from "../api/flow.js";
 import type { Platform } from "../schemas/selector.js";
@@ -142,26 +142,38 @@ export interface LoadStepFilesOptions {
   reloadKey?: string | undefined;
 }
 
+let activeReloadGraph: { key: string; graph: Bun.ModuleGraph } | undefined;
+
+function reloadGraphForKey(key: string): Bun.ModuleGraph {
+  if (activeReloadGraph?.key === key) return activeReloadGraph.graph;
+  activeReloadGraph?.graph.dispose();
+  const graph = new Bun.ModuleGraph();
+  activeReloadGraph = { key, graph };
+  return graph;
+}
+
+async function importReloadedStepFile(absolute: string, reloadKey: string): Promise<unknown> {
+  // Bun's module cache ignores URL queries. One fresh graph per watch rerun reloads the entry
+  // and its dependencies, while the graph cache deduplicates step files shared across projects.
+  if (typeof Bun !== "undefined" && typeof Bun.ModuleGraph === "function") {
+    return reloadGraphForKey(reloadKey).import(absolute);
+  }
+
+  const fileStat = await stat(absolute);
+  const specifier = `${pathToFileURL(absolute).href}?spana_reload=${encodeURIComponent(reloadKey)}-${fileStat.mtimeMs}-${fileStat.size}`;
+  return import(specifier);
+}
+
 /**
  * Load step definition files so their Given/When/Then registrations
  * are available before feature compilation.
  */
-async function importReloadedStepFile(absolute: string): Promise<unknown> {
-  // Bun's module cache ignores URL queries, and a fresh ModuleGraph would also isolate the
-  // registry module. A sibling `.mts` copy reloads the entry while preserving relative imports.
-  const copyPath = join(dirname(absolute), `.spana-reload-${randomUUID()}.mts`);
-  await copyFile(absolute, copyPath);
-  try {
-    return await import(copyPath);
-  } finally {
-    await unlink(copyPath).catch(() => {});
-  }
-}
-
 async function loadStepFile(path: string, reloadKey?: string): Promise<void> {
   const absolute = resolve(path);
   const stepModule: unknown =
-    reloadKey === undefined ? await import(absolute) : await importReloadedStepFile(absolute);
+    reloadKey === undefined
+      ? await import(absolute)
+      : await importReloadedStepFile(absolute, reloadKey);
   if (stepModule === null) {
     throw new Error(`Invalid step module: ${path}`);
   }
