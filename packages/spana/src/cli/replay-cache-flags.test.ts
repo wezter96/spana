@@ -35,8 +35,12 @@ describe("readReplayCacheFlag", () => {
     }
   });
 
-  test("empty cache-dir values are still consumed", () => {
-    expect(read("--cache-dir", "")).toEqual({ flags: { cacheDir: "" }, used: 2 });
+  test("empty cache-dir values are consumed without discarding an earlier directory", () => {
+    expect(read("--cache-dir", "")).toEqual({ flags: {}, used: 2 });
+    const flags: ReplayCacheFlags = {};
+    expect(readReplayCacheFlag("--cache-dir", "real-dir", flags)).toBe(2);
+    expect(readReplayCacheFlag("--cache-dir", "", flags)).toBe(2);
+    expect(flags.cacheDir).toBe("real-dir");
   });
 
   test("law: only exact flags consume arguments, and consumption never exceeds 2", () => {
@@ -52,7 +56,7 @@ describe("readReplayCacheFlag", () => {
         const expected: ReplayCacheFlags = {};
         if (arg === "--strict-cache") expected.strictCache = true;
         if (arg === "--no-cache") expected.noCache = true;
-        if (arg === "--cache-dir" && next !== undefined) expected.cacheDir = next;
+        if (arg === "--cache-dir" && next) expected.cacheDir = next;
         expect(flags).toEqual(expected);
       }),
     );

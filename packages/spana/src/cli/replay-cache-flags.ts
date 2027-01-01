@@ -26,7 +26,10 @@ export function readReplayCacheFlag(
     return 1;
   }
   if (arg === "--cache-dir" && next !== undefined) {
-    flags.cacheDir = next;
+    // Consume the value even when empty so it never leaks into positional
+    // arguments, but keep any earlier directory: downstream treats an empty
+    // directory as unset, so storing it would silently discard a valid one.
+    if (next) flags.cacheDir = next;
     return 2;
   }
   return 0;
