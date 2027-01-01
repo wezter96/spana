@@ -596,10 +596,16 @@ describe("Verified Replay Cache (.spana/cache) & --strict-cache", () => {
 
   test("does not persist regex selectors that JSON cassette entries cannot represent", async () => {
     const store = makeTempStore();
+    const key = buildReplayCacheKey("checkout", "ios", "submit payment");
+    store.set(validEntry(key));
     const run = new ReplaySession({
       flowName: "checkout",
       platform: "ios",
-      app: makeFakePromiseApp({}),
+      app: makeFakePromiseApp({
+        tap: async () => {
+          throw new Error("stale cached button disappeared");
+        },
+      }),
       store,
       mode: "read-write",
       executor: {
@@ -610,9 +616,11 @@ describe("Verified Replay Cache (.spana/cache) & --strict-cache", () => {
     });
 
     const outcome = await run.act("submit payment");
+    expect(outcome.status).toBe("handed-off");
     expect(outcome.writeStatus).toBe("skipped");
-    expect(run.markVerified("toBeVisible")).toBe(0);
-    expect(store.get(buildReplayCacheKey("checkout", "ios", "submit payment"))).toBeNull();
+    expect(store.get(key)).not.toBeNull();
+    expect(run.markFailed(new Error("post-action assertion failed"))).toBe(1);
+    expect(store.get(key)).toBeNull();
 
     const uncacheable = new ReplaySession({
       flowName: "checkout",

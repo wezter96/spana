@@ -442,6 +442,7 @@ export class ReplaySession {
     wasExisting: boolean;
   }> = [];
   private replayedKeys: Array<{ key: string; outcomeIndex: number }> = [];
+  private handoffKeys: Array<{ key: string; outcomeIndex: number }> = [];
   private outcomes: ReplayStepOutcome[] = [];
 
   private readonly signal: AbortSignal | undefined;
@@ -577,6 +578,7 @@ export class ReplaySession {
       actionCount: result.actions.length,
     };
     const idx = this.outcomes.push(outcome) - 1;
+    if (wasExisting) this.handoffKeys.push({ key, outcomeIndex: idx });
 
     if (before && cacheable && result.actions.length > 0) {
       const completedAt = performance.now();
@@ -633,6 +635,7 @@ export class ReplaySession {
       saved += 1;
     }
     this.pendingWrites = [];
+    this.handoffKeys = [];
     return saved;
   }
 
@@ -654,6 +657,9 @@ export class ReplaySession {
       for (const replayed of this.replayedKeys) {
         if (this.evictEntry(replayed.key, replayed.outcomeIndex)) evicted += 1;
       }
+      for (const handoff of this.handoffKeys) {
+        if (this.evictEntry(handoff.key, handoff.outcomeIndex)) evicted += 1;
+      }
       for (const pending of this.pendingWrites) {
         if (pending.wasExisting && this.evictEntry(pending.entry.key, pending.outcomeIndex)) {
           evicted += 1;
@@ -667,6 +673,7 @@ export class ReplaySession {
   discardPending(): void {
     this.pendingWrites = [];
     this.replayedKeys = [];
+    this.handoffKeys = [];
   }
 
   getOutcomes(): ReplayStepOutcome[] {
