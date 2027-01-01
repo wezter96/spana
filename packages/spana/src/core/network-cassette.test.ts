@@ -506,16 +506,24 @@ describe("network cassette contracts", () => {
       seed.cassette.save();
       const fileName = cassetteFiles(dir)[0] ?? "";
 
-      for (const corrupt of ["not json", JSON.stringify({ version: 2, entries: [] })]) {
-        writeFileSync(join(dir, fileName), corrupt, "utf8");
-        const auto = await attach("auto", dir);
-        const live = fakeRoute({
-          response: { status: 200, headers: { "content-type": "text/plain" }, body: "live" },
-        });
-        await auto.handler(live.route);
-        expect(live.actions.map((action) => action.type)).toEqual(["fetch", "fulfill"]);
-        expect(auto.cassette.stats).toEqual({ replayed: 0, recorded: 1, missed: [] });
-      }
+      writeFileSync(join(dir, fileName), "not json", "utf8");
+      const malformed = await attach("auto", dir);
+      const malformedLive = fakeRoute({
+        response: { status: 200, headers: { "content-type": "text/plain" }, body: "live" },
+      });
+      await malformed.handler(malformedLive.route);
+      expect(malformedLive.actions.map((action) => action.type)).toEqual(["fetch", "fulfill"]);
+      expect(malformed.cassette.stats).toEqual({ replayed: 0, recorded: 1, missed: [] });
+
+      const newer = JSON.stringify({ version: 2, entries: [] });
+      writeFileSync(join(dir, fileName), newer, "utf8");
+      const auto = await attach("auto", dir);
+      const live = fakeRoute({
+        response: { status: 200, headers: { "content-type": "text/plain" }, body: "live" },
+      });
+      await auto.handler(live.route);
+      auto.cassette.save();
+      expect(readFileSync(join(dir, fileName), "utf8")).toBe(newer);
     } finally {
       rmSync(root, { recursive: true, force: true });
     }

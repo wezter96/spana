@@ -53,6 +53,7 @@ const RawCassetteFileSchema = Schema.fromJsonString(
     entries: Schema.optional(Schema.Array(Schema.Unknown)),
   }),
 );
+const RawCassetteVersionSchema = Schema.fromJsonString(Schema.Struct({ version: Schema.Unknown }));
 
 const RawCassetteEntrySchema = Schema.Struct({
   key: Schema.String,
@@ -63,9 +64,17 @@ const RawCassetteEntrySchema = Schema.Struct({
   base64: Schema.optional(Schema.Boolean),
 });
 
-function parseCassetteEntriesFromJson(jsonText: string): CassetteEntry[] {
+function parseCassetteEntriesFromJson(jsonText: string): {
+  entries: CassetteEntry[];
+  newerVersion: boolean;
+} {
   const decoded = Schema.decodeOption(RawCassetteFileSchema)(jsonText);
-  if (Option.isNone(decoded) || !decoded.value.entries) return [];
+  const versionOnly = Schema.decodeOption(RawCassetteVersionSchema)(jsonText);
+  const newerVersion =
+    Option.isSome(versionOnly) &&
+    typeof versionOnly.value.version === "number" &&
+    versionOnly.value.version > 1;
+  if (Option.isNone(decoded) || !decoded.value.entries) return { entries: [], newerVersion };
 
   const out: CassetteEntry[] = [];
   for (const item of decoded.value.entries) {
@@ -83,7 +92,7 @@ function parseCassetteEntriesFromJson(jsonText: string): CassetteEntry[] {
       ...ifDefined(entry.base64, (base64) => ({ base64 })),
     });
   }
-  return out;
+  return { entries: out, newerVersion };
 }
 
 const TEXT_TYPE = /json|text|xml|javascript|x-www-form-urlencoded|graphql/i;
@@ -220,10 +229,11 @@ export async function attachNetworkCassette(
 ): Promise<AttachedCassette> {
   const dir = resolve(cwd, config.dir ?? ".spana/network-cassettes");
   const path = cassettePath(dir, flowKey);
-  const existing: CassetteEntry[] =
+  const existingFile =
     config.mode !== "record" && existsSync(path)
       ? parseCassetteEntriesFromJson(readFileSync(path, "utf8"))
-      : [];
+      : { entries: [], newerVersion: false };
+  const existing = existingFile.entries;
   const byKey = indexEntriesByKey(existing);
   const seen = new Map<string, number>();
   const recorded: CassetteEntry[] = [];
@@ -255,7 +265,7 @@ export async function attachNetworkCassette(
     stats,
     detach: () => app.unroute(config.match, handler).catch(() => undefined),
     save() {
-      if (config.mode === "replay" || stats.recorded === 0) return;
+      if (config.mode === "replay" || stats.recorded === 0 || existingFile.newerVersion) return;
       const merged = config.mode === "record" ? recorded : [...existing, ...recorded];
       mkdirSync(dir, { recursive: true });
       const file: CassetteFile = { version: 1, entries: merged };
