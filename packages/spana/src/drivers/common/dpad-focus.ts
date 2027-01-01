@@ -63,6 +63,7 @@ export function chooseDpadDirection(
   targetY: number,
   tolerancePx = 8,
 ): DpadDirection | null {
+  if (!Number.isFinite(tolerancePx) || tolerancePx < 0) return null;
   const c = boundsCenter(from);
   const dx = targetX - c.x;
   const dy = targetY - c.y;
@@ -95,7 +96,7 @@ export async function navigateFocusAndSelect(
   const maxSteps = ops.maxSteps ?? 12;
   if (!Number.isFinite(maxSteps) || maxSteps <= 0) return { steps: 0, reached: false };
   if (!Number.isFinite(x) || !Number.isFinite(y)) return { steps: 0, reached: false };
-  let lastSig = "";
+  let lastSig: string | null = null;
   let steps = 0;
 
   for (let i = 0; i < maxSteps; i++) {
@@ -142,8 +143,8 @@ export async function focusUntilMatch(
   predicate: (el: Element) => boolean,
   maxSteps = 12,
 ): Promise<Element | null> {
-  if (!Number.isFinite(maxSteps) || maxSteps < 0) return null;
-  let lastSig = "";
+  if (!Number.isFinite(maxSteps)) return null;
+  let lastSig: string | null = null;
   for (let i = 0; i <= maxSteps; i++) {
     const tree = await ops.dumpTree();
     const focused = findFocusedElement(tree);
@@ -151,7 +152,7 @@ export async function focusUntilMatch(
       return focused;
     }
     const sig = focusSignature(focused);
-    if (i > 0 && sig === lastSig) {
+    if (sig === lastSig) {
       return null;
     }
     lastSig = sig;

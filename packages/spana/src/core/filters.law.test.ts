@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import * as fc from "fast-check";
 import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, join, sep } from "node:path";
 import {
   applyTestFilters,
   collectGitChanges,
@@ -63,11 +63,12 @@ const fixture = (files: Record<string, string>): string => {
 
 describe("filter path and git laws", () => {
   test("path normalization, git status parsing, and byte-exact diff truncation", () => {
-    for (const path of "package.json bun.lock bun.lockb package-lock.json pnpm-lock.yaml yarn.lock spana.config.ts spana.config.prod.mjs src/package.json .\\config\\spana.config.js ./spana.config.mts".split(
+    for (const path of "package.json bun.lock bun.lockb package-lock.json pnpm-lock.yaml yarn.lock spana.config.ts spana.config.prod.mjs src/package.json ./spana.config.mts".split(
       " ",
     )) {
       expect(isConfigOrLockfile(path)).toBe(true);
     }
+    expect(isConfigOrLockfile(".\\config\\spana.config.js")).toBe(sep === "\\");
     for (const path of "spana.config.json spana.config..ts xspana.config.ts spana.config.prod.extra.ts package.json5 src/yarn.lockfile".split(
       " ",
     )) {
@@ -81,15 +82,19 @@ describe("filter path and git laws", () => {
       seen.push(args);
       if (args[0] === "merge-base") throw new Error("missing object");
       if (args[1] === "--name-status") {
-        return "\nA\t./src\\added.ts\nD\tsrc/deleted.ts\nC100\tsrc/copy-from.ts\tsrc/copy-to.ts\nR100\tsrc/only-two.ts\n";
+        return '\nA\t./src\\added.ts\nD\tsrc/deleted.ts\nC100\tsrc/copy-from.ts\tsrc/copy-to.ts\nR100\tsrc/only-two.ts\nM\t"literal\\\\backslash.ts"\n';
       }
       return "1234567890";
     });
     expect(seen[1]?.[2]).toBe("base");
+    const addedPath = sep === "\\" ? "src/added.ts" : "src\\added.ts";
+    const backslashPath = sep === "\\" ? "literal/backslash.ts" : "literal\\backslash.ts";
     expect(out.entries.map((e) => `${e.status}:${e.path}`).join("|")).toBe(
-      "A:src/added.ts|D:src/deleted.ts|C:src/copy-to.ts|R:src/only-two.ts",
+      `A:${addedPath}|D:src/deleted.ts|C:src/copy-to.ts|R:src/only-two.ts|M:${backslashPath}`,
     );
-    expect(out.files.join("|")).toBe("src/added.ts|src/deleted.ts|src/copy-to.ts|src/only-two.ts");
+    expect(out.files.join("|")).toBe(
+      `${addedPath}|src/deleted.ts|src/copy-to.ts|src/only-two.ts|${backslashPath}`,
+    );
     expect(out.truncated).toBe(false);
     expect(out.diffBytes).toBe(10);
 
@@ -105,6 +110,53 @@ describe("filter path and git laws", () => {
     expect(at.truncated).toBe(false);
     expect(above.truncated).toBe(true);
     expect(Buffer.byteLength(above.diff, "utf8")).toBeLessThanOrEqual(11);
+  });
+
+  test("git quoted-path decoding covers control escapes, octal boundaries, and malformed input", () => {
+    const cases: Array<[string, string]> = [
+      ['"tab\\tname.ts"', "tab\tname.ts"],
+      ['"newline\\nname.ts"', "newline\nname.ts"],
+      ['"carriage\\rname.ts"', "carriage\rname.ts"],
+      ['"backspace\\bname.ts"', "backspace\bname.ts"],
+      ['"formfeed\\fname.ts"', "formfeed\fname.ts"],
+      ['"vertical\\vname.ts"', "vertical\vname.ts"],
+      ['"bell\\aname.ts"', "bell\x07name.ts"],
+      ['"quote\\"name.ts"', 'quote"name.ts'],
+      ['"emoji😀\\"name.ts"', 'emoji😀"name.ts'],
+      ['"unknown\\qname.ts"', "unknownqname.ts"],
+      ['"octal\\101name.ts"', "octalAname.ts"],
+      ['"octal\\1018name.ts"', "octalA8name.ts"],
+      ['"unterminated.ts', '"unterminated.ts'],
+    ];
+    const raw = `${cases.map(([quoted]) => `M\t${quoted}`).join("\n")}\nM\tcrlf.ts\r\n`;
+    const out = collectGitChanges("base", "/repo", 100, (args) => {
+      if (args[0] === "merge-base") throw new Error("missing object");
+      if (args[1] === "--name-status") return raw;
+      return "diff";
+    });
+    expect(out.files).toEqual([...cases.map(([, decoded]) => decoded), "crlf.ts"]);
+  });
+
+  test("git name-status preserves trailing spaces and decodes quoted unicode paths", () => {
+    const out = collectGitChanges("base", "/repo", 100, (args) => {
+      if (args[0] === "merge-base") throw new Error("missing object");
+      if (args[1] === "--name-status") {
+        return 'M\t"src/unicode-\\303\\251.ts"\nM\tsrc/trailspace.ts \nR100\t"src/un\\303\\251-old.ts"\tsrc/new.ts\n';
+      }
+      return "diff";
+    });
+    expect(out.entries).toEqual([
+      { path: "src/unicode-é.ts", status: "M" },
+      { path: "src/trailspace.ts ", status: "M" },
+      { path: "src/uné-old.ts", status: "D" },
+      { path: "src/new.ts", status: "R" },
+    ]);
+    expect(out.files).toEqual([
+      "src/unicode-é.ts",
+      "src/trailspace.ts ",
+      "src/uné-old.ts",
+      "src/new.ts",
+    ]);
   });
 });
 
@@ -231,6 +283,36 @@ describe("deterministic rule and import-graph laws", () => {
     expect(Object.keys(unaffected.exclude)).toEqual(["hit"]);
     const affected = await filter.filter(flows, context(changes(["src/billing/x.ts"])));
     expect(affected.exclude).toEqual({});
+    const windowsStyleRule = pathRuleFilter({
+      rules: [{ matchFlow: { tag: "billing" }, watchPaths: ["src\\billing\\"] }],
+    });
+    const windowsStyleAffected = await windowsStyleRule.filter(
+      flows,
+      context(changes(["src/billing/x.ts"])),
+    );
+    expect(windowsStyleAffected.exclude).toEqual({});
+
+    const directoryImportCwd = fixture({
+      "sub/deep/flow.ts": 'import ".."; import "./"; import "../../shared";',
+      "sub.ts": "",
+      "sub/index.ts": 'import "../leaf";',
+      "sub/deep/index.ts": 'import "../../leaf2";',
+      "shared.ts": "",
+      "leaf.ts": "",
+      "leaf2.ts": "",
+    });
+    const directoryDeps = collectTransitiveImports(
+      join(directoryImportCwd, "sub/deep/flow.ts"),
+      directoryImportCwd,
+      12,
+      new Map(),
+    );
+    expect(directoryDeps).toContain("shared.ts");
+    expect(directoryDeps).toContain("sub/index.ts");
+    expect(directoryDeps).not.toContain("sub.ts");
+    expect(directoryDeps).toContain("leaf.ts");
+    expect(directoryDeps).toContain("sub/deep/index.ts");
+    expect(directoryDeps).toContain("leaf2.ts");
 
     const cwd = fixture({
       "flow.ts":
@@ -248,6 +330,20 @@ describe("deterministic rule and import-graph laws", () => {
     )) {
       expect(deps.has(path)).toBe(true);
     }
+
+    const shadowedDirectoryCwd = fixture({
+      "flow.ts": 'import "./helpers";',
+      "helpers.ts": "",
+      "helpers/index.ts": "",
+    });
+    const shadowedDirectoryDeps = collectTransitiveImports(
+      join(shadowedDirectoryCwd, "flow.ts"),
+      shadowedDirectoryCwd,
+      12,
+      new Map(),
+    );
+    expect(shadowedDirectoryDeps).toContain("helpers.ts");
+    expect(shadowedDirectoryDeps).not.toContain("helpers/index.ts");
 
     const depthCwd = fixture({
       "flow.ts": 'import "./one";',
@@ -314,5 +410,28 @@ describe("filter chaining and summary laws", () => {
       ["first", ""],
       ["second", "second reason"],
     ]);
+  });
+
+  test("candidate IDs colliding with Object prototype keys use exact own-entry semantics", async () => {
+    const passthrough: TestFilter = { name: "passthrough", filter: () => ({ exclude: {} }) };
+    const constructorOut = await applyTestFilters(
+      ["constructor-item"],
+      [candidate("constructor")],
+      [passthrough],
+      context(changes(["src/a.ts"])),
+    );
+    expect(constructorOut.kept).toEqual(["constructor-item"]);
+
+    const protoFilter = pathRuleFilter({
+      rules: [{ matchFlow: { tag: "owned" }, watchPaths: ["src/watched/"] }],
+    });
+    const protoOut = await applyTestFilters(
+      ["proto-item"],
+      [candidate("__proto__", ["owned"])],
+      [protoFilter],
+      context(changes(["src/unwatched.ts"])),
+    );
+    expect(protoOut.kept).toEqual([]);
+    expect(protoOut.excluded[0]?.candidate.id).toBe("__proto__");
   });
 });

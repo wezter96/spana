@@ -104,6 +104,8 @@ export function hasSelectorModifiers(selector: NonPointObjectSelector): boolean 
     selector.frame ||
     selector.hasText !== undefined ||
     selector.hasNotText !== undefined ||
+    selector.has ||
+    selector.hasNot ||
     selector.nth !== undefined ||
     selector.first ||
     selector.last,

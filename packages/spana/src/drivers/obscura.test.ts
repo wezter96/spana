@@ -1,11 +1,21 @@
 import { runEffectPromise } from "../effect/runtime.js";
 import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
-import { chmodSync, existsSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { Effect } from "effect";
 import {
   buildObscuraSpawnEnv,
+  findObscuraBinary,
   installObscura,
   launchObscura,
   obscuraInstallDir,
@@ -70,6 +80,15 @@ describe('engine "obscura"', () => {
     process.env["PATH"] = saved.path;
   });
 
+  test("a non-OK release download rejects with its exact HTTP status", async () => {
+    const fetchFn: typeof fetch = Object.assign(
+      async () => new Response("missing", { status: 418 }),
+      { preconnect: fetch.preconnect },
+    );
+    expect(await rejectionOf(installObscura({ fetchFn }))).toMatch(/obscura download: HTTP 418/);
+    expect(readdirSync(dir).filter((name) => name.startsWith(".install-"))).toEqual([]);
+  });
+
   test("a download whose checksum does not match is refused and leaves nothing in the cache", async () => {
     const fetchFn: typeof fetch = Object.assign(
       async () => new Response("not the release archive"),
@@ -103,6 +122,137 @@ sleep 5
   test("a missing binary is an error that names spana install obscura (no Chromium fallback)", async () => {
     process.env["PATH"] = dir;
     expect(await rejectionOf(launchObscura())).toMatch(/spana install obscura/);
+  });
+
+  function writeExecutable(name: string, script: string): string {
+    const file = join(dir, name);
+    writeFileSync(file, script);
+    chmodSync(file, 0o755);
+    return file;
+  }
+
+  function writeReadyFake(name: string, fields: string): string {
+    return writeExecutable(
+      name,
+      `#!/bin/sh
+[ "$1" = "serve" ] || exit 1
+[ "$2" = "--port" ] || exit 1
+[ "$3" = "0" ] || exit 1
+[ "$4" = "--host" ] || exit 1
+[ "$5" = "127.0.0.1" ] || exit 1
+[ "$6" = "--allow-private-network" ] || exit 1
+[ "$7" = "--ready-file" ] || exit 1
+printf '%s' '{"pid":'"$$"',${fields}}' > "$8"
+printf '%s' "$8" > "$0.ready-path"
+exec sleep 5
+`,
+    );
+  }
+
+  test("a valid ready record returns exact loopback endpoints and close stops the process", async () => {
+    if (process.platform === "win32") return;
+    const fake = writeReadyFake(
+      "valid-obscura",
+      '"host":"127.0.0.1","port":65535,"websocket_path":"/devtools/browser"',
+    );
+    const handle = await launchObscura({ executablePath: fake, launchTimeout: 1_000 });
+    expect(handle.httpEndpoint).toBe("http://127.0.0.1:65535");
+    expect(handle.browserWsUrl).toBe("ws://127.0.0.1:65535/devtools/browser");
+    expect(handle.reused).toBe(false);
+    expect(typeof handle.pid).toBe("number");
+    const pid = handle.pid;
+    if (pid === undefined) throw new Error("expected an obscura pid");
+    const readyFile = readFileSync(`${fake}.ready-path`, "utf8");
+    await handle.close();
+    expect(() => process.kill(pid, 0)).toThrow();
+    expect(existsSync(dirname(readyFile))).toBe(false);
+  });
+
+  test("malformed ready records reject wrong hosts, ports, and websocket paths", async () => {
+    if (process.platform === "win32") return;
+    const cases = [
+      '"host":"0.0.0.0","port":12345,"websocket_path":"/devtools/browser"',
+      '"host":"127.0.0.1","port":0,"websocket_path":"/devtools/browser"',
+      '"host":"127.0.0.1","port":65536,"websocket_path":"/devtools/browser"',
+      '"host":"127.0.0.1","port":12345.5,"websocket_path":"/devtools/browser"',
+      '"host":"127.0.0.1","port":12345,"websocket_path":"devtools/browser"',
+      '"host":"127.0.0.1","port":12345,"websocket_path":"/bad path"',
+    ];
+    for (const [index, fields] of cases.entries()) {
+      const fake = writeReadyFake(`bad-obscura-${index}`, fields);
+      expect(
+        await rejectionOf(launchObscura({ executablePath: fake, launchTimeout: 1_000 })),
+      ).toMatch(/unexpected ready record/);
+    }
+  });
+
+  test("startup failures prefer stderr and distinguish exit from timeout", async () => {
+    if (process.platform === "win32") return;
+    const failing = writeExecutable(
+      "failing-obscura",
+      "#!/bin/sh\necho exact-startup-failure >&2\nexit 1\n",
+    );
+    expect(
+      await rejectionOf(launchObscura({ executablePath: failing, launchTimeout: 1_000 })),
+    ).toMatch(/exact-startup-failure/);
+    const quiet = writeExecutable("quiet-obscura", "#!/bin/sh\nexit 1\n");
+    expect(
+      await rejectionOf(launchObscura({ executablePath: quiet, launchTimeout: 1_000 })),
+    ).toMatch(/obscura exited/);
+    const noisyTail = writeExecutable(
+      "noisy-tail-obscura",
+      `#!/bin/sh\nprintf '%s' 'y${"x".repeat(2_100)}' >&2\nexit 1\n`,
+    );
+    expect(
+      await rejectionOf(launchObscura({ executablePath: noisyTail, launchTimeout: 1_000 })),
+    ).toContain("x".repeat(2_000));
+    const silent = writeExecutable("silent-obscura", "#!/bin/sh\nexec sleep 5\n");
+    expect(
+      await rejectionOf(launchObscura({ executablePath: silent, launchTimeout: 2 })),
+    ).toContain("no ready file after 2 ms");
+  });
+
+  test("invalid launch timeouts fail before process discovery", async () => {
+    for (const timeout of [Number.NaN, Number.POSITIVE_INFINITY, -1, 0]) {
+      expect(
+        await rejectionOf(
+          launchObscura({ executablePath: join(dir, "missing"), launchTimeout: timeout }),
+        ),
+      ).toBe(`launchTimeout must be a finite positive number, got ${timeout}`);
+    }
+  });
+
+  test("browser discovery requires files, prefers the installed copy, and then searches PATH", () => {
+    const exe = process.platform === "win32" ? "obscura.exe" : "obscura";
+    const installed = join(obscuraInstallDir(), exe);
+    mkdirSync(obscuraInstallDir(), { recursive: true });
+    process.env["PATH"] = dir;
+
+    expect(findObscuraBinary()).toBeUndefined();
+    writeFileSync(join(dir, exe), "path-copy");
+    expect(findObscuraBinary()).toBe(join(dir, exe));
+    mkdirSync(installed, { recursive: true });
+    expect(findObscuraBinary()).toBe(join(dir, exe));
+    rmSync(installed, { recursive: true, force: true });
+    writeFileSync(installed, "installed-copy");
+    expect(findObscuraBinary()).toBe(installed);
+  });
+
+  test("an existing regular installed binary short-circuits without fetching", async () => {
+    const exe = join(obscuraInstallDir(), process.platform === "win32" ? "obscura.exe" : "obscura");
+    mkdirSync(obscuraInstallDir(), { recursive: true });
+    writeFileSync(exe, "already here");
+    const fetchFn: typeof fetch = Object.assign(
+      async () => {
+        throw new Error("must not fetch");
+      },
+      { preconnect: fetch.preconnect },
+    );
+    expect(await installObscura({ fetchFn })).toEqual({
+      version: "0.2.8",
+      executablePath: exe,
+      alreadyInstalled: true,
+    });
   });
 
   test("runs on the Direct CDP path, never warm, in its own launch group", () => {

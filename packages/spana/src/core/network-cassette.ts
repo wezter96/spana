@@ -49,9 +49,11 @@ interface CassetteFile {
 
 const RawCassetteFileSchema = Schema.fromJsonString(
   Schema.Struct({
+    version: Schema.Literal(1),
     entries: Schema.optional(Schema.Array(Schema.Unknown)),
   }),
 );
+const RawCassetteVersionSchema = Schema.fromJsonString(Schema.Struct({ version: Schema.Unknown }));
 
 const RawCassetteEntrySchema = Schema.Struct({
   key: Schema.String,
@@ -62,16 +64,24 @@ const RawCassetteEntrySchema = Schema.Struct({
   base64: Schema.optional(Schema.Boolean),
 });
 
-function parseCassetteEntriesFromJson(jsonText: string): CassetteEntry[] {
-  const decoded = Schema.decodeSync(RawCassetteFileSchema)(jsonText);
-  if (!decoded.entries) return [];
+function parseCassetteEntriesFromJson(jsonText: string): {
+  entries: CassetteEntry[];
+  newerVersion: boolean;
+} {
+  const decoded = Schema.decodeOption(RawCassetteFileSchema)(jsonText);
+  const versionOnly = Schema.decodeOption(RawCassetteVersionSchema)(jsonText);
+  const newerVersion =
+    Option.isSome(versionOnly) &&
+    typeof versionOnly.value.version === "number" &&
+    versionOnly.value.version > 1;
+  if (Option.isNone(decoded) || !decoded.value.entries) return { entries: [], newerVersion };
 
   const out: CassetteEntry[] = [];
-  for (const item of decoded.entries) {
+  for (const item of decoded.value.entries) {
     const parsed = Schema.decodeUnknownOption(RawCassetteEntrySchema)(item);
     if (Option.isNone(parsed)) continue;
     const entry = parsed.value;
-    if (!Number.isSafeInteger(entry.n) || entry.n < 0) continue;
+    if (!Number.isSafeInteger(entry.n) || entry.n < 0 || entry.n > 4294967294) continue;
     if (!Number.isSafeInteger(entry.status) || entry.status < 100 || entry.status > 999) continue;
     out.push({
       key: normalizePersistedCassetteKey(entry.key),
@@ -82,7 +92,7 @@ function parseCassetteEntriesFromJson(jsonText: string): CassetteEntry[] {
       ...ifDefined(entry.base64, (base64) => ({ base64 })),
     });
   }
-  return out;
+  return { entries: out, newerVersion };
 }
 
 const TEXT_TYPE = /json|text|xml|javascript|x-www-form-urlencoded|graphql/i;
@@ -147,9 +157,14 @@ function indexEntriesByKey(entries: CassetteEntry[]): Map<string, CassetteEntry[
   const byKey = new Map<string, CassetteEntry[]>();
   for (const e of entries) {
     const list = byKey.get(e.key) ?? [];
-    list[e.n] = e;
+    list.push(e);
     byKey.set(e.key, list);
   }
+  for (const [key, list] of byKey)
+    byKey.set(
+      key,
+      list.toSorted((a, b) => a.n - b.n),
+    );
   return byKey;
 }
 
@@ -214,10 +229,11 @@ export async function attachNetworkCassette(
 ): Promise<AttachedCassette> {
   const dir = resolve(cwd, config.dir ?? ".spana/network-cassettes");
   const path = cassettePath(dir, flowKey);
-  const existing: CassetteEntry[] =
+  const existingFile =
     config.mode !== "record" && existsSync(path)
       ? parseCassetteEntriesFromJson(readFileSync(path, "utf8"))
-      : [];
+      : { entries: [], newerVersion: false };
+  const existing = existingFile.entries;
   const byKey = indexEntriesByKey(existing);
   const seen = new Map<string, number>();
   const recorded: CassetteEntry[] = [];
@@ -232,7 +248,7 @@ export async function attachNetworkCassette(
     seen.set(key, n + 1);
 
     const list = byKey.get(key);
-    const hit = list?.[n] ?? list?.findLast(Boolean);
+    const hit = list?.findLast((entry) => entry.n === n) ?? list?.at(-1);
     if (hit && config.mode !== "record") {
       stats.replayed++;
       return route.fulfill(toMockResponse(hit));
@@ -249,7 +265,7 @@ export async function attachNetworkCassette(
     stats,
     detach: () => app.unroute(config.match, handler).catch(() => undefined),
     save() {
-      if (config.mode === "replay" || stats.recorded === 0) return;
+      if (config.mode === "replay" || stats.recorded === 0 || existingFile.newerVersion) return;
       const merged = config.mode === "record" ? recorded : [...existing, ...recorded];
       mkdirSync(dir, { recursive: true });
       const file: CassetteFile = { version: 1, entries: merged };

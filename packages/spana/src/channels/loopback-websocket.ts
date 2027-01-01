@@ -77,6 +77,9 @@ export function createFrameReader(onFrame: (opcode: number, fin: boolean, data: 
     while (header && bytes.length >= header.end) {
       const data = bytes.subarray(header.start, header.end);
       bytes = bytes.subarray(header.end);
+      if (header.opcode >= CLOSE && (!header.fin || data.length > 125)) {
+        throw new Error("invalid WebSocket frame");
+      }
       onFrame(header.opcode, header.fin, data);
       header = readHeader(bytes);
     }
@@ -110,6 +113,7 @@ export function loopbackWebSocket(rawUrl: string): MinimalWebSocket {
   let readyState = 0;
   let reply = Buffer.alloc(0);
   let parts: Buffer[] = [];
+  let fragmentedMessage = false;
 
   const socket = connect({
     host: url.hostname.replaceAll(/^\[|\]$/g, ""),
@@ -127,8 +131,16 @@ export function loopbackWebSocket(rawUrl: string): MinimalWebSocket {
     if (opcode === PING) socket.write(encodeFrame(PONG, data));
     else if (opcode === CLOSE) close();
     else if (opcode < CLOSE) {
+      const continuation = opcode === 0;
+      if (continuation !== fragmentedMessage) {
+        throw new Error("invalid WebSocket frame");
+      }
       parts.push(data);
-      if (!fin) return;
+      if (!fin) {
+        fragmentedMessage = true;
+        return;
+      }
+      fragmentedMessage = false;
       const text = (parts.length === 1 ? data : Buffer.concat(parts)).toString("utf8");
       parts = [];
       if (readyState === 1) events.emit("message", { data: text });

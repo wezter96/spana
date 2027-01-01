@@ -2,13 +2,38 @@ import { writeFileSync, mkdirSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { Reporter, FlowResult, RunSummary, ScenarioStepResult, StepResult } from "./types.js";
 
+function sanitizeXmlChars(str: string): string {
+  let sanitized = "";
+  for (const char of str) {
+    const codePoint = char.codePointAt(0) ?? 0;
+    sanitized +=
+      codePoint === 0x09 ||
+      codePoint === 0x0a ||
+      codePoint === 0x0d ||
+      (codePoint >= 0x20 && codePoint <= 0xd7ff) ||
+      (codePoint >= 0xe000 && codePoint <= 0xfffd) ||
+      codePoint >= 0x10000
+        ? char
+        : "\uFFFD";
+  }
+  return sanitized;
+}
+
 function escapeXml(str: string): string {
-  return str
+  return sanitizeXmlChars(str)
     .replaceAll("&", "&amp;")
     .replaceAll("<", "&lt;")
     .replaceAll(">", "&gt;")
     .replaceAll('"', "&quot;")
     .replaceAll("'", "&apos;");
+}
+
+function safeDurationMs(durationMs: number): number {
+  return Number.isFinite(durationMs) && durationMs > 0 ? durationMs : 0;
+}
+
+function formatSeconds(durationMs: number): string {
+  return (safeDurationMs(durationMs) / 1000).toFixed(3);
 }
 
 function groupByPlatform(results: readonly FlowResult[]): Map<string, FlowResult[]> {
@@ -42,6 +67,9 @@ function buildPropertiesLines(result: FlowResult): string[] {
 }
 
 function buildOutcomeLines(result: FlowResult): string[] {
+  if (result.status === "failed" && !result.error) {
+    return [`      <failure/>`];
+  }
   if (result.status === "failed" && result.error) {
     const lines = [`      <failure message="${escapeXml(result.error.message)}">`];
     if (result.error.stack) {
@@ -60,7 +88,7 @@ function buildOutcomeLines(result: FlowResult): string[] {
 }
 
 function buildTestCaseLines(platform: string, result: FlowResult): string[] {
-  const time = (result.durationMs / 1000).toFixed(3);
+  const time = formatSeconds(result.durationMs);
   const lines = [
     `    <testcase name="${escapeXml(result.name)}" classname="spana.${escapeXml(platform)}" time="${time}">`,
     ...buildPropertiesLines(result),
@@ -79,10 +107,10 @@ function buildTestCaseLines(platform: string, result: FlowResult): string[] {
 function buildTestSuiteLines(platform: string, results: readonly FlowResult[]): string[] {
   const failed = results.filter((r) => r.status === "failed").length;
   const skipped = results.filter((r) => r.status === "skipped").length;
-  const totalTime = results.reduce((sum, r) => sum + r.durationMs, 0);
+  const totalTime = results.reduce((sum, r) => sum + safeDurationMs(r.durationMs), 0);
 
   const lines = [
-    `  <testsuite name="${escapeXml(platform)}" tests="${results.length}" failures="${failed}" skipped="${skipped}" time="${(totalTime / 1000).toFixed(3)}">`,
+    `  <testsuite name="${escapeXml(platform)}" tests="${results.length}" failures="${failed}" skipped="${skipped}" time="${formatSeconds(totalTime)}">`,
   ];
   for (const result of results) {
     lines.push(...buildTestCaseLines(platform, result));
@@ -95,7 +123,7 @@ function buildJUnitXML(summary: RunSummary): string {
   const timestamp = new Date().toISOString();
   const lines: string[] = [
     '<?xml version="1.0" encoding="UTF-8"?>',
-    `<testsuites name="spana" tests="${summary.total}" failures="${summary.failed}" time="${(summary.durationMs / 1000).toFixed(3)}" timestamp="${timestamp}">`,
+    `<testsuites name="spana" tests="${summary.total}" failures="${summary.failed}" time="${formatSeconds(summary.durationMs)}" timestamp="${timestamp}">`,
   ];
 
   for (const [platform, results] of groupByPlatform(summary.results)) {
@@ -109,7 +137,8 @@ function buildJUnitXML(summary: RunSummary): string {
 function buildScenarioStepLines(steps: readonly ScenarioStepResult[]): string[] {
   const lines: string[] = [];
   for (const step of steps) {
-    const duration = step.durationMs > 0 ? ` (${step.durationMs}ms)` : "";
+    const durationMs = safeDurationMs(step.durationMs);
+    const duration = durationMs > 0 ? ` (${durationMs}ms)` : "";
     lines.push(`${step.keyword} ${step.text} [${step.status}]${duration}`);
     if (step.error) {
       lines.push(`  error: ${step.error}`);

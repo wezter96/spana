@@ -139,6 +139,26 @@ function tableNameFor(resource: string): string {
   return `_spana_res_${safe}`;
 }
 
+function sqliteTableKey(table: string): string {
+  return table.replaceAll(/[A-Z]/g, (char) => char.toLowerCase());
+}
+
+function normalizeRoutePath(path: string): string {
+  const trimmed = path.replaceAll(/\/+/g, "/").replace(/\/+$/, "");
+  return trimmed === "" ? "/" : trimmed;
+}
+
+function resourceBasePath(name: string, spec: EmulatorResourceSpec): string {
+  return normalizeRoutePath(spec.path ?? `/api/${name}`);
+}
+
+function ownedResourceSpec(
+  resources: Record<string, EmulatorResourceSpec>,
+  name: string,
+): EmulatorResourceSpec | undefined {
+  return Object.hasOwn(resources, name) ? resources[name] : undefined;
+}
+
 function defaultResolveActor(req: {
   headers: Record<string, string>;
   query: URLSearchParams;
@@ -154,17 +174,20 @@ function defaultResolveActor(req: {
     };
   }
   const auth = req.headers["authorization"];
-  if (auth?.startsWith("Bearer ")) {
+  if (auth?.slice(0, 7).toLowerCase() === "bearer ") {
     const token = auth.slice(7).trim();
+    if (!token) return null;
     if (token.startsWith("role:")) {
+      const role = token.slice(5);
+      if (!role) return null;
       return {
         id: userHeader,
-        role: token.slice(5),
+        role,
         ...ifDefined(wsHeader, (defined) => ({ workspaceId: defined })),
       };
     }
     return {
-      id: token || userHeader,
+      id: token,
       role: "member",
       ...ifDefined(wsHeader, (defined) => ({ workspaceId: defined })),
     };
@@ -176,13 +199,13 @@ function matchPathPattern(pattern: string, pathname: string): Record<string, str
   const pParts = pattern.split("/").filter(Boolean);
   const aParts = pathname.split("/").filter(Boolean);
   if (pParts.length !== aParts.length) return null;
-  const params: Record<string, string> = {};
+  const params: Array<[string, string]> = [];
   for (let i = 0; i < pParts.length; i++) {
     const pat = pParts[i] ?? "";
     const act = aParts[i] ?? "";
     if (pat.startsWith(":")) {
       try {
-        params[pat.slice(1)] = decodeURIComponent(act);
+        params.push([pat.slice(1), decodeURIComponent(act)]);
       } catch {
         return null;
       }
@@ -190,7 +213,7 @@ function matchPathPattern(pattern: string, pathname: string): Record<string, str
       return null;
     }
   }
-  return params;
+  return Object.fromEntries(params);
 }
 
 function parseJsonBody(raw: string): unknown {
@@ -283,13 +306,17 @@ function readNodeRequestBody(req: IncomingMessage): Promise<string> {
   });
 }
 
-function normalizeNodeHeaders(raw: IncomingMessage["headers"]): Record<string, string> {
-  const out: Record<string, string> = {};
-  for (const [k, v] of Object.entries(raw)) {
-    if (typeof v === "string") out[k.toLowerCase()] = v;
-    else if (Array.isArray(v)) out[k.toLowerCase()] = v.join(", ");
+function normalizeNodeHeaders(raw: IncomingMessage): Record<string, string> {
+  const grouped = new Map<string, string[]>();
+  for (let i = 0; i + 1 < raw.rawHeaders.length; i += 2) {
+    const key = raw.rawHeaders[i]?.toLowerCase();
+    const value = raw.rawHeaders[i + 1];
+    if (!key || value === undefined) continue;
+    const values = grouped.get(key);
+    if (values) values.push(value);
+    else grouped.set(key, [value]);
   }
-  return out;
+  return Object.fromEntries(Array.from(grouped, ([key, values]) => [key, values.join(", ")]));
 }
 
 async function writeWebResponseToNode(res: Response, out: ServerResponse): Promise<void> {
@@ -321,6 +348,29 @@ async function writeWebResponseToNode(res: Response, out: ServerResponse): Promi
  */
 export function createApiEmulator(options: ApiEmulatorOptions = {}): ApiEmulator {
   const resources = options.resources ?? {};
+  const tableOwners = new Map<string, string>();
+  for (const name of Object.keys(resources)) {
+    if (!name) throw new Error("Emulator resource names must not be empty");
+    const table = tableNameFor(name);
+    const owner = tableOwners.get(sqliteTableKey(table));
+    if (owner !== undefined) {
+      throw new Error(
+        `Emulator resources "${owner}" and "${name}" collide in SQLite table storage`,
+      );
+    }
+    tableOwners.set(sqliteTableKey(table), name);
+  }
+  const pathOwners = new Map<string, string>();
+  for (const [name, spec] of Object.entries(resources)) {
+    const path = resourceBasePath(name, spec);
+    const owner = pathOwners.get(path);
+    if (owner !== undefined) {
+      throw new Error(
+        `Emulator resources "${owner}" and "${name}" collide on route path "${path}"`,
+      );
+    }
+    pathOwners.set(path, name);
+  }
   const resolveActor = options.auth?.resolveActor ?? defaultResolveActor;
   const controlEnabled = options.controlEndpoints !== false;
   const corsEnabled = options.cors !== false;
@@ -413,12 +463,11 @@ export function createApiEmulator(options: ApiEmulatorOptions = {}): ApiEmulator
     spec: EmulatorResourceSpec,
     req: EmulatorRequest,
   ): Response | null => {
-    const trimmedPath = (spec.path ?? `/api/${name}`).replace(/\/+$/, "");
-    const basePath = trimmedPath === "" ? "/" : trimmedPath;
+    const basePath = resourceBasePath(name, spec);
     const table = tableNameFor(name);
     const pk = spec.primaryKey ?? "id";
 
-    if (req.path === basePath) {
+    if (normalizeRoutePath(req.path) === basePath) {
       if (req.method === "GET") {
         const denied = checkPermission(spec.permissions?.list, "list", req.actor, req);
         if (denied) return jsonResponse(denied.status, { error: denied.error });
@@ -489,13 +538,16 @@ export function createApiEmulator(options: ApiEmulatorOptions = {}): ApiEmulator
         return jsonResponse(400, { error: "Expected { resource, records }" });
       }
       const resName = req.body["resource"];
-      const spec = resources[resName];
+      const spec = ownedResourceSpec(resources, resName);
       if (!spec) return jsonResponse(404, { error: `Unknown resource "${resName}"` });
       const table = tableNameFor(resName);
       const pk = spec.primaryKey ?? "id";
+      if (!req.body["records"].every(isRecord)) {
+        return jsonResponse(400, { error: "Expected records to be JSON objects" });
+      }
       const inserted: Array<Record<string, unknown>> = [];
       for (const item of req.body["records"]) {
-        if (isRecord(item)) inserted.push(insertRow(req.db, table, pk, item));
+        inserted.push(insertRow(req.db, table, pk, uncheckedCast<Record<string, unknown>>(item)));
       }
       return jsonResponse(201, { ok: true, count: inserted.length, records: inserted });
     }
@@ -520,10 +572,9 @@ export function createApiEmulator(options: ApiEmulatorOptions = {}): ApiEmulator
   const handleRequest: ApiEmulator["handleRequest"] = async (rawReq) => {
     const parsedUrl = new URL(rawReq.url, "http://127.0.0.1");
     const method = rawReq.method.toUpperCase();
-    const headers: Record<string, string> = {};
-    for (const [k, v] of Object.entries(rawReq.headers)) {
-      headers[k.toLowerCase()] = v;
-    }
+    const headers = Object.fromEntries(
+      Object.entries(rawReq.headers).map(([key, value]) => [key.toLowerCase(), value]),
+    );
 
     if (method === "OPTIONS" && corsEnabled) {
       return new Response(null, { status: 204, headers: corsHeaders() });
@@ -602,7 +653,7 @@ export function createApiEmulator(options: ApiEmulatorOptions = {}): ApiEmulator
       dbManager.resetSlot(slot);
     },
     seed(resource, records, slot = "default") {
-      const spec = resources[resource];
+      const spec = ownedResourceSpec(resources, resource);
       if (!spec) throw new Error(`Unknown emulator resource "${resource}"`);
       const db = dbManager.getSlot(slot);
       const table = tableNameFor(resource);
@@ -617,7 +668,7 @@ export function createApiEmulator(options: ApiEmulatorOptions = {}): ApiEmulator
     restore(name, slot = "default") {
       return dbManager.restore(name, slot);
     },
-    requests: () => requestLog,
+    requests: () => requestLog.map((entry) => ({ ...entry })),
     clearRequests() {
       requestLog.length = 0;
     },
@@ -633,7 +684,7 @@ export function createApiEmulator(options: ApiEmulatorOptions = {}): ApiEmulator
             const webRes = await handleRequest({
               method: req.method ?? "GET",
               url: req.url ?? "/",
-              headers: normalizeNodeHeaders(req.headers),
+              headers: normalizeNodeHeaders(req),
               bodyText,
             });
             await writeWebResponseToNode(webRes, res);

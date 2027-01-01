@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { Effect } from "effect";
+import { uncheckedCast } from "./unchecked-generic.js";
 import { DriverError } from "../errors.js";
 import { rejectionOf } from "../testing/rejection-of.js";
 import {
@@ -63,6 +64,43 @@ describe("withStepTimings", () => {
       ),
     ).toContain("step exploded");
     expect(throwing).toEqual({ phase: 4.4 });
+  });
+
+  test("returns the caller-owned timing record and records exact zero-duration phases", async () => {
+    const timings: Record<string, number> = {};
+    const outcome = await withStepTimings(async () => {
+      addStepTiming("zero", 0);
+      return "step-result";
+    }, timings);
+
+    expect(outcome.result).toBe("step-result");
+    expect(outcome.timings).toBe(timings);
+    expect(Object.getOwnPropertyDescriptor(timings, "zero")?.value).toBe(0);
+  });
+
+  test("resets corrupt caller-seeded baseline values before accumulating", async () => {
+    const timings = uncheckedCast<Record<string, number>>({
+      negative: -5,
+      nan: Number.NaN,
+      infinite: Infinity,
+      string: "not-a-duration",
+    });
+    await withStepTimings(async () => {
+      for (const phase of ["negative", "nan", "infinite", "string"]) {
+        addStepTiming(phase, 2);
+      }
+    }, timings);
+
+    expect(timings).toEqual({
+      negative: 2,
+      nan: 2,
+      infinite: 2,
+      string: 2,
+    });
+  });
+
+  test("ignores samples outside an active step", () => {
+    expect(() => addStepTiming("outside", 1)).not.toThrow();
   });
 
   test("stores hostile phase names as data and ignores non-finite or negative samples", async () => {

@@ -22,6 +22,7 @@ export function killProcessTree(child: ChildProcess, signal: NodeJS.Signals): vo
 
 /** Children to stop with the run, and the temporary folder that goes with each. */
 const live = new Map<ChildProcess, string | undefined>();
+let liveListenersInstalled = false;
 
 function killLive(): void {
   for (const [child, tempDir] of live) {
@@ -32,11 +33,12 @@ function killLive(): void {
     // Nothing in a folder we delete needs an orderly shutdown, which would write to it meanwhile.
     killProcessTree(child, "SIGKILL");
     try {
-      rmSync(tempDir, { recursive: true, force: true, maxRetries: 3, retryDelay: 20 });
+      rmSync(tempDir, { recursive: true, maxRetries: 3, retryDelay: 20 });
     } catch {
       // The system cleans its temporary folder up later.
     }
   }
+  live.clear();
 }
 
 function killLiveOnSignal(signal: NodeJS.Signals): void {
@@ -47,10 +49,11 @@ function killLiveOnSignal(signal: NodeJS.Signals): void {
 
 /** Stop this child with the run. Servers have their own process group, and a signal sent to the parent alone never reaches its workers. */
 export function trackLiveProcess(child: ChildProcess, tempDir?: string): void {
-  if (live.size === 0) {
+  if (!liveListenersInstalled) {
     process.on("exit", killLive);
     process.on("SIGINT", killLiveOnSignal);
     process.on("SIGTERM", killLiveOnSignal);
+    liveListenersInstalled = true;
   }
   live.set(child, tempDir);
 }
@@ -60,4 +63,5 @@ export function untrackLiveProcess(child: ChildProcess): void {
   process.removeListener("exit", killLive);
   process.removeListener("SIGINT", killLiveOnSignal);
   process.removeListener("SIGTERM", killLiveOnSignal);
+  liveListenersInstalled = false;
 }

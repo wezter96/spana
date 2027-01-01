@@ -100,6 +100,32 @@ describe("driver adapter registry", () => {
     expect(resolveDriverAdapter("web", "playwright")).toBe(engineOnly);
   });
 
+  test("unregister callbacks remove the exact current registration when it was not overwritten", () => {
+    const adapter = driverAdapter("unregister-current", ["web"]);
+    const unregister = registerDriverAdapter(adapter);
+
+    unregister();
+    expect(listDriverAdapters()).toEqual([]);
+    expect(resolveDriverAdapter("web")).toBeUndefined();
+  });
+
+  test("exact adapter names win even when the adapter declares a narrower engine list", () => {
+    const named = driverAdapter("bidi", ["web"], ["unused-engine"]);
+    const fallback = driverAdapter("fallback", ["web"]);
+    registerDriverAdapter(named);
+    registerDriverAdapter(fallback);
+
+    expect(resolveDriverAdapter("web", "bidi")).toBe(named);
+  });
+
+  test("empty engine lists remain universal while nonempty lists restrict fallback matching", () => {
+    const universal = driverAdapter("empty-universal", ["web"], []);
+    registerDriverAdapter(universal);
+
+    expect(resolveDriverAdapter("web", "anything")).toBe(universal);
+    expect(resolveDriverAdapter("web")).toBe(universal);
+  });
+
   test("wildcard platform adapters match exact engines and fallback resolution", () => {
     const wildcard = driverAdapter("wildcard", ["*"], ["special"]);
     registerDriverAdapter(wildcard);
@@ -127,6 +153,15 @@ describe("DOM transport registry", () => {
     expect(resolveDomTransport("direct")).toBe(direct);
     expect(resolveDomTransport("shared")).toBe(last);
     expect(listDomTransports()).toEqual([direct, first, last]);
+  });
+
+  test("unregister callbacks remove current DOM transport registrations", () => {
+    const adapter = transport("current-transport", "kind");
+    const unregister = registerDomTransport(adapter);
+
+    unregister();
+    expect(listDomTransports()).toEqual([]);
+    expect(resolveDomTransport("current-transport")).toBeUndefined();
   });
 
   test("unregister callbacks only remove the exact overwritten adapter identity", () => {

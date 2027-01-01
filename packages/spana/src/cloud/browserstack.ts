@@ -1,4 +1,5 @@
 import { optionalItems } from "../core/compact.js";
+import { isRecord } from "../core/type-guards.js";
 import type {
   AppConfig,
   AppiumExecutionConfig,
@@ -101,10 +102,19 @@ function configureBrowserStackLocalOptions(
     throw new Error("BrowserStack local helper requires bstack:options.local to be true when set.");
   }
 
+  const capabilityIdentifier = mergedOptions["localIdentifier"];
+  if (
+    capabilityIdentifier !== undefined &&
+    (typeof capabilityIdentifier !== "string" || capabilityIdentifier === "")
+  ) {
+    throw new Error("BrowserStack local identifier must be a non-empty string.");
+  }
+  const configuredIdentifier = helperConfig.local.identifier;
+  if (configuredIdentifier !== undefined && configuredIdentifier === "") {
+    throw new Error("BrowserStack local identifier must be a non-empty string.");
+  }
   const localIdentifier =
-    typeof mergedOptions["localIdentifier"] === "string"
-      ? mergedOptions["localIdentifier"]
-      : helperConfig.local.identifier;
+    typeof capabilityIdentifier === "string" ? capabilityIdentifier : configuredIdentifier;
 
   mergedOptions["local"] = true;
   if (localIdentifier) {
@@ -199,12 +209,12 @@ export class BrowserStackProvider implements CloudProvider {
   extractMeta(sessionId: string, caps: CloudCapabilities, meta: Record<string, string>) {
     meta["sessionId"] = sessionId;
     const rawOpts = caps["bstack:options"];
-    if (typeof rawOpts === "object" && rawOpts !== null && !Array.isArray(rawOpts)) {
-      if ("buildName" in rawOpts && typeof rawOpts.buildName === "string") {
-        meta["buildName"] = rawOpts.buildName;
+    if (isRecord(rawOpts)) {
+      if (Object.hasOwn(rawOpts, "buildName") && typeof rawOpts["buildName"] === "string") {
+        meta["buildName"] = rawOpts["buildName"];
       }
-      if ("projectName" in rawOpts && typeof rawOpts.projectName === "string") {
-        meta["projectName"] = rawOpts.projectName;
+      if (Object.hasOwn(rawOpts, "projectName") && typeof rawOpts["projectName"] === "string") {
+        meta["projectName"] = rawOpts["projectName"];
       }
     }
   }

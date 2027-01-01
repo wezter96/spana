@@ -83,10 +83,22 @@ function mergeFlowConfigs<R extends string>(
     parent.tags || child.tags
       ? Array.from(new Set([...optionalItems(parent.tags), ...optionalItems(child.tags)]))
       : undefined;
+  const mergedAnnotations =
+    parent.annotations || child.annotations
+      ? [...optionalItems(parent.annotations), ...optionalItems(child.annotations)].filter(
+          (annotation, index, all) =>
+            all.findIndex(
+              (candidate) =>
+                candidate.type === annotation.type &&
+                candidate.description === annotation.description,
+            ) === index,
+        )
+      : undefined;
   return {
     ...parent,
     ...child,
     ...ifTruthy(mergedTags, (val) => ({ tags: val })),
+    ...ifTruthy(mergedAnnotations, (val) => ({ annotations: val })),
     ...whenObj(parent.defaults || child.defaults, {
       defaults: { ...parent.defaults, ...child.defaults },
     }),
@@ -145,6 +157,26 @@ interface ReconcilableSuiteFlow {
   };
 }
 
+function skipConditionMatches(
+  condition: FlowSkipCondition | undefined,
+  platform: string | undefined,
+): boolean {
+  if (typeof condition !== "object") return condition === true;
+  const platforms = [condition.platform ?? []].flat();
+  return (
+    (!platforms.length ||
+      (platform !== undefined && platforms.some((candidate) => candidate === platform))) &&
+    (!condition.env || Boolean(process.env[condition.env]))
+  );
+}
+
+function countsAsRunnable(flow: ReconcilableSuiteFlow, platform: string | undefined): boolean {
+  return (
+    !skipConditionMatches(flow.config.skip, platform) &&
+    !skipConditionMatches(flow.config.fixme, platform)
+  );
+}
+
 export function reconcileSuiteAfterAllCounts(
   flows: readonly ReconcilableSuiteFlow[],
   platform?: string,
@@ -154,7 +186,7 @@ export function reconcileSuiteAfterAllCounts(
     const ctrl = suiteAfterAllControllers.get(flow);
     if (!ctrl) continue;
     if (!counts.has(ctrl)) counts.set(ctrl, 0);
-    if (!flow.config.skip && !flow.config.fixme) {
+    if (countsAsRunnable(flow, platform)) {
       counts.set(ctrl, (counts.get(ctrl) ?? 0) + 1);
     }
   }
@@ -360,8 +392,12 @@ export function suite<T extends string = string, R extends string = string>(
     lifecycles.set(platform, created);
     return created;
   };
-  let defaultExpectedRunCount = rawFlows.filter((f) => !f.config.skip && !f.config.fixme).length;
+  let defaultExpectedRunCount: number | undefined;
   const expectedRunCounts = new Map<string, number>();
+  const expectedRunCountFor = (platform: string): number =>
+    expectedRunCounts.get(platform) ??
+    defaultExpectedRunCount ??
+    rawFlows.filter((f) => countsAsRunnable(f, platform)).length;
   const entryByFlowDef = new WeakMap<object, object>();
   const controller: SuiteAfterAllController = {
     setExpectedRunCount(count: number, platform?: string) {
@@ -398,7 +434,7 @@ export function suite<T extends string = string, R extends string = string>(
       if (!lifecycle || !lifecycle.managed) return;
       const entry = entryByFlowDef.get(flow) ?? flow;
       lifecycle.settledFlows.add(entry);
-      const expectedRunCount = expectedRunCounts.get(platform) ?? defaultExpectedRunCount;
+      const expectedRunCount = expectedRunCountFor(platform);
       if (
         lifecycle.settledFlows.size >= Math.max(1, expectedRunCount) &&
         afterAllHooks.length > 0 &&
@@ -450,7 +486,7 @@ export function suite<T extends string = string, R extends string = string>(
         } finally {
           if (!lifecycle.managed) {
             lifecycle.completedFlows.add(entry);
-            const expectedRunCount = expectedRunCounts.get(ctx.platform) ?? defaultExpectedRunCount;
+            const expectedRunCount = expectedRunCountFor(ctx.platform);
             if (
               lifecycle.completedFlows.size >= Math.max(1, expectedRunCount) &&
               afterAllHooks.length > 0

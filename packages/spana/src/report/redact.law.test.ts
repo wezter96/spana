@@ -139,6 +139,12 @@ describe("redaction literal, environment, and custom-pattern laws", () => {
     expect(overlapping.redact("x abcdefgh12 y")).toBe("x *** y");
   });
 
+  test("empty configured literals never explode into every character boundary", () => {
+    const r = createRedactor({ redactEnv: false, literals: [""] });
+    r.addSecret("", true);
+    expect(r.redact("abc")).toBe("abc");
+  });
+
   test("absent literals do not invent secrets and environment redaction can be disabled", () => {
     process.env.SPANA_LAW_DISABLED_SECRET = "disabledsecret";
     try {
@@ -270,6 +276,12 @@ describe("redaction invariant laws", () => {
         expect(r.redact(once)).toBe(once);
       }),
     );
+  });
+
+  test("malformed percent escapes fall back to raw credentials and valid escapes register both forms", () => {
+    const r = redactor();
+    registerUrlSecrets(r, "https://u%zz:p%20x@example.com");
+    expect(r.redact("u%zz p%20x p x")).toBe("*** *** ***");
   });
 
   test("short URL credentials are force-registered literally", () => {

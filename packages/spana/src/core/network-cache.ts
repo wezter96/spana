@@ -110,6 +110,8 @@ export class NetworkReplayCache {
     const decoded = Option.flatMap(raw, Schema.decodeOption(CachedNetworkEntryFromJson));
     if (Option.isNone(decoded)) return null;
     const entry = decoded.value;
+    if (!Number.isSafeInteger(entry.status) || entry.status < 100 || entry.status > 999)
+      return null;
     const headers = extractStringHeaders(entry.headers);
     return {
       version: 1,

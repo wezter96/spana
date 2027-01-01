@@ -41,8 +41,10 @@ export async function validateFlowFile(filePath: string): Promise<ValidationErro
     }
     if (
       !isRecord(defaultExport) ||
-      !defaultExport["name"] ||
-      typeof defaultExport["fn"] !== "function"
+      typeof defaultExport["name"] !== "string" ||
+      defaultExport["name"].length === 0 ||
+      typeof defaultExport["fn"] !== "function" ||
+      !isRecord(defaultExport["config"])
     ) {
       return { file: filePath, error: "Invalid flow definition: missing name or fn" };
     }
@@ -60,7 +62,21 @@ export async function validateFlows(paths: string[]): Promise<ValidationError[]>
   return results.filter((err): err is ValidationError => err !== null);
 }
 
-const VALID_PLATFORMS = new Set(["web", "android", "ios"]);
+const VALID_PLATFORMS = new Set([
+  "web",
+  "android",
+  "ios",
+  "harmonyos",
+  "electron",
+  "electrobun",
+  "macos",
+  "windows",
+  "linux",
+  "wasm",
+  "tvos",
+  "android-tv",
+]);
+const VALID_PLATFORM_LIST = [...VALID_PLATFORMS].join(", ");
 
 type LoadedFlowSource =
   | { p: string; ok: true; defs: FlowDefinition[] }
@@ -112,7 +128,7 @@ function validateFlowPlatforms(
     if (!VALID_PLATFORMS.has(plat)) {
       errors.push({
         file: filePath,
-        error: `Invalid platform "${plat}" - must be web, android, or ios`,
+        error: `Invalid platform "${plat}" - must be one of ${VALID_PLATFORM_LIST}`,
       });
     }
   }
@@ -124,10 +140,6 @@ function validateLoadedFlowDef(
   flowNames: Map<string, string>,
   errors: ValidationError[],
 ): void {
-  if (!def.name || typeof def.fn !== "function") {
-    errors.push({ file: filePath, error: "Invalid flow definition: missing name or fn" });
-    return;
-  }
   const existing = flowNames.get(def.name);
   if (existing) {
     errors.push({

@@ -53,15 +53,39 @@ describe("parseAndroidGfxInfoFramestats", () => {
     });
   });
 
+  test("ignores valid-looking rows outside PROFILEDATA sections", () => {
+    const output = [
+      "Flags,IntendedVsync,FrameCompleted",
+      "0,1000000000,1010000000",
+      "---PROFILEDATA---",
+      "Flags,IntendedVsync,FrameCompleted",
+      "0,2000000000,2020000000",
+      "---PROFILEDATA---",
+    ].join("\n");
+    expect(parseAndroidGfxInfoFramestats(output)).toMatchObject({ total: 1, p50Ms: 20 });
+  });
+
+  test("skips sections missing any required framestats column", () => {
+    const section = (header: string, row: string) =>
+      ["---PROFILEDATA---", header, row, "---PROFILEDATA---"].join("\n");
+    const output = [
+      section("IntendedVsync,FrameCompleted", "1000000000,1010000000"),
+      section("Flags,FrameCompleted", "0,1010000000"),
+      section("Flags,IntendedVsync", "0,1000000000"),
+      section("Flags,IntendedVsync,FrameCompleted", "0,2000000000,2010000000"),
+    ].join("\n");
+    expect(parseAndroidGfxInfoFramestats(output)).toMatchObject({ total: 1, p50Ms: 10 });
+  });
+
   test("falls back to summary percentiles and rejects malformed output", () => {
     expect(
       parseAndroidGfxInfoFramestats(
-        "Total frames rendered: 10\nJanky frames: 3\n50th percentile: 5.5ms\n90th percentile: 12.25ms\n95th percentile: 20ms\n99th percentile: 30ms",
+        "Total frames rendered: 20\nJanky frames: 12\n50th percentile: 5.5ms\n90th percentile: 12.25ms\n95th percentile: 20ms\n99th percentile: 30ms",
       ),
     ).toEqual({
-      total: 10,
-      janky: 3,
-      jankPercent: 30,
+      total: 20,
+      janky: 12,
+      jankPercent: 60,
       fps: 0,
       p50Ms: 5.5,
       p90Ms: 12.25,

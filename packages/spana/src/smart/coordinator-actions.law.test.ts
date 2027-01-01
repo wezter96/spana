@@ -9,7 +9,7 @@ import type { RawDriverService } from "../drivers/raw-driver.js";
 import { DriverError, ElementNotFoundError } from "../errors.js";
 import type { DeviceInfo } from "../schemas/device.js";
 import type { Element } from "../schemas/element.js";
-import type { ExtendedSelector, Selector } from "../schemas/selector.js";
+import type { ExtendedSelector, Platform, Selector } from "../schemas/selector.js";
 import type { WaitOptions } from "./auto-wait.js";
 import {
   blurElementEffect,
@@ -59,6 +59,10 @@ function makeDriver(overrides: Record<string, unknown> = {}) {
   const base = {
     dumpHierarchy: Effect.succeed(JSON.stringify(element())),
     tapAtCoordinate: (x: number, y: number) =>
+      Effect.sync(() => {
+        taps.push({ x, y });
+      }),
+    doubleTapAtCoordinate: (x: number, y: number) =>
       Effect.sync(() => {
         taps.push({ x, y });
       }),
@@ -175,6 +179,18 @@ describe("coordinator fill action laws", () => {
       { target: selector, text: "hello", options: { timeoutMs: 321, verifyDelayMs: 9 } },
     ]);
     expect(mutation.count()).toBe(1);
+  });
+  test("omits fill verification delay when neither call nor defaults define it", async () => {
+    const fills: unknown[] = [];
+    const domChannel = makeDomChannel({
+      fillDom: (_target: unknown, _text: unknown, options: unknown) => {
+        fills.push(options);
+        return Promise.resolve(true);
+      },
+    });
+    const { driver } = makeDriver({ domChannel });
+    await runEffectPromise(fillWith(driver, "hello", { timeout: 321 }));
+    expect(fills).toEqual([{ timeoutMs: 321 }]);
   });
   test("fills a selected contenteditable through keyboard input", async () => {
     const domChannel = makeDomChannel({
@@ -300,6 +316,33 @@ describe("coordinator fill action laws", () => {
     );
   });
 });
+describe("coordinator fill diagnostic shape laws", () => {
+  test("partial fill diagnostics do not claim disabled or covered elements", async () => {
+    for (const actionDiag of [
+      { found: false, visible: true, enabled: false },
+      { found: true, visible: false, enabled: false },
+      { found: false, visible: true, enabled: true, obstructedBy: ".modal" },
+    ]) {
+      const domChannel = makeDomChannel({
+        fillDom: () => Promise.resolve(false),
+        waitForSelector: () => Promise.resolve([]),
+        evaluate: (() => {
+          let calls = 0;
+          return () => {
+            calls += 1;
+            return Promise.resolve(calls === 1 ? "not-editable" : actionDiag);
+          };
+        })(),
+      });
+      const { driver } = makeDriver({ domChannel });
+      const error = await runEffectPromise(
+        Effect.flip(fillWith(driver, "hello", { timeout: 20, failFastWhenIdle: true })),
+      );
+      expect(error.message).toBe('Element not fillable within 20ms — selector: testID: "field"');
+    }
+  });
+});
+
 describe("coordinator select and focus action laws", () => {
   test("selectOption retries only retryable lookup errors and returns selected values", async () => {
     const results = [
@@ -339,6 +382,40 @@ describe("coordinator select and focus action laws", () => {
     expect(evaluations).toBe(1);
     expect(error.message).toBe(
       'selectOption() failed for testID: "field": Element is not a <select>',
+    );
+  });
+  test("selectOption retries the exact missing-select lookup error", async () => {
+    const results = [
+      { ok: false, error: "Select element not found" },
+      { ok: true, selected: ["b"] },
+    ];
+    let evaluations = 0;
+    const domChannel = makeDomChannel({
+      waitForSelector: () => Promise.resolve([domMatch()]),
+      evaluate: () => {
+        evaluations += 1;
+        return Promise.resolve(results.shift());
+      },
+    });
+    const { driver } = makeDriver({ domChannel });
+    const selected = await runEffectPromise(selectWith(driver, selector, { timeout: 100 }));
+    expect(selected).toEqual(["b"]);
+    expect(evaluations).toBe(2);
+  });
+  test("selectOption does not retry a retryable error after its deadline", async () => {
+    let evaluations = 0;
+    const domChannel = makeDomChannel({
+      waitForSelector: () => Promise.resolve([domMatch()]),
+      evaluate: () => {
+        evaluations += 1;
+        return Promise.resolve({ ok: false, error: "Select element not found" });
+      },
+    });
+    const { driver } = makeDriver({ domChannel });
+    const error = await runEffectPromise(Effect.flip(selectWith(driver, selector, { timeout: 0 })));
+    expect(evaluations).toBe(1);
+    expect(error.message).toBe(
+      'selectOption() failed for testID: "field": Select element not found',
     );
   });
   test("focus uses focusDom without falling back to a coordinate tap", async () => {
@@ -502,6 +579,66 @@ describe("coordinator blur action laws", () => {
     expect(mutation.count()).toBe(1);
   });
 });
+describe("coordinator blur deadline laws", () => {
+  test("blur polling stops after the first miss at an exhausted deadline", async () => {
+    let evaluations = 0;
+    const domChannel = makeDomChannel({
+      waitForSelector: () => Promise.resolve([domMatch()]),
+      evaluate: () => {
+        evaluations += 1;
+        return Promise.resolve(false);
+      },
+    });
+    const { driver } = makeDriver({
+      domChannel,
+      evaluate: () => Effect.succeed(true),
+    });
+    await runEffectPromise(blurWith(driver, { timeout: 0, pollInterval: 1000 }));
+    expect(evaluations).toBe(1);
+  });
+});
+
+describe("coordinator default action options laws", () => {
+  test("undefined per-call options use documented defaults without optional-chain crashes", async () => {
+    const noOpts = uncheckedCast<WaitOptions>(undefined);
+
+    const fills: unknown[] = [];
+    const fillChannel = makeDomChannel({
+      fillDom: (_target: unknown, _text: unknown, options: unknown) => {
+        fills.push(options);
+        return Promise.resolve(true);
+      },
+    });
+    const fillDriver = makeDriver({ domChannel: fillChannel }).driver;
+    await runEffectPromise(
+      fillWith(fillDriver, "defaulted", noOpts, () => Effect.void, {
+        timeout: 77,
+        fillVerifyMs: 9,
+      }),
+    );
+    expect(fills).toEqual([{ timeoutMs: 77, verifyDelayMs: 9 }]);
+
+    const focusDriver = makeDriver({
+      domChannel: makeDomChannel({ focusDom: () => Promise.resolve(true) }),
+    }).driver;
+    await runEffectPromise(focusWith(focusDriver, noOpts));
+
+    const blurDriver = makeDriver({
+      domChannel: makeDomChannel({ evaluate: () => Promise.resolve(true) }),
+    }).driver;
+    await runEffectPromise(blurWith(blurDriver, noOpts));
+
+    const selectDriver = makeDriver({
+      domChannel: makeDomChannel({
+        waitForSelector: () => Promise.resolve([domMatch()]),
+        evaluate: () => Promise.resolve({ ok: true, selected: ["b"] }),
+      }),
+    }).driver;
+    const selected = await runEffectPromise(selectWith(selectDriver, selector, noOpts));
+    expect(selected).toEqual(["b"]);
+  });
+});
+
 describe("guarded pointer action laws", () => {
   test("retries a missed inline-guarded tap and lands the retry", async () => {
     let checks = 0;
@@ -518,7 +655,7 @@ describe("guarded pointer action laws", () => {
 
   function tapHarness(options: {
     tapMode?: "native" | "dom";
-    platform?: "web" | "ios";
+    platform?: Platform;
     target?: ExtendedSelector;
     opts?: WaitOptions;
     supportsInlineGuard?: boolean;
@@ -526,11 +663,15 @@ describe("guarded pointer action laws", () => {
     armGuard?: boolean;
     fallbackMissed?: boolean;
     match?: Partial<DomElementMatch>;
+    webViewFrame?: { x: number; y: number };
+    evaluateFast?: "function" | "truthy";
+    hierarchyJson?: string;
   }) {
     const state = {
       guardChecks: 0,
       domTaps: [] as unknown[],
       scripts: [] as string[],
+      fastScripts: [] as string[],
     };
     const match = domMatch(options.match);
     const domChannel = makeDomChannel({
@@ -553,8 +694,31 @@ describe("guarded pointer action laws", () => {
         }
         return Promise.resolve(options.armGuard ?? true);
       },
+      ...(() => {
+        if (options.evaluateFast === "function") {
+          return {
+            evaluateFast: (script: unknown) => {
+              state.fastScripts.push(String(script));
+              return Promise.resolve(options.fallbackMissed ?? false);
+            },
+          };
+        }
+        if (options.evaluateFast === "truthy") return { evaluateFast: true };
+        return {};
+      })(),
     });
-    const { driver, taps } = makeDriver({ domChannel });
+    const hierarchy = options.webViewFrame
+      ? element({
+          elementType: "XCUIElementTypeWebView",
+          bounds: { ...options.webViewFrame, width: 800, height: 600 },
+        })
+      : undefined;
+    const hierarchyJson =
+      options.hierarchyJson ?? (hierarchy ? JSON.stringify(hierarchy) : undefined);
+    const { driver, taps } = makeDriver({
+      domChannel,
+      ...(hierarchyJson ? { dumpHierarchy: Effect.succeed(hierarchyJson) } : {}),
+    });
     const coordinator = createCoordinator(driver, {
       parse,
       platform: options.platform ?? "web",
@@ -595,6 +759,31 @@ describe("guarded pointer action laws", () => {
     expect(harness.state.domTaps).toEqual([]);
     expect(harness.taps).toEqual([{ x: 25, y: 40 }]);
   });
+  test("dom tap mode only uses tapDom for tap actions resolved through the DOM", async () => {
+    const doubleTap = tapHarness({ tapMode: "dom", domTapResult: true });
+    await runEffectPromise(doubleTap.coordinator.doubleTap(selector, { timeout: 100 }));
+    expect(doubleTap.state.domTaps).toEqual([]);
+    expect(doubleTap.taps).toEqual([{ x: 25, y: 40 }]);
+
+    const nativeMode = tapHarness({ tapMode: "native", domTapResult: true });
+    await nativeMode.run();
+    expect(nativeMode.state.domTaps).toEqual([]);
+    expect(nativeMode.taps).toEqual([{ x: 25, y: 40 }]);
+
+    const field = element({ id: "field", bounds: { x: 10, y: 20, width: 30, height: 40 } });
+    const nativeTarget: ExtendedSelector = { testID: "field", systemUI: true };
+    const nativeResolved = tapHarness({
+      tapMode: "dom",
+      domTapResult: true,
+      target: nativeTarget,
+      hierarchyJson: JSON.stringify(element({ children: [field] })),
+    });
+    await nativeResolved.run();
+    expect(nativeResolved.state.domTaps).toEqual([]);
+    expect(nativeResolved.state.scripts).toEqual([]);
+    expect(nativeResolved.taps).toEqual([{ x: 25, y: 40 }]);
+  });
+
   test("force and disabled hit-test checks both bypass inline tap guards", async () => {
     for (const opts of [{ force: true }, { checkHitTest: false }]) {
       const harness = tapHarness({ opts });
@@ -624,6 +813,19 @@ describe("guarded pointer action laws", () => {
     expect(harness.state.scripts[1]).toContain("delete window.__spanaTapMissed");
     expect(harness.taps).toEqual([{ x: 25, y: 40 }]);
   });
+  test("the fallback guard check uses evaluateFast only when it is callable", async () => {
+    const fast = tapHarness({ supportsInlineGuard: false, evaluateFast: "function" });
+    await fast.run();
+    expect(fast.state.fastScripts).toHaveLength(1);
+    expect(fast.state.fastScripts[0]).toContain("delete window.__spanaTapMissed");
+    expect(fast.state.scripts).toHaveLength(1);
+
+    const malformed = tapHarness({ supportsInlineGuard: false, evaluateFast: "truthy" });
+    await malformed.run();
+    expect(malformed.state.fastScripts).toHaveLength(0);
+    expect(malformed.state.scripts).toHaveLength(2);
+  });
+
   test("the fallback guard does not re-check the page when arming failed", async () => {
     const harness = tapHarness({ supportsInlineGuard: false, armGuard: false });
     await harness.run();
@@ -642,6 +844,69 @@ describe("guarded pointer action laws", () => {
     expect(harness.state.scripts[0]).toContain('"field"');
     expect(harness.taps).toEqual([{ x: 25, y: 40 }]);
   });
+  test("a missed tap at an exhausted deadline fails with the exact attempt budget", async () => {
+    const harness = tapHarness({
+      supportsInlineGuard: false,
+      fallbackMissed: true,
+      opts: { timeout: 0 },
+    });
+    const message = await rejectionOf(harness.run());
+    expect(message).toBe(
+      'Element moved before tap could land (suppressed misdirected click after 1 attempt(s) within 0ms) — selector: testID: "field"',
+    );
+    expect(harness.taps).toEqual([{ x: 25, y: 40 }]);
+  });
+
+  test("tap points use click points only for direct web-frame resolution", async () => {
+    for (const [frame, expected] of [
+      [
+        { x: 30, y: 0 },
+        { x: 55, y: 40 },
+      ],
+      [
+        { x: 0, y: 40 },
+        { x: 25, y: 80 },
+      ],
+      [
+        { x: 0, y: 0 },
+        { x: 25, y: 40 },
+      ],
+    ] as const) {
+      const harness = tapHarness({
+        platform: "ios",
+        match: { clickPoint: { x: 7, y: 9 } },
+        webViewFrame: frame,
+      });
+      await harness.run();
+      expect(harness.taps).toEqual([expected]);
+    }
+    for (const [frame, expected] of [
+      [
+        { x: 30, y: 0 },
+        { x: 55, y: 40 },
+      ],
+      [
+        { x: 0, y: 40 },
+        { x: 25, y: 80 },
+      ],
+      [
+        { x: 0, y: 0 },
+        { x: 7, y: 9 },
+      ],
+    ] as const) {
+      const harness = tapHarness({
+        platform: "harmonyos",
+        match: { clickPoint: { x: 7, y: 9 } },
+        webViewFrame: frame,
+      });
+      await harness.run();
+      expect(harness.taps).toEqual([expected]);
+    }
+    const noFrame = tapHarness({ platform: "ios", match: { clickPoint: { x: 7, y: 9 } } });
+    await noFrame.run();
+    expect(noFrame.taps).toEqual([{ x: 7, y: 9 }]);
+  });
+
   test("check dismisses an armed inline guard when the target is already checked", async () => {
     const harness = tapHarness({ match: { checked: true } });
     await runEffectPromise(harness.coordinator.check(selector, { timeout: 100 }));
@@ -906,6 +1171,21 @@ describe("scrollUntilVisible control-flow laws", () => {
     );
     expect(probes).toBe(3);
     expect(directions).toEqual(["right", "right"]);
+  });
+
+  test("a zero scroll budget still probes visibility once before failing", async () => {
+    let probes = 0;
+    const { driver } = makeDriver();
+    const found = await scrollResult(driver, {
+      maxScrolls: 0,
+      probeVisible: () =>
+        Effect.sync(() => {
+          probes += 1;
+          return false;
+        }),
+    });
+    expect(found).toBe(false);
+    expect(probes).toBe(1);
   });
 
   test("exhaustion reports the exact scroll count, direction, selector, and timeout", async () => {

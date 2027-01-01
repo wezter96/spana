@@ -442,3 +442,29 @@ describe("tokenizeXML adversarial boundary contracts", () => {
     ]);
   });
 });
+
+describe("valid XML tokenization boundaries", () => {
+  test("attributes permit whitespace around equals", () => {
+    expect(parseAttributes("a = \"x\"\tb\t=\t'y'")).toMatchObject({ a: "x", b: "y" });
+  });
+
+  test("unquoted attribute lookalikes remain malformed", () => {
+    expect(Object.entries(parseAttributes("a=xabcx b==y"))).toEqual([]);
+  });
+
+  test("wrapper attributes may contain quoted greater-than signs without exposing their text as markup", () => {
+    expect(tokenizeXML('<hierarchy rotation="0><bad/>"><good/></hierarchy>', "hierarchy")).toEqual([
+      { tagName: "good", attrs: {}, children: [] },
+    ]);
+  });
+
+  test("generated valid attributes round-trip with optional whitespace around equals", () => {
+    const ws = fc.constantFrom("", " ", "\t", "\n");
+    fc.assert(
+      fc.property(attrName, attrValue, ws, ws, (key, value, beforeEq, afterEq) => {
+        const serialized = `${key}${beforeEq}=${afterEq}"${escape(value, [0])}"`;
+        expect(parseAttributes(serialized)[key]).toBe(value);
+      }),
+    );
+  });
+});

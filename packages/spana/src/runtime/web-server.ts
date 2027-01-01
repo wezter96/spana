@@ -283,6 +283,47 @@ async function tryReuseExistingServer(
   };
 }
 
+function validateWebServerInputs(config: WebServerConfig, opts: StartWebServersOptions): void {
+  if (
+    config.port !== undefined &&
+    (!Number.isInteger(config.port) || config.port < 1 || config.port > 65_535)
+  ) {
+    throw new Error(`webServer.port must be an integer between 1 and 65535, got ${config.port}`);
+  }
+  if (config.url !== undefined) {
+    let parsed: URL;
+    try {
+      parsed = new URL(config.url);
+    } catch {
+      throw new Error(`webServer.url must be a valid URL, got ${config.url}`);
+    }
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+      throw new Error(`webServer.url must use http or https, got ${config.url}`);
+    }
+  }
+  if (config.timeout !== undefined && (!Number.isFinite(config.timeout) || config.timeout < 0)) {
+    throw new Error(
+      `webServer.timeout must be a non-negative finite number, got ${config.timeout}`,
+    );
+  }
+  if (
+    config.gracefulShutdownMs !== undefined &&
+    (!Number.isFinite(config.gracefulShutdownMs) || config.gracefulShutdownMs < 0)
+  ) {
+    throw new Error(
+      `webServer.gracefulShutdownMs must be a non-negative finite number, got ${config.gracefulShutdownMs}`,
+    );
+  }
+  if (
+    opts.pollIntervalMs !== undefined &&
+    (!Number.isFinite(opts.pollIntervalMs) || opts.pollIntervalMs <= 0)
+  ) {
+    throw new Error(
+      `webServer pollIntervalMs must be a positive finite number, got ${opts.pollIntervalMs}`,
+    );
+  }
+}
+
 /**
  * Start a single configured dev server, waiting until `url` or `port` becomes reachable.
  * Respects `reuseExistingServer` (defaults to `!isCI`).
@@ -294,6 +335,7 @@ export async function startWebServer(
   if (!config.command || config.command.trim().length === 0) {
     throw new Error("webServer.command must be a non-empty string.");
   }
+  validateWebServerInputs(config, opts);
 
   const settings = resolveWebServerSettings(config, opts);
   const reused = await tryReuseExistingServer(config, settings);

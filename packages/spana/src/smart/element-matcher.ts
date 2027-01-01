@@ -819,15 +819,45 @@ function applyChildOfConstraint(
   return candidates.filter((el) => descendantSet.has(el) && el !== parent);
 }
 
+function hasLayoutGeometry(element: Element): boolean {
+  const bounds = element.bounds;
+  if (
+    ![bounds.x, bounds.y, bounds.width, bounds.height].every(Number.isFinite) ||
+    bounds.width < 0 ||
+    bounds.height < 0
+  ) {
+    return false;
+  }
+  return element.visible === true || (bounds.width > 0 && bounds.height > 0);
+}
+
+function resolveRelativeElements(
+  root: Element,
+  rel: RelativeSelector,
+  initial: readonly Element[],
+): Element[] {
+  if (initial.length === 0) return [];
+  const constraints = collectDirectionalConstraints(rel);
+  const candidates = constraints.length > 0 ? initial.filter(hasLayoutGeometry) : [...initial];
+  const narrowed = applyDirectionalConstraints(root, candidates, constraints);
+  if (!narrowed) return [];
+  return (rel.childOf ? applyChildOfConstraint(root, narrowed, rel.childOf) : narrowed) ?? [];
+}
+
+function findRelativeElements(root: Element, rel: RelativeSelector): Element[] {
+  return resolveRelativeElements(root, rel, findElements(root, rel.selector));
+}
+
 function findRelativeElement(root: Element, rel: RelativeSelector): Element | undefined {
-  const initial = flattenElements(root).filter(
-    (el) => el.visible !== false && isProbablyOnScreen(el) && matchesSelector(el, rel.selector),
+  const initial = findElements(root, rel.selector).filter(
+    (el) => el.visible !== false && isProbablyOnScreen(el),
   );
-  if (initial.length === 0) return undefined;
-  const narrowed = applyDirectionalConstraints(root, initial, collectDirectionalConstraints(rel));
-  if (!narrowed) return undefined;
-  const finalCandidates = rel.childOf
-    ? applyChildOfConstraint(root, narrowed, rel.childOf)
-    : narrowed;
-  return finalCandidates?.[0];
+  return resolveRelativeElements(root, rel, initial)[0];
+}
+
+/** Find every element structurally matching a simple or relative selector. */
+export function findElementsExtended(root: Element, selector: ExtendedSelector): Element[] {
+  return isRelativeSelector(selector)
+    ? findRelativeElements(root, selector)
+    : findElements(root, selector);
 }

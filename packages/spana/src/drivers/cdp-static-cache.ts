@@ -11,8 +11,8 @@
  *  - GET requests for scripts, stylesheets, fonts and images, without Authorization, Range,
  *    or a request that bypasses caches (`Cache-Control: no-cache`/`no-store`, `Pragma: no-cache`,
  *    which is what DevTools' "disable cache" sends);
- *  - 200 responses with explicit freshness of at least a minute (`max-age`/`s-maxage`,
- *    `immutable` or a future `Expires`);
+ *  - 200 responses with explicit freshness of at least a minute (`max-age` or a future
+ *    `Expires`; `immutable` never creates freshness by itself);
  *  - never a response with `Set-Cookie`, `no-store`, `no-cache`, `private`, or a `Vary` on
  *    anything but `Accept-Encoding` (so never `Vary: Cookie` / `Origin`).
  *
@@ -39,17 +39,18 @@ function isHeaderEntryList(
   return Array.isArray(value);
 }
 
-export function lowerHeaders(headers: object | ReadonlyArray<HeaderEntry> | undefined) {
-  const out: HeaderBag = {};
-  if (!headers) return out;
+export function lowerHeaders(headers: object | ReadonlyArray<HeaderEntry> | undefined): HeaderBag {
+  const out = new Map<string, string>();
+  if (!headers) return {};
   const pairs = isHeaderEntryList(headers)
     ? headers.map((h) => [h.name, h.value] as const)
     : Object.entries(headers).map(([k, v]) => [k, String(v)] as const);
   for (const [k, v] of pairs) {
     const key = k.toLowerCase();
-    out[key] = out[key] === undefined ? v : `${out[key]}${key === "set-cookie" ? "\n" : ", "}${v}`;
+    const prior = out.get(key);
+    out.set(key, prior === undefined ? v : `${prior}${key === "set-cookie" ? "\n" : ", "}${v}`);
   }
-  return out;
+  return Object.fromEntries(out);
 }
 
 function parseCacheControl(value: string | undefined): Map<string, string | true> {
@@ -59,7 +60,11 @@ function parseCacheControl(value: string | undefined): Map<string, string | true
     const [rawKey, ...rest] = part.trim().split("=");
     if (!rawKey) continue;
     const key = rawKey.trim().toLowerCase();
-    const val = rest.join("=").trim().replaceAll(/^"|"$/g, "");
+    const rawValue = rest.join("=").trim();
+    const val =
+      rawValue.length >= 2 && rawValue.startsWith('"') && rawValue.endsWith('"')
+        ? rawValue.slice(1, -1)
+        : rawValue;
     out.set(key, val === "" ? true : val);
   }
   return out;
@@ -101,23 +106,25 @@ function hasUncacheableResponseHeaders(h: HeaderBag, cc: Map<string, string | tr
   return /no-cache/i.test(h["pragma"] ?? "");
 }
 
+function numericCacheDirective(value: string | true | undefined): number {
+  return typeof value === "string" && value.length > 0 ? Number(value) : Number.NaN;
+}
+
 function cacheControlLifetimeMs(cc: Map<string, string | true>, age: number): number | undefined {
-  const sMaxAge = Number(cc.get("s-maxage"));
-  const maxAge = Number(cc.get("max-age"));
-  if (cc.has("immutable") && !(cc.has("max-age") && !(maxAge > 0))) {
-    const ttl = maxAge > 0 ? maxAge : 365 * 24 * 3600;
-    return Math.max(0, ttl - age) * 1000;
-  }
-  if (sMaxAge > 0) return Math.max(0, sMaxAge - age) * 1000;
+  const maxAge = numericCacheDirective(cc.get("max-age"));
   if (cc.has("max-age")) return maxAge > 0 ? Math.max(0, maxAge - age) * 1000 : 0;
   return undefined;
 }
 
-function expiresLifetimeMs(h: HeaderBag, now: number): number {
+function expiresLifetimeMs(h: HeaderBag, now: number, ageSeconds: number): number {
   if (h["expires"] === undefined) return 0;
   const exp = Date.parse(h["expires"]);
-  const date = h["date"] ? Date.parse(h["date"]) : now;
-  return Number.isFinite(exp) && Number.isFinite(date) && exp > date ? exp - date : 0;
+  const rawDate = h["date"];
+  const hasDate = rawDate !== undefined;
+  const date = hasDate ? Date.parse(rawDate) : now;
+  if (!Number.isFinite(exp) || !Number.isFinite(date)) return 0;
+  const freshnessStart = hasDate ? date + ageSeconds * 1000 : date;
+  return exp > freshnessStart ? exp - freshnessStart : 0;
 }
 
 /**
@@ -132,10 +139,11 @@ export function cacheableLifetimeMs(
   const h = res.headers;
   const cc = parseCacheControl(h["cache-control"]);
   if (hasUncacheableResponseHeaders(h, cc)) return 0;
-  const age = Number(h["age"]) || 0;
+  const rawAge = Number(h["age"]);
+  const age = Number.isFinite(rawAge) && rawAge > 0 ? rawAge : 0;
   const ccLifetime = cacheControlLifetimeMs(cc, age);
   if (ccLifetime !== undefined) return ccLifetime;
-  return expiresLifetimeMs(h, now);
+  return expiresLifetimeMs(h, now, age);
 }
 
 export type WarmResourceType = (typeof STATIC_CACHE_RESOURCE_TYPES)[number];
@@ -156,11 +164,10 @@ export class WarmAssetList {
   private readonly byOrigin = new Map<
     string,
     {
-      flows: number;
-      lastFlow?: number;
       assets: Map<string, { type: WarmResourceType; seen: number[]; varies: boolean }>;
     }
   >();
+  private readonly activeFlowsByOrigin = new Map<string, number[]>();
   private flowSeq = 0;
 
   constructor(
@@ -176,10 +183,37 @@ export class WarmAssetList {
     this.flowSeq++;
   }
 
+  private rememberActiveFlow(topOrigin: string): void {
+    let flows = this.activeFlowsByOrigin.get(topOrigin);
+    if (!flows) {
+      flows = [];
+      this.activeFlowsByOrigin.set(topOrigin, flows);
+      while (this.activeFlowsByOrigin.size > this.maxOrigins) {
+        let victim: string | undefined;
+        for (const candidate of this.activeFlowsByOrigin.keys()) {
+          if (!this.byOrigin.has(candidate)) {
+            victim = candidate;
+            break;
+          }
+        }
+        victim ??= this.activeFlowsByOrigin.keys().next().value;
+        if (victim === undefined) break;
+        this.activeFlowsByOrigin.delete(victim);
+      }
+    }
+    if (flows[flows.length - 1] !== this.flowSeq) flows.push(this.flowSeq);
+    while (flows.length > this.window) flows.shift();
+  }
+
+  /** Mark a top-level origin as active in the current flow, even when it loads no assets. */
+  observeFlowOrigin(topOrigin: string): void {
+    this.rememberActiveFlow(topOrigin);
+  }
+
   add(topOrigin: string, url: string, type: WarmResourceType, varies = false): void {
     let o = this.byOrigin.get(topOrigin);
     if (!o) {
-      o = { flows: 0, assets: new Map() };
+      o = { assets: new Map() };
       this.byOrigin.set(topOrigin, o);
       while (this.byOrigin.size > this.maxOrigins) {
         const oldest = this.byOrigin.keys().next().value;
@@ -187,13 +221,10 @@ export class WarmAssetList {
         this.byOrigin.delete(oldest);
       }
     }
-    if (o.lastFlow !== this.flowSeq) {
-      o.lastFlow = this.flowSeq;
-      o.flows++;
-    }
+    this.rememberActiveFlow(topOrigin);
     const prev = o.assets.get(url);
     const seen = prev?.seen ?? [];
-    if (seen[seen.length - 1] !== o.flows) seen.push(o.flows);
+    if (seen[seen.length - 1] !== this.flowSeq) seen.push(this.flowSeq);
     while (seen.length > this.window) seen.shift();
     o.assets.delete(url);
     o.assets.set(url, { type, seen, varies });
@@ -211,11 +242,16 @@ export class WarmAssetList {
   get(topOrigin: string): WarmAsset[] {
     const o = this.byOrigin.get(topOrigin);
     if (!o) return [];
-    const recent = Math.min(this.window, o.flows);
-    const need = Math.max(1, Math.ceil(recent * this.minShare));
+    const activeFlows = new Set(this.activeFlowsByOrigin.get(topOrigin) ?? []);
+    for (const asset of o.assets.values()) {
+      for (const flow of asset.seen) activeFlows.add(flow);
+    }
+    const recentFlows = [...activeFlows].toSorted((a, b) => b - a).slice(0, this.window);
+    const recentFlowSet = new Set(recentFlows);
+    const need = Math.max(1, Math.ceil(recentFlows.length * this.minShare));
     const scored: Array<WarmAsset & { n: number }> = [];
     for (const [url, a] of o.assets) {
-      const n = a.seen.filter((f) => f > o.flows - this.window).length;
+      const n = a.seen.filter((flow) => recentFlowSet.has(flow)).length;
       if (n >= need) scored.push({ url, type: a.type, varies: a.varies, n });
     }
     scored.sort((a, b) => b.n - a.n);

@@ -109,9 +109,20 @@ export function computeFlowCacheKey(
       : fileDigestMemo;
 
   const h = createHash("sha256");
-  h.update(`v1|${input.spanaVersion}|${input.platform}|${input.engine ?? ""}|`);
-  h.update(`${input.browser ?? ""}|${input.project ?? ""}|${input.seedKey ?? ""}|`);
-  h.update(`${input.configDigest}|${input.lockfileDigest}|${input.flowName}\n`);
+  h.update(
+    JSON.stringify([
+      "v1",
+      input.spanaVersion,
+      input.platform,
+      input.engine ?? "",
+      input.browser ?? "",
+      input.project ?? "",
+      input.seedKey ?? "",
+      input.configDigest,
+      input.lockfileDigest,
+      input.flowName,
+    ]),
+  );
 
   const absFlow = input.flowFile ? resolve(input.flowFile) : "";
   const extraResolved = (input.extraFiles ?? []).map((p) => resolve(p));

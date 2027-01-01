@@ -157,7 +157,11 @@ function formatBidiKey(value: BidiRemotePlainValue): string {
     return String(value);
   }
   if (value === null || value === undefined) return String(value);
-  return JSON.stringify(value);
+  try {
+    return JSON.stringify(value);
+  } catch {
+    return Object.prototype.toString.call(value);
+  }
 }
 
 function deserializeBidiObjectPairs(entries: readonly Schema.Json[]): BidiRemotePlainObject {
@@ -358,7 +362,13 @@ export class WebDriverBidiClient {
         );
       }, this.commandTimeoutMs);
       this.pending.set(id, { resolve, reject, timer });
-      ws.send(JSON.stringify({ id, method, params }));
+      try {
+        ws.send(JSON.stringify({ id, method, params }));
+      } catch (error) {
+        this.pending.delete(id);
+        clearTimeout(timer);
+        throw error;
+      }
     });
   }
 
@@ -561,6 +571,19 @@ function offsetDomMatch(match: DomElementMatch, offsetX: number, offsetY: number
   };
 }
 
+function isSameOrDescendantUrl(candidate: string, base: string): boolean {
+  if (!base) return false;
+  if (candidate === base) return true;
+  if (!candidate.startsWith(base)) return false;
+  const boundary = candidate[base.length];
+  return (
+    boundary === "/" ||
+    boundary === "?" ||
+    boundary === "#" ||
+    (boundary === "&" && base.includes("?") && !base.includes("#"))
+  );
+}
+
 function matchBidiChildContext(
   children: readonly BidiContextNode[],
   probe: BidiFrameProbeResult,
@@ -569,16 +592,16 @@ function matchBidiChildContext(
   if (probe.src) {
     const exact = children.find((c) => c.url === probe.src);
     if (exact) return exact;
-    const normalizedSrc = probe.src.replace(/\/$/, "");
-    const loose = children.find(
-      (c) =>
-        c.url.replace(/\/$/, "") === normalizedSrc ||
-        (normalizedSrc.length > 0 && c.url.startsWith(normalizedSrc)),
-    );
-    if (loose) return loose;
   }
   if (probe.iframeIndex >= 0 && probe.iframeIndex < children.length) {
     return children[probe.iframeIndex];
+  }
+  if (probe.src) {
+    const normalizedSrc = probe.src.replace(/\/$/, "");
+    const loose = children.find((c) =>
+      isSameOrDescendantUrl(c.url.replace(/\/$/, ""), normalizedSrc),
+    );
+    if (loose) return loose;
   }
   return children.length === 1 ? children[0] : undefined;
 }

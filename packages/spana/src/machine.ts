@@ -42,6 +42,10 @@ export function createMachineFailure(
   };
 }
 
-export function printMachinePayload(payload: MachinePayload, pretty?: boolean): void {
-  console.log(pretty ? JSON.stringify(payload, null, 2) : JSON.stringify(payload));
+export function printMachinePayload(
+  payload: MachinePayload,
+  pretty?: boolean,
+  write: (line: string) => void = console.log,
+): void {
+  write(pretty ? JSON.stringify(payload, null, 2) : JSON.stringify(payload));
 }

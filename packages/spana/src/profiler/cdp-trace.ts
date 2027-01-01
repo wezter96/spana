@@ -51,8 +51,14 @@ const STOP_SCRIPT = `(() => {
 
 const CPU_METRICS = ["ScriptDuration", "LayoutDuration", "RecalcStyleDuration"];
 const round2 = (n: number) => Math.round(n * 100) / 100;
-const numbers = (value: unknown) =>
-  (Array.isArray(value) ? value : []).map(Number).filter((n) => Number.isFinite(n) && n >= 0);
+const numbers = (value: unknown) => {
+  const out: number[] = [];
+  for (const item of Array.isArray(value) ? value : []) {
+    const n = asOptNumber(item);
+    if (n !== undefined && Number.isFinite(n) && n >= 0) out.push(n);
+  }
+  return out;
+};
 
 function finiteNonNegative(value: unknown): number | undefined {
   const n = asOptNumber(value);
@@ -76,16 +82,20 @@ async function readMetrics(cdp: CdpProfilerOptions["cdp"]): Promise<Map<string, 
 export function createCdpProfiler(options: CdpProfilerOptions): Profiler {
   let before = new Map<string, number>();
   let startedAtMs = 0;
+  let running = false;
   return {
     async start() {
       if (options.cdp) await options.cdp.send("Performance.enable");
       before = await readMetrics(options.cdp);
       await options.evaluate(START_SCRIPT);
       startedAtMs = Date.now();
+      running = true;
     },
     async stop(): Promise<ProfileReport> {
+      if (!running) throw new Error("CDP profiler was not started");
+      running = false;
       const raw = await options.evaluate(STOP_SCRIPT);
-      const durationMs = Date.now() - startedAtMs;
+      const durationMs = Math.max(0, Date.now() - startedAtMs);
       const after = await readMetrics(options.cdp);
       const warnings: string[] = [];
       let page: unknown = raw;
@@ -127,13 +137,14 @@ export function createCdpProfiler(options: CdpProfilerOptions): Profiler {
         cpu.longTasks = longTasks.length;
         cpu.maxLongTaskMs = round2(maxLongTask);
       }
-      if (after.size > 0) {
-        const cpuSeconds = CPU_METRICS.reduce(
-          (sum, k) => sum + (after.get(k) ?? 0) - (before.get(k) ?? 0),
-          0,
-        );
-        cpu.totalCpuMs = round2(Math.max(0, cpuSeconds * 1000));
+      let cpuSeconds = 0;
+      let hasCpuMetrics = false;
+      for (const key of CPU_METRICS) {
+        if (!after.has(key) || !before.has(key)) continue;
+        hasCpuMetrics = true;
+        cpuSeconds += Math.max(0, (after.get(key) ?? 0) - (before.get(key) ?? 0));
       }
+      if (hasCpuMetrics) cpu.totalCpuMs = round2(cpuSeconds * 1000);
       if (Object.keys(cpu).length > 0) report.cpu = cpu;
       const heapBytes = finiteNonNegative(after.get("JSHeapUsedSize") ?? sample["heap"]);
       if (heapBytes === undefined)

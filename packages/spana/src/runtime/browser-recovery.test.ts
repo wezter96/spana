@@ -207,6 +207,45 @@ describe("withBrowserRecovery", () => {
     expect(closes).toEqual(["replacement"]);
   });
 
+  test("inspection traps follow the swapped driver and synthesize beginFlow", async () => {
+    const initial = uncheckedCast<RawDriverService>({
+      marker: "initial",
+      legacy: true,
+      domChannel: { isConnectionLost: () => true },
+    });
+    const replacement = uncheckedCast<RawDriverService>({
+      marker: "replacement",
+      replacementOnly: true,
+      domChannel: { isConnectionLost: () => false },
+    });
+    const wrapped = withBrowserRecovery(initial, async () => ({ driver: replacement }));
+
+    expect(Object.keys(wrapped.driver)).toEqual(["marker", "legacy", "domChannel", "beginFlow"]);
+    await beginFlow(wrapped.driver, "flow");
+
+    expect("beginFlow" in wrapped.driver).toBe(true);
+    expect("legacy" in wrapped.driver).toBe(false);
+    expect("replacementOnly" in wrapped.driver).toBe(true);
+    expect(Object.keys(wrapped.driver)).toEqual([
+      "marker",
+      "replacementOnly",
+      "domChannel",
+      "beginFlow",
+    ]);
+    expect(Object.getOwnPropertyDescriptor(wrapped.driver, "legacy")).toBeUndefined();
+    expect(Object.getOwnPropertyDescriptor(wrapped.driver, "marker")).toMatchObject({
+      configurable: true,
+      enumerable: true,
+      value: "replacement",
+      writable: true,
+    });
+    expect(Object.getOwnPropertyDescriptor(wrapped.driver, "beginFlow")).toMatchObject({
+      configurable: true,
+      enumerable: true,
+      writable: false,
+    });
+  });
+
   test("fails beginFlow with the exact DriverError and retries the relaunch on the next flow", async () => {
     const initial = fakeDriver("initial", true);
     const replacement = fakeDriver("replacement", false);

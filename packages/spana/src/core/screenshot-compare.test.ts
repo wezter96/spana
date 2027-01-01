@@ -328,6 +328,19 @@ describe("visual comparison exact contracts", () => {
 });
 
 describe("visual comparison boundary contracts", () => {
+  it("weights full interior blocks exactly when partial blocks are absent", () => {
+    const expected = pngPixels(8, 8, () => 0);
+    const actual = pngPixels(8, 8, (x, y) => (x < 4 && y < 4 ? 255 : 0));
+    const result = compareScreenshots(expected, actual, {
+      mode: "layout-tolerant",
+      threshold: 0,
+      maxDiffPixelRatio: 0,
+    });
+    expect(result.diffPixelCount).toBe(16);
+    expect(result.diffPixelRatio).toBe(0.25);
+    expect(result.match).toBe(false);
+  });
+
   it("uses strict luminance threshold boundaries for each color channel", () => {
     const black = solid4(0, 0, 0);
     const opts = { mode: "layout-tolerant" as const, maxDiffPixelRatio: 0, threshold: 0 };
@@ -385,13 +398,60 @@ describe("visual comparison boundary contracts", () => {
   it("layout-tolerant comparison inspects partial bottom edge blocks", () => {
     const expected = pngPixels(4, 10, () => 0);
     const actual = pngPixels(4, 10, (_x, y) => (y >= 8 ? 255 : 0));
+    const result = compareScreenshots(expected, actual, {
+      mode: "layout-tolerant",
+      threshold: 0,
+      maxDiffPixelRatio: 0.01,
+    });
+    expect(result.match).toBe(false);
+    expect(result.diffPixelRatio).toBe(0.2);
+  });
+
+  it("adds signed color-channel luminance instead of magnifying cancellation", () => {
+    const expected = solid4(200, 100, 200);
+    const actual = solid4(200, 131, 42);
+    const result = compareScreenshots(expected, actual, {
+      mode: "layout-tolerant",
+      threshold: 0,
+      maxDiffPixelRatio: 0,
+    });
+    expect(result.match).toBe(true);
+    expect(result.diffPixelRatio).toBeLessThan(0.01);
+  });
+
+  it("uses the documented mode-specific default thresholds", () => {
+    const expected = makePng(1, 1, { r: 100, g: 100, b: 100 });
+    const pixelActual = makePng(1, 1, { r: 180, g: 100, b: 100 });
+    expect(compareScreenshots(expected, pixelActual, { maxDiffPixelRatio: 0 }).match).toBe(true);
+
+    const layoutActual = makePng(1, 1, { r: 200, g: 100, b: 100 });
+    expect(compareScreenshots(expected, layoutActual, { maxDiffPixelRatio: 0 }).match).toBe(false);
     expect(
-      compareScreenshots(expected, actual, {
+      compareScreenshots(expected, layoutActual, {
         mode: "layout-tolerant",
-        threshold: 0,
-        maxDiffPixelRatio: 0.01,
+        maxDiffPixelRatio: 0,
       }).match,
-    ).toBe(false);
+    ).toBe(true);
+  });
+
+  it("keeps the byte-identical fast path before PNG decoding", () => {
+    const malformed = Buffer.from("not a png");
+    const sameBytes = Buffer.from("not a png");
+    expect(compareScreenshots(malformed, sameBytes)).toEqual({
+      match: true,
+      diffPixelCount: 0,
+      diffPixelRatio: 0,
+      mode: "pixel",
+    });
+  });
+
+  it("preserves the comparison mode on size mismatches", () => {
+    const small = makePng(2, 2, { r: 1, g: 2, b: 3 });
+    const large = makePng(3, 2, { r: 1, g: 2, b: 3 });
+    expect(compareScreenshots(small, large).mode).toBe("pixel");
+    expect(compareScreenshots(small, large, { mode: "layout-tolerant" }).mode).toBe(
+      "layout-tolerant",
+    );
   });
 
   it("treats width-only and height-only dimension differences as size mismatches", () => {
@@ -428,7 +488,10 @@ describe("visual comparison boundary contracts", () => {
     expect(parseMaskColor("rgba(1, 2, 3, 1.2.3)")).toEqual([128, 128, 128, 255]);
     expect(parseMaskColor("rgba(1, 2, 3, 2)")).toEqual([128, 128, 128, 255]);
     expect(parseMaskColor("rgba(1, 2, 3, 0.5)")).toEqual([1, 2, 3, 128]);
+    expect(parseMaskColor("rgba(1, 2, 3, 01)")).toEqual([1, 2, 3, 255]);
+    expect(parseMaskColor("rgba(1, 2, 3x, 0.5)")).toEqual([128, 128, 128, 255]);
     expect(parseMaskColor("#abc")).toEqual([170, 187, 204, 255]);
+    expect(parseMaskColor("x#abc")).toEqual([128, 128, 128, 255]);
     expect(parseMaskColor("#11223380")).toEqual([17, 34, 51, 128]);
     expect(parseMaskColor("rgb(1, 20, 300)")).toEqual([1, 20, 255, 255]);
     expect(parseMaskColor(" rgba(4,5,6,.25) ")).toEqual([4, 5, 6, 64]);

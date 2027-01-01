@@ -258,6 +258,17 @@ describe("accessibility audit laws", () => {
     expect(error).toBeInstanceOf(DriverError);
     expect(error.message).toBe("Accessibility audit failed: boom");
   });
+  test("omitted axe rules do not create synthetic rule configuration", async () => {
+    const scripts: string[] = [];
+    const driver = makeDriver((script) => {
+      scripts.push(script);
+      return { violations: [] };
+    });
+    await runEffectPromise(axeRun(driver));
+    expect(scripts[0]).not.toContain('"rules"');
+    expect(scripts[0]).not.toContain("Stryker was here");
+  });
+
   test("empty axe filters collapse to document and omit empty rule/tag objects", async () => {
     const scripts: string[] = [];
     const driver = makeDriver((script) => {
@@ -278,6 +289,21 @@ describe("accessibility audit laws", () => {
     expect(scripts[0]).not.toContain('"exclude"');
     expect(scripts[0]).not.toContain('"rules"');
     expect(scripts[0]).not.toContain('"runOnly"');
+  });
+
+  test("malformed axe fast-path payloads neither inject nor crash", async () => {
+    for (const malformed of [true, null]) {
+      const driver = makeDriver(() => malformed);
+      let loads = 0;
+      const violations = await runEffectPromise(
+        axeRun(driver, {}, { hasInjectedAxe: true }, () => {
+          loads += 1;
+          return Promise.resolve("AXE_SOURCE");
+        }),
+      );
+      expect(violations).toEqual([]);
+      expect(loads).toBe(0);
+    }
   });
 
   test("missing axe violations map to empty and WCAG criteria require the prefix", async () => {
@@ -689,6 +715,124 @@ describe("screenshot assertion laws", () => {
     expect(started).toEqual(["first", "second"]);
   });
 
+  test("element resolution passes the configured non-web platform into waiting", async () => {
+    const dir = testDir();
+    const target = element({ id: "target", bounds: { x: 0, y: 0, width: 1, height: 1 } });
+    const channel = uncheckedCast<DomChannel>({
+      ...makeChannel(
+        () => undefined,
+        () => true,
+      ),
+      query: () => Promise.resolve([]),
+      waitForSelector: () => Promise.resolve([]),
+    });
+    const driver = makeDriver(() => undefined, {
+      domChannel: channel,
+      dumpHierarchy: Effect.succeed(JSON.stringify(target)),
+      getDeviceInfo: Effect.succeed({ screenWidth: 2 }),
+      takeScreenshot: Effect.succeed(png(2, 2)),
+    });
+    await runEffectPromise(
+      shot(
+        driver,
+        dir,
+        { updateBaselines: true, baselinesDir: dir },
+        { selector: { testID: "target" }, configPlatform: "ios", platform: "ios" },
+      ),
+    );
+    expect(existsSync(join(dir, "flow-name-ios", "shot.png"))).toBe(true);
+  });
+
+  test("element resolution propagates the configured wait defaults", async () => {
+    const dir = testDir();
+    const target = element({ id: "target", bounds: { x: 0, y: 0, width: 1, height: 1 } });
+    let dumps = 0;
+    const driver = makeDriver(() => undefined, {
+      dumpHierarchy: Effect.sync(() => {
+        dumps += 1;
+        return JSON.stringify(dumps === 1 ? element() : target);
+      }),
+      takeScreenshot: Effect.succeed(png(2, 2)),
+    });
+    const error = await flipRun(
+      shot(
+        driver,
+        dir,
+        { updateBaselines: true, baselinesDir: dir },
+        {
+          selector: { testID: "target" },
+          defaults: { timeout: 0, pollInterval: 1 },
+        },
+      ),
+    );
+    expect(error.message).toContain('Element not found within 0ms — selector: testID: "target"');
+  });
+
+  test("crop failures keep the original image parser error context", async () => {
+    const dir = testDir();
+    const target = element({ id: "target", bounds: { x: 0, y: 0, width: 1, height: 1 } });
+    const driver = makeDriver(() => undefined, {
+      dumpHierarchy: Effect.succeed(JSON.stringify(target)),
+      takeScreenshot: Effect.succeed(Buffer.from("not a png")),
+    });
+    const message = await rejectionOf(
+      runEffectPromise(
+        shot(
+          driver,
+          dir,
+          { updateBaselines: true, baselinesDir: dir },
+          { selector: { testID: "target" }, parse: () => target },
+        ),
+      ),
+    );
+    expect(message).toBe("unrecognised content at end of stream");
+  });
+
+  test("a truthy non-function clipped capture member is not callable as a fast path", async () => {
+    const dir = testDir();
+    const target = element({ id: "target", bounds: { x: 0, y: 0, width: 1, height: 1 } });
+    let fullCaptures = 0;
+    const driver = makeDriver(() => undefined, {
+      dumpHierarchy: Effect.succeed(JSON.stringify(target)),
+      takeClippedScreenshot: true,
+      takeScreenshot: Effect.sync(() => {
+        fullCaptures += 1;
+        return png(2, 2);
+      }),
+    });
+    await runEffectPromise(updateElementShot(driver, dir));
+    expect(fullCaptures).toBe(1);
+  });
+
+  test("review artifacts use the documented default output directory", async () => {
+    const dir = testDir();
+    const flowName = `Default Output ${dir}`;
+    const safeFlowName = flowName
+      .toLowerCase()
+      .replaceAll(/[^a-z0-9]+/g, "-")
+      .replaceAll(/^-|-$/g, "");
+    const outputRoot = join(process.cwd(), "spana-output");
+    const outputRootExisted = existsSync(outputRoot);
+    const relativeArtifact = join("spana-output", `${safeFlowName}-web-shot-actual.png`);
+    const artifact = join(process.cwd(), relativeArtifact);
+    expect(existsSync(artifact)).toBe(false);
+    try {
+      const error = await flipRun(
+        shot(
+          imageDriver(png(2, 2)),
+          dir,
+          { baselinesDir: dir },
+          { configOutputDir: undefined, flowName },
+        ),
+      );
+      expect(error.message).toContain(`Wrote the actual to ${relativeArtifact}`);
+      expect(readFileSync(artifact).equals(png(2, 2))).toBe(true);
+    } finally {
+      rmSync(artifact, { force: true });
+      if (!outputRootExisted) rmSync(outputRoot, { recursive: true, force: true });
+    }
+  });
+
   test("direct clipped capture is limited to element screenshots that are not full-page", async () => {
     const dir = testDir();
     const clips: unknown[] = [];
@@ -829,5 +973,36 @@ describe("screenshot assertion laws", () => {
       `Screenshot baseline for "nested/shot" does not exist: ${nestedBaseline}`,
     );
     expect(readFileSync(actual).equals(png(2, 2))).toBe(true);
+  });
+});
+
+describe("visual mutation boundary contracts", () => {
+  test("omitted axe filters do not synthesize phantom rules or tags", async () => {
+    const scripts: string[] = [];
+    const driver = makeDriver((script) => {
+      scripts.push(script);
+      return { violations: [] };
+    });
+    await runEffectPromise(axeRun(driver, {}));
+    expect(scripts[0]).not.toContain('"rules"');
+    expect(scripts[0]).not.toContain('"runOnly"');
+    expect(scripts[0]).toContain("axe.run(document,");
+  });
+
+  test("an already available axe result is not mistaken for the reinjection sentinel", async () => {
+    const scripts: string[] = [];
+    let loads = 0;
+    const driver = makeDriver((script) => {
+      scripts.push(script);
+      return { violations: [] };
+    });
+    await runEffectPromise(
+      axeRun(driver, {}, { hasInjectedAxe: true }, () => {
+        loads += 1;
+        return Promise.resolve("AXE_SOURCE");
+      }),
+    );
+    expect(scripts).toHaveLength(1);
+    expect(loads).toBe(0);
   });
 });

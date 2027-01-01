@@ -2,8 +2,13 @@ import { createServer } from "node:net";
 
 const allocated = new Set<number>();
 
+function isTcpPort(port: number): boolean {
+  return Number.isInteger(port) && port > 0 && port < 65_536;
+}
+
 /** Probe the OS TCP stack to verify a port is genuinely bindable on `host`. */
 export async function isPortAvailable(port: number, host = "127.0.0.1"): Promise<boolean> {
+  if (!isTcpPort(port)) return false;
   return new Promise<boolean>((resolve) => {
     const server = createServer();
     server.unref();
@@ -43,10 +48,11 @@ export async function allocateFreePort(
 ): Promise<number> {
   for (let offset = 0; offset < maxAttempts; offset++) {
     const candidate = preferredBase + offset;
-    if (allocated.has(candidate)) continue;
+    if (!isTcpPort(candidate) || allocated.has(candidate)) continue;
     // Reserve before the probe so parallel callers in this process never share a port.
     allocated.add(candidate);
-    if (await isPortAvailable(candidate, host)) return candidate;
+    const available = await isPortAvailable(candidate, host).catch(() => false);
+    if (available) return candidate;
     allocated.delete(candidate);
   }
 

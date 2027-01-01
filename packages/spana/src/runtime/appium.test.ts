@@ -243,6 +243,17 @@ describe("buildAppiumAndroidRuntime", () => {
     await iosPartial.runtime.cleanup();
   });
 
+  test("includes the detected cloud provider in Android and iOS metadata", async () => {
+    const cloudUrl = baseUrl.replace("127.0.0.1", "browserstack.com.localhost");
+    const android = await buildAppiumAndroidRuntime(config(), cloudUrl, {});
+    expect(android.runtime.metadata.provider).toBe("BrowserStack");
+    await android.runtime.cleanup();
+
+    const ios = await buildAppiumIOSRuntime(config(), cloudUrl, {});
+    expect(ios.runtime.metadata.provider).toBe("BrowserStack");
+    await ios.runtime.cleanup();
+  });
+
   test("rolls back the created session when device initialization fails", async () => {
     behavior.windowSize500 = true;
     const message = await rejectionOf(buildAppiumAndroidRuntime(config(), baseUrl, {}));

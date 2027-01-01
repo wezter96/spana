@@ -167,7 +167,7 @@ export function formatByteSize(bytes: number): string {
 }
 
 const WASM_TRAP_RE =
-  /(WebAssembly\.(RuntimeError|CompileError|LinkError)|wasm-function\[|memory access out of bounds|table index is out of bounds|integer divide by zero|integer overflow|unreachable executed|indirect call type mismatch|out of bounds memory access|null function or function signature mismatch)/i;
+  /(\b(?:WebAssembly\.)?(?:RuntimeError|CompileError|LinkError)\b|wasm-function\[|memory access out of bounds|table index is out of bounds|integer divide by zero|integer overflow|unreachable executed|indirect call type mismatch|out of bounds memory access|null function or function signature mismatch)/i;
 
 /** Detect whether an error name/message/stack represents a WebAssembly trap or link/compile error. */
 export function isWasmTrapError(err: { name?: string; message?: string; stack?: string }): boolean {
@@ -191,7 +191,7 @@ export const SPANA_WASM_HOOK_SCRIPT = `(function() {
     traps: []
   };
   var nextId = 1;
-  var WASM_RE = /(WebAssembly\\.(RuntimeError|CompileError|LinkError)|wasm-function\\[|memory access out of bounds|table index is out of bounds|integer divide by zero|unreachable|indirect call type mismatch|out of bounds memory access)/i;
+  var WASM_RE = /(\\b(?:WebAssembly\\.)?(?:RuntimeError|CompileError|LinkError)\\b|wasm-function\\[|memory access out of bounds|table index is out of bounds|integer divide by zero|unreachable|indirect call type mismatch|out of bounds memory access)/i;
 
   function trackMemory(mem) {
     if (!mem || typeof mem !== "object" || !(mem.buffer instanceof ArrayBuffer || (typeof SharedArrayBuffer !== "undefined" && mem.buffer instanceof SharedArrayBuffer))) {
@@ -327,6 +327,36 @@ export const SPANA_WASM_HOOK_SCRIPT = `(function() {
         );
       };
     }
+
+    function instrumentCompile(name, includeSize) {
+      var original = WebAssembly[name];
+      if (typeof original !== "function") return;
+      WebAssembly[name] = function(source) {
+        state.pendingCount += 1;
+        var t0 = typeof performance !== "undefined" ? performance.now() : Date.now();
+        var sizeBytes = includeSize ? getSizeBytes(source) : undefined;
+        return Promise.resolve(original.apply(WebAssembly, arguments)).then(
+          function(module) {
+            state.pendingCount = Math.max(0, state.pendingCount - 1);
+            var elapsed = Math.round((typeof performance !== "undefined" ? performance.now() : Date.now()) - t0);
+            state.modules.push({
+              id: nextId++,
+              sizeBytes: sizeBytes,
+              compileMs: elapsed,
+              instantiatedAt: Date.now()
+            });
+            return module;
+          },
+          function(err) {
+            state.pendingCount = Math.max(0, state.pendingCount - 1);
+            recordTrap(err && err.name, err && err.message ? err.message : String(err), err && err.stack);
+            throw err;
+          }
+        );
+      };
+    }
+    instrumentCompile("compile", true);
+    instrumentCompile("compileStreaming", false);
 
     var OrigMemory = WebAssembly.Memory;
     if (typeof OrigMemory === "function") {

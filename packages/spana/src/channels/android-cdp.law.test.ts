@@ -14,6 +14,14 @@ describe("android cdp parser laws", () => {
     );
   });
 
+  test("boundary webview socket pids are accepted exactly at the Linux pid range", () => {
+    for (const pid of [1, 4_194_304]) {
+      expect(parseAndroidWebViewSockets(`noise @webview_devtools_remote_${pid}`)).toEqual([
+        { socketName: `webview_devtools_remote_${pid}`, pid },
+      ]);
+    }
+  });
+
   test("impossible webview socket pids are ignored", () => {
     for (const pid of [0, 4_194_305, Number.MAX_SAFE_INTEGER]) {
       expect(parseAndroidWebViewSockets(`noise @webview_devtools_remote_${pid}`)).toEqual([]);

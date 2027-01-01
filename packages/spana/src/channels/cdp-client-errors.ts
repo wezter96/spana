@@ -29,7 +29,8 @@ export function needsCompositorSync(opts?: {
   stableFrames?: number;
   force?: boolean;
 }) {
-  return Boolean(opts?.forAction) && (opts?.stableFrames === 0 || Boolean(opts?.force));
+  if (!opts?.forAction) return false;
+  return opts.stableFrames === 0 || Boolean(opts.force);
 }
 
 /** A frame that went away or is being replaced (reload, move out of process): look it up again. */

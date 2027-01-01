@@ -90,6 +90,12 @@ function createNullProtoAttrs(): ParsedAttr {
   return attrs;
 }
 
+function skipWhitespaceIn(input: string, start: number): number {
+  let pos = start;
+  while (pos < input.length && isWhitespaceCode(input.charCodeAt(pos))) pos++;
+  return pos;
+}
+
 export function parseAttributes(tagContent: string): ParsedAttr {
   // Null prototype: an attribute named "__proto__" from the device stays plain data.
   const attrs = createNullProtoAttrs();
@@ -105,16 +111,19 @@ export function parseAttributes(tagContent: string): ParsedAttr {
     const nameStart = i;
     i++;
     while (i < len && isAttrNameCode(tagContent.charCodeAt(i))) i++;
-    const quoteCode = tagContent.charCodeAt(i + 1);
-    if (i + 1 < len && tagContent.charCodeAt(i) === 61 && (quoteCode === 34 || quoteCode === 39)) {
-      // Matched key=' or key="
-      const valStart = i + 2;
-      const valEnd = tagContent.indexOf(String.fromCharCode(quoteCode), valStart);
-      if (valEnd === -1) break;
-      const key = tagContent.slice(nameStart, i);
-      const rawVal = tagContent.slice(valStart, valEnd);
-      attrs[key] = rawVal.includes("&") ? decodeXmlEntities(rawVal) : rawVal;
-      i = valEnd + 1;
+    let cursor = skipWhitespaceIn(tagContent, i);
+    if (tagContent.charCodeAt(cursor) === 61) {
+      cursor = skipWhitespaceIn(tagContent, cursor + 1);
+      const quoteCode = tagContent.charCodeAt(cursor);
+      if (quoteCode === 34 || quoteCode === 39) {
+        const valStart = cursor + 1;
+        const valEnd = tagContent.indexOf(String.fromCharCode(quoteCode), valStart);
+        if (valEnd === -1) break;
+        const key = tagContent.slice(nameStart, i);
+        const rawVal = tagContent.slice(valStart, valEnd);
+        attrs[key] = rawVal.includes("&") ? decodeXmlEntities(rawVal) : rawVal;
+        i = valEnd + 1;
+      }
     }
   }
   return attrs;
@@ -293,7 +302,9 @@ function stepTopLevel(
     return false;
   }
   if (peekName === wrapperTag) {
-    return skipPastClose(c);
+    c.pos += 1 + wrapperTag.length;
+    scanOpeningTagBody(c);
+    return c.pos < c.len;
   }
   const node = parseNode(c);
   if (node !== null) {

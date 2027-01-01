@@ -11,7 +11,12 @@ import { parseIOSHierarchy } from "../drivers/wda/pagesource.js";
 import type { Element } from "../schemas/element.js";
 import type { ProvConfig } from "../schemas/config.js";
 import { rejectionOf } from "../testing/rejection-of.js";
-import { buildLocalAndroidRuntime, buildLocalIOSRuntime } from "./local-mobile.js";
+import {
+  buildLocalAndroidRuntime,
+  buildLocalIOSRuntime,
+  parseAndroidPackageList,
+  type LocalAndroidRuntimeDeps,
+} from "./local-mobile.js";
 import type { RuntimeResult } from "./types.js";
 
 function fakeMobileDriver(platform: "android" | "ios", driverType: "uiautomator2" | "wda") {
@@ -146,5 +151,160 @@ describe("buildLocalIOSRuntime custom adapters", () => {
     } finally {
       unregister();
     }
+  });
+});
+
+describe("buildLocalAndroidRuntime device preparation", () => {
+  const target = {
+    platform: "android" as const,
+    id: "target-serial",
+    name: "Target Android",
+    type: "device" as const,
+    state: "device",
+  };
+
+  function preparationDeps(packagesOutput: string) {
+    const shellCalls: Array<{ serial: string; command: string }> = [];
+    const installCalls: Array<{ serial: string; apkPath: string }> = [];
+    const animationCalls: Array<{ serial: string; enabled: boolean }> = [];
+    const connectSerials: string[] = [];
+    const deps: LocalAndroidRuntimeDeps = {
+      ensureAndroidDevice: () => {
+        throw new Error("targeted runtime must not probe adb devices");
+      },
+      setAndroidAnimations: (serial, enabled) => {
+        animationCalls.push({ serial, enabled });
+      },
+      adbShell: (serial, command) => {
+        shellCalls.push({ serial, command });
+        return packagesOutput;
+      },
+      adbInstall: (serial, apkPath) => {
+        installCalls.push({ serial, apkPath });
+      },
+      connectRuntime: (params) => {
+        connectSerials.push(params.serial);
+        return Promise.resolve(null);
+      },
+    };
+    return { deps, shellCalls, installCalls, animationCalls, connectSerials };
+  }
+
+  function preparationConfig() {
+    return uncheckedCast<ProvConfig>({
+      apps: {
+        android: {
+          packageName: "com.example.app",
+          appPath: "app.apk",
+          disableAnimations: true,
+        },
+      },
+    });
+  }
+
+  test("an installed package prefix does not satisfy the exact package check", async () => {
+    const harness = preparationDeps("package:com.example.app.extra\n");
+    await buildLocalAndroidRuntime(preparationConfig(), target, (p) => `/cfg/${p}`, harness.deps);
+
+    expect(harness.shellCalls).toEqual([
+      { serial: "target-serial", command: "pm list packages com.example.app" },
+    ]);
+    expect(harness.installCalls).toEqual([{ serial: "target-serial", apkPath: "/cfg/app.apk" }]);
+    expect(harness.animationCalls).toEqual([{ serial: "target-serial", enabled: false }]);
+    expect(harness.connectSerials).toEqual(["target-serial"]);
+  });
+
+  test("an exact installed package or raw substring output is handled distinctly", async () => {
+    const exact = preparationDeps("package:com.example.app\r\n");
+    await buildLocalAndroidRuntime(preparationConfig(), target, (p) => `/cfg/${p}`, exact.deps);
+    expect(exact.installCalls).toEqual([]);
+
+    const rawSubstring = preparationDeps("com.example.app\n");
+    await buildLocalAndroidRuntime(
+      preparationConfig(),
+      target,
+      (p) => `/cfg/${p}`,
+      rawSubstring.deps,
+    );
+    expect(rawSubstring.installCalls).toEqual([
+      { serial: "target-serial", apkPath: "/cfg/app.apk" },
+    ]);
+  });
+
+  test("missing automatic devices stop before shell, install, animation, or connection work", async () => {
+    const harness = preparationDeps("package:com.example.app\n");
+    const deps: LocalAndroidRuntimeDeps = {
+      ...harness.deps,
+      ensureAndroidDevice: () => null,
+    };
+    const result = await buildLocalAndroidRuntime(
+      preparationConfig(),
+      null,
+      (p) => `/cfg/${p}`,
+      deps,
+    );
+
+    expect(result).toBeNull();
+    expect(harness.shellCalls).toEqual([]);
+    expect(harness.installCalls).toEqual([]);
+    expect(harness.animationCalls).toEqual([]);
+    expect(harness.connectSerials).toEqual([]);
+  });
+
+  test("non-Android targets fall back to the automatically selected device", async () => {
+    const harness = preparationDeps("package:com.example.app\n");
+    const deps: LocalAndroidRuntimeDeps = {
+      ...harness.deps,
+      ensureAndroidDevice: () => ({ serial: "auto-serial", state: "device", type: "emulator" }),
+    };
+    await buildLocalAndroidRuntime(
+      preparationConfig(),
+      {
+        platform: "ios",
+        id: "ios-device",
+        name: "Not Android",
+        type: "device",
+        state: "available",
+      },
+      (p) => `/cfg/${p}`,
+      deps,
+    );
+
+    expect(harness.connectSerials).toEqual(["auto-serial"]);
+  });
+
+  test("missing APK paths or package names skip package inspection and installation", async () => {
+    for (const android of [
+      { packageName: "com.example.app" },
+      { packageName: "", appPath: "app.apk" },
+    ]) {
+      const harness = preparationDeps("package:com.example.app\n");
+      await buildLocalAndroidRuntime(
+        uncheckedCast<ProvConfig>({ apps: { android } }),
+        target,
+        (p) => `/cfg/${p}`,
+        harness.deps,
+      );
+
+      expect(harness.shellCalls).toEqual([]);
+      expect(harness.installCalls).toEqual([]);
+      expect(harness.connectSerials).toEqual(["target-serial"]);
+    }
+  });
+});
+
+describe("parseAndroidPackageList", () => {
+  test("parses only exact package records and trims CRLF output", () => {
+    expect(
+      parseAndroidPackageList(
+        "junk package:ignored\r\npackage:com.example.one\r\npackage:com.example.two\npackage:\n",
+      ),
+    ).toEqual(["com.example.one", "com.example.two"]);
+  });
+
+  test("trims whitespace around package records before exact matching", () => {
+    expect(
+      parseAndroidPackageList("  package:com.example.one  \r\n\tpackage:com.example.two\t"),
+    ).toEqual(["com.example.one", "com.example.two"]);
   });
 });

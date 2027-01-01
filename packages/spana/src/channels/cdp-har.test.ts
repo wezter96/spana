@@ -160,6 +160,151 @@ describe("CdpHarRecorder", () => {
     expect(e.response.content.size).toBe(0);
     expect(Number.isNaN(Date.parse(e.startedDateTime))).toBe(false);
   });
+
+  test("malformed scalar request and response fields use explicit fallback strings", () => {
+    const har = new CdpHarRecorder();
+    har.onRequestWillBeSent("s:scalar", "tab-1", {
+      request: {
+        url: 42,
+        method: false,
+        headers: { "x-number": 42, "x-boolean": true, "x-object": { nested: true } },
+      },
+    });
+    har.onResponseReceived("s:scalar", {
+      response: {
+        status: { corrupt: true },
+        statusText: false,
+        headers: { "x-number": 7, "x-object": { nested: true } },
+        mimeType: true,
+        remoteIPAddress: true,
+      },
+    });
+    har.onLoadingFinished("s:scalar", {});
+    const [entry] = har.toHAR().log.entries;
+    expect(entry?.request.url).toBe("42");
+    expect(entry?.request.method).toBe("false");
+    expect(entry?.request.headers).toEqual([
+      { name: "x-number", value: "42" },
+      { name: "x-boolean", value: "true" },
+      { name: "x-object", value: "" },
+    ]);
+    expect(entry?.response.status).toBe(0);
+    expect(entry?.response.statusText).toBe("false");
+    expect(entry?.response.headers).toEqual([
+      { name: "x-number", value: "7" },
+      { name: "x-object", value: "" },
+    ]);
+    expect(entry?.response.content.mimeType).toBe("true");
+    expect(entry?.serverIPAddress).toBe("true");
+  });
+
+  test("cookie grammar preserves bare cookies, empty segments, and malformed expires", async () => {
+    const { entry } = await recordOne(
+      {},
+      {
+        headers: {
+          "set-cookie":
+            "bare; Expires=not-a-date; SameSite=None\na=b=c; Secure=true; Path=/x=y;; HttpOnly",
+        },
+      },
+      undefined,
+      "http://x.test/cookies",
+    );
+    expect(entry?.response.cookies).toEqual([
+      { name: "", value: "bare", expires: "not-a-date", sameSite: "None" },
+      { name: "a", value: "b=c", secure: true, path: "/x=y", httpOnly: true },
+    ]);
+  });
+
+  test("timing and protocol boundaries stay explicit", () => {
+    const entryFor = (responseTiming: CdpJsonObject, finish: CdpJsonObject, protocol?: string) => {
+      const har = new CdpHarRecorder();
+      har.onRequestWillBeSent("s:timing", "tab-1", {
+        request: { url: "http://x.test/timing", method: "GET" },
+      });
+      har.onResponseReceived("s:timing", {
+        response: {
+          status: 200,
+          headers: {},
+          timing: responseTiming,
+          ...(protocol ? { protocol } : {}),
+        },
+      });
+      har.onLoadingFinished("s:timing", finish);
+      return har.toHAR().log.entries[0];
+    };
+
+    const inverted = entryFor(
+      { requestTime: 1, dnsStart: 4, dnsEnd: 2, connectStart: -1, sendStart: 5, sendEnd: 4 },
+      {},
+    );
+    expect(inverted?.timings).toMatchObject({
+      dns: -1,
+      connect: -1,
+      send: 0,
+      wait: -1,
+      receive: -1,
+    });
+    expect(inverted?.response.httpVersion).toBe("HTTP/1.1");
+
+    for (const [protocol, version] of [
+      ["h2", "HTTP/2.0"],
+      ["h3", "HTTP/3.0"],
+      ["h3-29", "HTTP/3.0"],
+      ["spdy/3.1", "SPDY/3.1"],
+    ] as const) {
+      expect(entryFor({}, {}, protocol)?.response.httpVersion).toBe(version);
+    }
+  });
+
+  test("prototype-shaped header names survive initial and extra-info merges", () => {
+    const har = new CdpHarRecorder();
+    const hostileRequestHeaders: CdpJsonObject = JSON.parse(
+      '{"__proto__":"initial","constructor":"request"}',
+    );
+    const hostileExtraHeaders: CdpJsonObject = JSON.parse('{"__proto__":"extra"}');
+    har.onRequestWillBeSent("s:proto", "tab-1", {
+      request: { url: "http://x.test/proto", method: "GET", headers: hostileRequestHeaders },
+    });
+    har.onRequestExtraInfo("s:proto", { headers: hostileExtraHeaders });
+    har.onResponseReceived("s:proto", { response: { status: 200, headers: {} } });
+    har.onResponseExtraInfo("s:proto", { headers: hostileExtraHeaders });
+    har.onLoadingFinished("s:proto", {});
+
+    const [entry] = har.toHAR().log.entries;
+    expect(entry?.request.headers).toContainEqual({ name: "__proto__", value: "extra" });
+    expect(entry?.request.headers).toContainEqual({ name: "constructor", value: "request" });
+    expect(entry?.response.headers).toContainEqual({ name: "__proto__", value: "extra" });
+  });
+
+  test("filtered and failed requests do not leak stale extra headers into reused keys", () => {
+    const har = createCdpHarRecorder({ urlFilter: "/api/" });
+    har.onResponseExtraInfo("s:reuse", { headers: { "x-stale": "yes" } });
+    har.onRequestWillBeSent("s:reuse", "tab-1", {
+      request: { url: "http://x.test/app.js", method: "GET" },
+    });
+    har.onRequestWillBeSent("s:reuse", "tab-1", {
+      request: { url: "http://x.test/api/a", method: "GET" },
+    });
+    har.onResponseReceived("s:reuse", { response: { status: 200, headers: {} } });
+    har.onLoadingFinished("s:reuse", {});
+    const [entry] = har.toHAR().log.entries;
+    expect(entry?.response.headers.some((h) => h.name === "x-stale")).toBe(false);
+
+    har.reset();
+    har.onResponseExtraInfo("s:failed", { headers: { "x-stale": "yes" } });
+    har.onRequestWillBeSent("s:failed", "tab-1", {
+      request: { url: "http://x.test/api/fail", method: "GET" },
+    });
+    har.onLoadingFailed("s:failed", {});
+    har.onRequestWillBeSent("s:failed", "tab-1", {
+      request: { url: "http://x.test/api/retry", method: "GET" },
+    });
+    har.onResponseReceived("s:failed", { response: { status: 200, headers: {} } });
+    har.onLoadingFinished("s:failed", {});
+    const retry = har.toHAR().log.entries.at(-1);
+    expect(retry?.response.headers.some((h) => h.name === "x-stale")).toBe(false);
+  });
 });
 
 /** One GET with the given response; `body` is what `Network.getResponseBody` returns. */
@@ -299,6 +444,18 @@ describe("CdpHarRecorder options", () => {
       { name: "sid", value: "s3cr3t" },
       { name: "theme", value: "dark" },
     ]);
+  });
+
+  test("invalid maxBodyBytes values fall back to the default instead of corrupting text", async () => {
+    for (const maxBodyBytes of [-1, Number.NaN]) {
+      const result = await recordOne(
+        { maxBodyBytes },
+        {},
+        { body: "abcdefgh", base64Encoded: false },
+      );
+      expect(result.entry?.response.content.text).toBe("abcdefgh");
+      expect(result.entry?.response.content.comment).toBeUndefined();
+    }
   });
 
   test("writeHar waits for bodies and writes HAR 1.2 JSON, creating the folder", async () => {

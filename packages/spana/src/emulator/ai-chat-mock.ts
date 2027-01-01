@@ -84,6 +84,18 @@ export interface AiChatEmulator {
   reset(): void;
 }
 
+function snapshotAiChatRequest(req: AiChatRequest): AiChatRequest {
+  return {
+    ...req,
+    headers: Object.fromEntries(Object.entries(req.headers)),
+    body: typeof req.body === "object" && req.body !== null ? structuredClone(req.body) : req.body,
+  };
+}
+
+function snapshotAiChatHistoryEntry(entry: AiChatHistoryEntry): AiChatHistoryEntry {
+  return { ...entry, request: snapshotAiChatRequest(entry.request) };
+}
+
 function extractPromptFromBody(body: unknown): string {
   if (typeof body === "string") return body;
   if (!isRecord(body)) return "";
@@ -156,7 +168,7 @@ function encodeOpenAiFrames(turn: AiChatTurnSpec, chunks: string[], id: string):
             finish_reason: null,
           },
         ],
-        ...(i === 0 && turn.citations ? { citations: turn.citations } : {}),
+        ...(i === 0 && turn.citations?.length ? { citations: turn.citations } : {}),
       })}\n\n`,
     );
     if (turn.failAfterChunk !== undefined && i === turn.failAfterChunk) {
@@ -361,8 +373,12 @@ function encodeNdjsonFrames(turn: AiChatTurnSpec, chunks: string[]): string[] {
   return frames;
 }
 
+function chunksForTurn(turn: AiChatTurnSpec): string[] {
+  return turn.chunks ?? splitContentChunks(turn.content ?? "", turn.chunkSize ?? 24);
+}
+
 function buildStreamFrames(format: AiChatWireFormat, turn: AiChatTurnSpec, seq: number): string[] {
-  const chunks = turn.chunks ?? splitContentChunks(turn.content ?? "", turn.chunkSize ?? 24);
+  const chunks = chunksForTurn(turn);
   const id = `msg_spana_${seq}`;
   switch (format) {
     case "openai":
@@ -437,6 +453,9 @@ function validateTurnTiming(turn: AiChatTurnSpec): void {
   ) {
     throw new Error("failAfterChunk must be a non-negative integer");
   }
+  if (turn.failAfterChunk !== undefined && turn.failAfterChunk >= chunksForTurn(turn).length) {
+    throw new Error("failAfterChunk must reference an emitted chunk");
+  }
   if (
     turn.chunkDelayMs !== undefined &&
     (!Number.isFinite(turn.chunkDelayMs) || turn.chunkDelayMs < 0)
@@ -486,10 +505,16 @@ export function createAiChatEmulator(options: AiChatEmulatorOptions): AiChatEmul
       body,
       prompt: extractPromptFromBody(body),
     };
+    const requestSnapshot = snapshotAiChatRequest(req);
     const { turn, matched } = resolveTurn(req);
     validateTurnTiming(turn);
     const status = turn.status ?? 200;
-    recorded.push({ timestampMs: Date.now(), request: req, turnMatched: matched, status });
+    recorded.push({
+      timestampMs: Date.now(),
+      request: requestSnapshot,
+      turnMatched: matched,
+      status,
+    });
 
     if (status >= 400) {
       return new Response(JSON.stringify({ error: { message: turn.error ?? "Mock AI error" } }), {
@@ -528,7 +553,7 @@ export function createAiChatEmulator(options: AiChatEmulatorOptions): AiChatEmul
         await route.fulfill({ status: res.status, headers, body });
       };
     },
-    history: () => recorded,
+    history: () => recorded.map(snapshotAiChatHistoryEntry),
     reset: () => {
       recorded.length = 0;
     },

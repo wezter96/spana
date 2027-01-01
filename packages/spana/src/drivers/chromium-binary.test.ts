@@ -1,11 +1,14 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import {
   findPlaywrightCachedChromium,
   findPlaywrightCachedHeadlessShell,
+  playwrightCacheRootsForPlatform,
+  playwrightChromiumExecutableCandidates,
   playwrightCoreRevision,
+  playwrightHeadlessShellExecutableCandidates,
   isHeadlessShellPath,
   resetChromiumBinaryWarnings,
   resolveChromiumBinary,
@@ -20,6 +23,7 @@ const ENV_KEYS = [
   "LOCALAPPDATA",
   "SPANA_HEADLESS_SHELL_PATH",
   "SPANA_BROWSERS_PATH",
+  "INIT_CWD",
 ] as const;
 
 const shellRelByPlatform: Record<string, string> = {
@@ -71,6 +75,69 @@ const pinnedRev = playwrightCoreRevision("chromium-headless-shell");
 
 const pinnedChromeRev = playwrightCoreRevision("chromium");
 
+describe("cross-platform Playwright cache contracts", () => {
+  test("uses the platform-default cache root and each platform's documented env override", () => {
+    expect(playwrightCacheRootsForPlatform("linux", {}, "/home/u", "/work")).toEqual([
+      "/home/u/.cache/ms-playwright",
+    ]);
+    expect(
+      playwrightCacheRootsForPlatform("linux", { XDG_CACHE_HOME: "/xdg" }, "/home/u", "/work"),
+    ).toEqual(["/xdg/ms-playwright"]);
+    expect(playwrightCacheRootsForPlatform("darwin", {}, "/Users/u", "/work")).toEqual([
+      "/Users/u/Library/Caches/ms-playwright",
+    ]);
+    expect(playwrightCacheRootsForPlatform("win32", {}, "C:\\Users\\u", "C:\\work")).toEqual([
+      "C:\\Users\\u\\AppData\\Local\\ms-playwright",
+    ]);
+    expect(
+      playwrightCacheRootsForPlatform(
+        "win32",
+        { LOCALAPPDATA: "D:\\AppData" },
+        "C:\\Users\\u",
+        "C:\\work",
+      ),
+    ).toEqual(["D:\\AppData\\ms-playwright"]);
+    expect(playwrightCacheRootsForPlatform("freebsd", {}, "/home/u", "/work")).toEqual([]);
+  });
+
+  test("keeps every supported Chromium executable layout", () => {
+    expect(playwrightChromiumExecutableCandidates("darwin")).toEqual([
+      "chrome-mac-arm64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing",
+      "chrome-mac/Chromium.app/Contents/MacOS/Chromium",
+      "chrome-mac-x64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing",
+    ]);
+    expect(playwrightChromiumExecutableCandidates("linux", "x64")).toEqual([
+      "chrome-linux64/chrome",
+      "chrome-linux/chrome",
+    ]);
+    expect(playwrightChromiumExecutableCandidates("linux", "arm64")).toEqual([
+      "chrome-linux-arm64/chrome",
+      "chrome-linux/chrome",
+    ]);
+    expect(playwrightChromiumExecutableCandidates("win32")).toEqual([
+      "chrome-win64/chrome.exe",
+      "chrome-win/chrome.exe",
+    ]);
+    expect(playwrightHeadlessShellExecutableCandidates("darwin")).toEqual([
+      "chrome-headless-shell-mac-arm64/chrome-headless-shell",
+      "chrome-headless-shell-mac-x64/chrome-headless-shell",
+      "chrome-mac/headless_shell",
+    ]);
+    expect(playwrightHeadlessShellExecutableCandidates("linux", "x64")).toEqual([
+      "chrome-headless-shell-linux64/chrome-headless-shell",
+      "chrome-linux/headless_shell",
+    ]);
+    expect(playwrightHeadlessShellExecutableCandidates("linux", "arm64")).toEqual([
+      "chrome-headless-shell-linux-arm64/chrome-headless-shell",
+      "chrome-linux/headless_shell",
+    ]);
+    expect(playwrightHeadlessShellExecutableCandidates("win32")).toEqual([
+      "chrome-headless-shell-win64/chrome-headless-shell.exe",
+      "chrome-win/headless_shell.exe",
+    ]);
+  });
+});
+
 describe("3.39 Playwright cache revision", () => {
   // 0.28: collie's renderer crashed mid-run on shell 1248 (Chrome 156, playwright-core 1.64's
   // revision) and never on the newer 1255 in the same cache, so a shell spana picks itself is the
@@ -94,6 +161,45 @@ describe("3.39 Playwright cache revision", () => {
       expect(findPlaywrightCachedChromium()).toBe(own);
     },
   );
+
+  test("relative PLAYWRIGHT_BROWSERS_PATH resolves against INIT_CWD like Playwright", () => {
+    const project = join(cache, "relative-proj");
+    const exe = touch(join(project, "pwcache", "chromium_headless_shell-1301", shellRel));
+    process.env["PLAYWRIGHT_BROWSERS_PATH"] = "pwcache";
+    process.env["INIT_CWD"] = project;
+    expect(findPlaywrightCachedHeadlessShell()).toBe(exe);
+  });
+
+  test("corrupt executable directories do not shadow valid cached binaries", () => {
+    const valid = touch(join(cache, "pw", "chromium_headless_shell-1200", shellRel));
+    mkdirSync(join(cache, "pw", "chromium_headless_shell-1255", shellRel), { recursive: true });
+    expect(findPlaywrightCachedHeadlessShell()).toBe(valid);
+  });
+
+  test("a corrupt SPANA_HEADLESS_SHELL_PATH directory falls through to valid caches", () => {
+    const valid = touch(join(cache, "pw", "chromium_headless_shell-1200", shellRel));
+    const corrupt = join(cache, "corrupt-shell");
+    mkdirSync(corrupt);
+    process.env["SPANA_HEADLESS_SHELL_PATH"] = corrupt;
+    expect(resolveChromiumBinary({})).toEqual({ kind: "headless-shell", executablePath: valid });
+  });
+
+  test("PLAYWRIGHT_BROWSERS_PATH=0 uses only the first resolved Playwright installation", () => {
+    const first = join(cache, "first-proj");
+    const second = join(cache, "second-proj");
+    for (const project of [first, second]) {
+      mkdirSync(join(project, "node_modules", "playwright-core"), { recursive: true });
+      writeFileSync(join(project, "package.json"), "{}");
+      writeFileSync(join(project, "node_modules", "playwright-core", "package.json"), "{}");
+    }
+    process.env["PLAYWRIGHT_BROWSERS_PATH"] = "0";
+    expect(
+      playwrightCacheRootsForPlatform("linux", process.env, join(cache, "home"), cache, [
+        join(first, "package.json"),
+        join(second, "package.json"),
+      ]),
+    ).toEqual([join(realpathSync(first), "node_modules", "playwright-core", ".local-browsers")]);
+  });
 
   test("reads the revision from a playwright-core install", () => {
     const pkgDir = join(cache, "proj", "node_modules", "playwright-core");
@@ -139,12 +245,23 @@ describe("resolveChromiumBinary", () => {
       executablePath: chrome,
       reason: "headed mode",
     });
-    expect(resolveChromiumBinary({ extensions: ["./ext"] }).kind).toBe("chrome");
-    expect(resolveChromiumBinary({ gpu: "hardware" }).kind).toBe("chrome");
-    expect(resolveChromiumBinary({ channel: "chrome" }).kind).toBe("chrome");
+    expect(resolveChromiumBinary({ extensions: [] }).kind).toBe("headless-shell");
+    expect(resolveChromiumBinary({ extensions: ["./ext"] })).toMatchObject({
+      kind: "chrome",
+      reason: "browser extensions",
+    });
+    expect(resolveChromiumBinary({ gpu: "hardware" })).toMatchObject({
+      kind: "chrome",
+      reason: 'gpu: "hardware"',
+    });
+    expect(resolveChromiumBinary({ channel: "chrome" })).toEqual({
+      kind: "chrome",
+      reason: 'channel: "chrome"',
+    });
     expect(resolveChromiumBinary({ chromiumBinary: "chrome" })).toMatchObject({
       kind: "chrome",
       executablePath: chrome,
+      reason: 'chromiumBinary: "chrome"',
     });
     // SwiftShader / WebGPU work in the shell, so they keep it.
     expect(resolveChromiumBinary({ gpu: "swiftshader" }).kind).toBe("headless-shell");
@@ -165,6 +282,7 @@ describe("resolveChromiumBinary", () => {
     expect(resolveChromiumBinary({}, warn)).toMatchObject({
       kind: "chrome",
       executablePath: chrome,
+      reason: "chrome-headless-shell not installed",
     });
     resolveChromiumBinary({}, warn);
     expect(warnings).toHaveLength(1);
@@ -213,7 +331,12 @@ describe("headless shell launch args", () => {
       true,
     );
     expect(isHeadlessShellPath("C:\\x\\chrome-headless-shell.exe")).toBe(true);
+    expect(isHeadlessShellPath("/c/chrome-linux/headless_shell")).toBe(true);
+    expect(isHeadlessShellPath("/c/headless-shell-evil")).toBe(false);
     expect(isHeadlessShellPath("/c/chrome-linux64/chrome")).toBe(false);
+    expect(isHeadlessShellPath("/c/custom-headless-shell")).toBe(true);
+    expect(isHeadlessShellPath("/c/notheadless-shell")).toBe(true);
+    expect(isHeadlessShellPath("notheadless-shell")).toBe(true);
     const shell = buildDirectChromiumLaunchArgs({ userDataDir: "/tmp/x", headlessShell: true });
     expect(shell).toContain("--site-per-process");
     expect(buildDirectChromiumLaunchArgs({ userDataDir: "/tmp/x" })).not.toContain(
@@ -225,5 +348,23 @@ describe("headless shell launch args", () => {
       args: ["--disable-site-isolation-trials"],
     });
     expect(optOut).not.toContain("--site-per-process");
+    const explicitValueOptOut = buildDirectChromiumLaunchArgs({
+      userDataDir: "/tmp/x",
+      headlessShell: true,
+      args: ["--disable-site-isolation-trials=1"],
+    });
+    expect(explicitValueOptOut).not.toContain("--site-per-process");
+    const lookalike = buildDirectChromiumLaunchArgs({
+      userDataDir: "/tmp/x",
+      headlessShell: true,
+      args: ["--disable-site-isolation-trialsx"],
+    });
+    expect(lookalike).toContain("--site-per-process");
+    const suffixedLookalike = buildDirectChromiumLaunchArgs({
+      userDataDir: "/tmp/x",
+      headlessShell: true,
+      args: ["x--disable-site-isolation-trials="],
+    });
+    expect(suffixedLookalike).toContain("--site-per-process");
   });
 });

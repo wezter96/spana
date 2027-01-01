@@ -1276,9 +1276,11 @@ static int cmd_cache_check(const std::string& manifest_path) {
       bdig = crypto::sha256_hex(acc);
       bundle_cache.emplace(bundle_id, bdig);
     }
-    std::string key_in = "v1|" + spana_ver + "|" + platform + "|" + engine + "|" + browser + "|" +
-                         project + "|" + seed_key + "|" + cfg_digest + "|" + lock_digest + "|" +
-                         fname + "\n" + bdig;
+    const std::string key_in = "[" + json_escape("v1") + "," + json_escape(spana_ver) + "," +
+                               json_escape(platform) + "," + json_escape(engine) + "," +
+                               json_escape(browser) + "," + json_escape(project) + "," +
+                               json_escape(seed_key) + "," + json_escape(cfg_digest) + "," +
+                               json_escape(lock_digest) + "," + json_escape(fname) + "]" + bdig;
     flow_keys[i] = crypto::sha256_hex(key_in);
   }
 

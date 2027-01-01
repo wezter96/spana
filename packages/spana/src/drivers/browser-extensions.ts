@@ -36,7 +36,11 @@ export function resolveBrowserExtensions(
     }
     const rawManifest: unknown = JSON.parse(readFileSync(manifestPath, "utf8"));
     const manifest = isRecord(rawManifest) ? rawManifest : {};
-    const manifestVersion = Number(manifest["manifest_version"] ?? 3);
+    const manifestVersion =
+      manifest["manifest_version"] === undefined ? 3 : manifest["manifest_version"];
+    if (manifestVersion !== 2 && manifestVersion !== 3) {
+      throw new Error(`Browser extension at ${absPath} manifest_version must be 2 or 3`);
+    }
     const rawAction = manifest["action"] ?? manifest["browser_action"];
     const action = isRecord(rawAction) ? rawAction : undefined;
     const defaultPopup = asOptString(action?.["default_popup"]);
@@ -61,6 +65,11 @@ export function applyExtensionChromeArgs(
 ): string[] {
   if (extensions.length === 0) return [...baseArgs];
   const paths = extensions.map((e) => (typeof e === "string" ? resolve(e) : e.path));
+  for (const path of paths) {
+    if (path.includes(",")) {
+      throw new Error(`Browser extension path must not contain a comma: ${path}`);
+    }
+  }
   const joined = paths.join(",");
   const filtered = baseArgs.filter(
     (arg) =>
@@ -106,6 +115,13 @@ export async function getLoadedExtensions(cdp: {
   return results;
 }
 
+function positiveFiniteMs(value: number, label: string): number {
+  if (!Number.isFinite(value) || value <= 0) {
+    throw new Error(`${label} must be a positive finite number (got ${value})`);
+  }
+  return value;
+}
+
 export interface OAuthPopupFlowOptions {
   /** Trigger action on the opener page that opens the third-party OAuth / SSO popup tab. */
   trigger: () => Promise<unknown>;
@@ -130,12 +146,16 @@ export async function runOAuthPopupFlow(
   app: PromiseApp,
   options: OAuthPopupFlowOptions,
 ): Promise<{ popupTabId: string; openerTabIndex: number }> {
-  const timeoutMs = options.timeoutMs ?? 10_000;
-  const pollIntervalMs = options.pollIntervalMs ?? 100;
+  const timeoutMs = positiveFiniteMs(options.timeoutMs ?? 10_000, "timeoutMs");
+  const pollIntervalMs = positiveFiniteMs(options.pollIntervalMs ?? 100, "pollIntervalMs");
   const returnToOpener = options.returnToOpener !== false;
 
   const beforeTabs = await app.getTabIds();
-  const openerTabIndex = Math.max(0, beforeTabs.length - 1);
+  if (beforeTabs.length === 0) {
+    throw new Error("OAuth popup flow requires an opener tab before trigger() runs");
+  }
+  const openerTabIndex = beforeTabs.length - 1;
+  const openerTabId = beforeTabs[openerTabIndex];
   const beforeSet = new Set(beforeTabs);
 
   await options.trigger();
@@ -165,9 +185,11 @@ export async function runOAuthPopupFlow(
     await options.inPopup(app);
   } finally {
     if (returnToOpener) {
-      const remaining = await app.getTabIds().catch(() => []);
+      const remaining = await app.getTabIds().catch((): string[] => []);
       if (remaining.length > 0) {
-        const targetIdx = Math.min(openerTabIndex, remaining.length - 1);
+        const openerIndex = openerTabId === undefined ? -1 : remaining.indexOf(openerTabId);
+        const targetIdx =
+          openerIndex >= 0 ? openerIndex : Math.min(openerTabIndex, remaining.length - 1);
         await app.switchToTab(targetIdx).catch(() => {});
       }
     }

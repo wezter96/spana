@@ -62,9 +62,13 @@ export function urlAttributes(rawUrl: string): Record<string, unknown> {
 }
 
 function errorTag(error: unknown): string {
-  if (error !== null && typeof error === "object" && "_tag" in error) {
-    const tag = error._tag;
-    if (typeof tag === "string") return tag;
+  try {
+    if (error !== null && typeof error === "object" && "_tag" in error) {
+      const tag = error._tag;
+      if (typeof tag === "string") return tag;
+    }
+  } catch {
+    return "Unknown";
   }
   return Predicate.isError(error) ? error.name : "Unknown";
 }

@@ -2,50 +2,79 @@ import { ifDefined } from "../core/compact.js";
 import { asOptBoolean, asOptNumber, asOptString, isRecord } from "../core/type-guards.js";
 import type { Element } from "../schemas/element.js";
 
-/**
- * Raw JSON node shape emitted by the page.evaluate walk in playwright.ts.
- */
-interface RawWebNode {
-  tag?: string;
-  id?: string;
-  text?: string;
-  value?: string;
-  accessibilityLabel?: string;
-  role?: string;
-  bounds: { x: number; y: number; width: number; height: number };
-  enabled?: boolean;
-  visible?: boolean;
-  clickable?: boolean;
-  attributes?: Record<string, string>;
-  children?: RawWebNode[];
+function toStringRecord(value: unknown): Record<string, string> | undefined {
+  if (!isRecord(value)) return undefined;
+  const out: Record<string, string> = {};
+  for (const [key, entry] of Object.entries(value)) {
+    if (typeof entry === "string") {
+      Object.defineProperty(out, key, {
+        value: entry,
+        enumerable: true,
+        writable: true,
+        configurable: true,
+      });
+    }
+  }
+  return out;
 }
 
-function rawNodeToElement(node: RawWebNode): Element {
-  const children =
-    node.children && node.children.length > 0 ? node.children.map(rawNodeToElement) : undefined;
+function asFiniteNumber(value: unknown): number | undefined {
+  const number = asOptNumber(value);
+  return number !== undefined && Number.isFinite(number) ? number : undefined;
+}
+
+interface ParsedNodeFrame {
+  base: Omit<Element, "children">;
+  childValues: readonly unknown[] | undefined;
+  nextChild: number;
+}
+
+function readNodeFrame(value: unknown): ParsedNodeFrame {
+  if (!isRecord(value) || !isRecord(value["bounds"])) {
+    throw new Error("Invalid web hierarchy node: missing bounds");
+  }
+  const boundsValue = value["bounds"];
+  const x = asFiniteNumber(boundsValue["x"]);
+  const y = asFiniteNumber(boundsValue["y"]);
+  const width = asFiniteNumber(boundsValue["width"]);
+  const height = asFiniteNumber(boundsValue["height"]);
+  if (x === undefined || y === undefined || width === undefined || height === undefined) {
+    throw new Error(
+      "Invalid web hierarchy node: bounds must have finite numeric x, y, width, height",
+    );
+  }
+
+  const id = asOptString(value["id"]);
+  const text = asOptString(value["text"]);
+  const nodeValue = asOptString(value["value"]);
+  const accessibilityLabel = asOptString(value["accessibilityLabel"]);
+  const role = asOptString(value["role"]);
+  const tag = asOptString(value["tag"]);
+  const enabled = asOptBoolean(value["enabled"]);
+  const visible = asOptBoolean(value["visible"]);
+  const clickable = asOptBoolean(value["clickable"]);
+  const attributes = toStringRecord(value["attributes"]);
+  const childValues = Array.isArray(value["children"]) ? value["children"] : undefined;
 
   return {
-    ...ifDefined(node.id, (v) => ({ id: v })),
-    ...ifDefined(node.text, (v) => ({ text: v })),
-    ...ifDefined(node.value, (v) => ({ value: v })),
-    ...ifDefined(node.accessibilityLabel, (v) => ({ accessibilityLabel: v })),
-    // Use role as elementType when present, otherwise fall back to HTML tag name
-    ...(node.role !== undefined
-      ? { elementType: node.role }
-      : node.tag !== undefined
-        ? { elementType: node.tag }
-        : {}),
-    bounds: {
-      x: node.bounds.x,
-      y: node.bounds.y,
-      width: node.bounds.width,
-      height: node.bounds.height,
+    base: {
+      ...ifDefined(id, (v) => ({ id: v })),
+      ...ifDefined(text, (v) => ({ text: v })),
+      ...ifDefined(nodeValue, (v) => ({ value: v })),
+      ...ifDefined(accessibilityLabel, (v) => ({ accessibilityLabel: v })),
+      ...(role !== undefined
+        ? { elementType: role }
+        : tag !== undefined
+          ? { elementType: tag }
+          : {}),
+      bounds: { x, y, width, height },
+      ...ifDefined(enabled, (v) => ({ enabled: v })),
+      ...ifDefined(visible, (v) => ({ visible: v })),
+      ...ifDefined(clickable, (v) => ({ clickable: v })),
+      ...ifDefined(attributes, (v) => ({ attributes: v })),
     },
-    ...ifDefined(node.enabled, (v) => ({ enabled: v })),
-    ...ifDefined(node.visible, (v) => ({ visible: v })),
-    ...ifDefined(node.clickable, (v) => ({ clickable: v })),
-    ...ifDefined(node.attributes, (v) => ({ attributes: v })),
-    ...ifDefined(children, (v) => ({ children: v })),
+    childValues,
+    nextChild: 0,
   };
 }
 
@@ -60,58 +89,29 @@ function rawNodeToElement(node: RawWebNode): Element {
  * - `enabled`, `visible`, `clickable` are booleans
  *
  * @throws SyntaxError if the string is not valid JSON
- * @throws Error if the JSON does not have a `bounds` field at the root
+ * @throws Error if the JSON does not have finite numeric `bounds` on every node
  */
-function toStringRecord(value: unknown): Record<string, string> | undefined {
-  if (!isRecord(value)) return undefined;
-  const out: Record<string, string> = {};
-  for (const [k, v] of Object.entries(value)) {
-    if (typeof v === "string") out[k] = v;
-  }
-  return out;
-}
-
-function toRawWebNode(value: unknown): RawWebNode {
-  if (!isRecord(value) || !isRecord(value["bounds"])) {
-    throw new Error("Invalid web hierarchy node: missing bounds");
-  }
-  const b = value["bounds"];
-  const x = asOptNumber(b["x"]);
-  const y = asOptNumber(b["y"]);
-  const width = asOptNumber(b["width"]);
-  const height = asOptNumber(b["height"]);
-  if (x === undefined || y === undefined || width === undefined || height === undefined) {
-    throw new Error("Invalid web hierarchy node: bounds must have numeric x, y, width, height");
-  }
-  const id = asOptString(value["id"]);
-  const text = asOptString(value["text"]);
-  const val = asOptString(value["value"]);
-  const accessibilityLabel = asOptString(value["accessibilityLabel"]);
-  const role = asOptString(value["role"]);
-  const tag = asOptString(value["tag"]);
-  const enabled = asOptBoolean(value["enabled"]);
-  const visible = asOptBoolean(value["visible"]);
-  const clickable = asOptBoolean(value["clickable"]);
-  const attributes = toStringRecord(value["attributes"]);
-  const rawChildren = Array.isArray(value["children"]) ? value["children"] : undefined;
-  const children = rawChildren ? rawChildren.map(toRawWebNode) : undefined;
-  return {
-    ...ifDefined(id, (v) => ({ id: v })),
-    ...ifDefined(text, (v) => ({ text: v })),
-    ...ifDefined(val, (v) => ({ value: v })),
-    ...ifDefined(accessibilityLabel, (v) => ({ accessibilityLabel: v })),
-    ...ifDefined(role, (v) => ({ role: v })),
-    ...ifDefined(tag, (v) => ({ tag: v })),
-    bounds: { x, y, width, height },
-    ...ifDefined(enabled, (v) => ({ enabled: v })),
-    ...ifDefined(visible, (v) => ({ visible: v })),
-    ...ifDefined(clickable, (v) => ({ clickable: v })),
-    ...ifDefined(attributes, (v) => ({ attributes: v })),
-    ...ifDefined(children, (v) => ({ children: v })),
-  };
-}
-
 export function parseWebHierarchy(json: string): Element {
   const parsed: unknown = JSON.parse(json);
-  return rawNodeToElement(toRawWebNode(parsed));
+  const pending: ParsedNodeFrame[] = [readNodeFrame(parsed)];
+  const completed: Element[] = [];
+
+  while (pending.length > 0) {
+    const frame = pending[pending.length - 1]!;
+    const childValues = frame.childValues;
+    if (childValues && frame.nextChild < childValues.length) {
+      const child = childValues[frame.nextChild];
+      frame.nextChild += 1;
+      pending.push(readNodeFrame(child));
+      continue;
+    }
+
+    pending.pop();
+    const childCount = childValues?.length ?? 0;
+    const children =
+      childCount > 0 ? completed.splice(completed.length - childCount, childCount) : undefined;
+    completed.push(children ? { ...frame.base, children } : frame.base);
+  }
+
+  return completed[0]!;
 }

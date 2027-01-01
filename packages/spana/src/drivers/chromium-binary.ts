@@ -1,8 +1,8 @@
 import { ifDefined } from "../core/compact.js";
-import { existsSync, readFileSync, readdirSync } from "node:fs";
+import { readFileSync, readdirSync, statSync } from "node:fs";
 import { createRequire } from "node:module";
 import { homedir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, join, posix, win32 } from "node:path";
 import type { WebGpuMode } from "./wasm-utils.js";
 import { isRecord } from "../core/type-guards.js";
 import { findSpanaInstalledBrowser } from "./installed-browsers.js";
@@ -34,21 +34,69 @@ export type ChromiumBinaryResolution =
 
 const INSTALL_HINT = "npx spana install headless-shell";
 
-function playwrightCacheRoots(): string[] {
+function isFile(path: string): boolean {
+  try {
+    return statSync(path).isFile();
+  } catch {
+    return false;
+  }
+}
+
+function playwrightCorePackageJsons(
+  from: string[] = [join(process.cwd(), "package.json"), import.meta.url],
+): string[] {
+  const files: string[] = [];
+  for (const base of from) {
+    try {
+      const file = createRequire(base).resolve("playwright-core/package.json");
+      if (!files.includes(file)) files.push(file);
+    } catch {
+      // not resolvable from here
+    }
+  }
+  return files;
+}
+
+/** Playwright's browser-cache roots for one platform, including its environment overrides. */
+export function playwrightCacheRootsForPlatform(
+  platform: string,
+  env: Record<string, string | undefined>,
+  home: string,
+  cwd: string,
+  playwrightBases: string[] = [import.meta.url],
+): string[] {
   const roots: string[] = [];
   // Playwright uses only PLAYWRIGHT_BROWSERS_PATH when it is set, so spana does too.
-  const envRoot = process.env["PLAYWRIGHT_BROWSERS_PATH"];
-  if (envRoot && envRoot !== "0") return [envRoot];
-  const home = homedir();
-  if (process.platform === "darwin") {
-    roots.push(join(home, "Library", "Caches", "ms-playwright"));
-  } else if (process.platform === "linux") {
-    roots.push(join(process.env["XDG_CACHE_HOME"] || join(home, ".cache"), "ms-playwright"));
-  } else if (process.platform === "win32") {
-    const localAppData = process.env["LOCALAPPDATA"] || join(home, "AppData", "Local");
-    roots.push(join(localAppData, "ms-playwright"));
+  const envRoot = env["PLAYWRIGHT_BROWSERS_PATH"];
+  if (envRoot === "0") {
+    return playwrightCorePackageJsons(playwrightBases)
+      .slice(0, 1)
+      .map((file) => join(dirname(file), ".local-browsers"));
+  }
+  if (envRoot) {
+    const platformPath = platform === "win32" ? win32 : posix;
+    return [
+      platformPath.isAbsolute(envRoot)
+        ? envRoot
+        : platformPath.resolve(env["INIT_CWD"] || cwd, envRoot),
+    ];
+  }
+  const platformJoin = platform === "win32" ? win32.join : posix.join;
+  if (platform === "darwin") {
+    roots.push(platformJoin(home, "Library", "Caches", "ms-playwright"));
+  } else if (platform === "linux") {
+    roots.push(
+      platformJoin(env["XDG_CACHE_HOME"] || platformJoin(home, ".cache"), "ms-playwright"),
+    );
+  } else if (platform === "win32") {
+    const localAppData = env["LOCALAPPDATA"] || platformJoin(home, "AppData", "Local");
+    roots.push(platformJoin(localAppData, "ms-playwright"));
   }
   return roots;
+}
+
+function playwrightCacheRoots(): string[] {
+  return playwrightCacheRootsForPlatform(process.platform, process.env, homedir(), process.cwd());
 }
 
 /**
@@ -59,9 +107,8 @@ export function playwrightCoreRevision(
   name: "chromium" | "chromium-headless-shell",
   from: string[] = [join(process.cwd(), "package.json"), import.meta.url],
 ): string | undefined {
-  for (const base of from) {
+  for (const pkg of playwrightCorePackageJsons(from)) {
     try {
-      const pkg = createRequire(base).resolve("playwright-core/package.json");
       const file = join(dirname(pkg), "browsers.json");
       const parsed: unknown = JSON.parse(readFileSync(file, "utf8"));
       const browsers =
@@ -77,7 +124,7 @@ export function playwrightCoreRevision(
         }
       }
     } catch {
-      // not resolvable from here
+      // unreadable or malformed here
     }
   }
   return undefined;
@@ -90,7 +137,6 @@ function findInPlaywrightCache(
 ): string | undefined {
   const pattern = new RegExp(`^${prefix}-(\\d+)$`);
   for (const root of playwrightCacheRoots()) {
-    if (!existsSync(root)) continue;
     let entries: string[];
     try {
       entries = readdirSync(root);
@@ -110,30 +156,58 @@ function findInPlaywrightCache(
     for (const { e } of dirs) {
       for (const rel of relCandidates) {
         const full = join(root, e, rel);
-        if (existsSync(full)) return full;
+        if (isFile(full)) return full;
       }
     }
   }
   return undefined;
 }
 
+/** Relative executable layouts Playwright uses for full Chromium on one platform. */
+export function playwrightChromiumExecutableCandidates(
+  platform: string,
+  arch: string = process.arch,
+): string[] {
+  if (platform === "darwin") {
+    return [
+      "chrome-mac-arm64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing",
+      "chrome-mac/Chromium.app/Contents/MacOS/Chromium",
+      "chrome-mac-x64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing",
+    ];
+  }
+  if (platform === "linux") {
+    return arch === "arm64"
+      ? ["chrome-linux-arm64/chrome", "chrome-linux/chrome"]
+      : ["chrome-linux64/chrome", "chrome-linux/chrome"];
+  }
+  return ["chrome-win64/chrome.exe", "chrome-win/chrome.exe"];
+}
+
+/** Relative executable layouts Playwright uses for chrome-headless-shell on one platform. */
+export function playwrightHeadlessShellExecutableCandidates(
+  platform: string,
+  arch: string = process.arch,
+): string[] {
+  if (platform === "darwin") {
+    return [
+      "chrome-headless-shell-mac-arm64/chrome-headless-shell",
+      "chrome-headless-shell-mac-x64/chrome-headless-shell",
+      "chrome-mac/headless_shell",
+    ];
+  }
+  if (platform === "linux") {
+    return arch === "arm64"
+      ? ["chrome-headless-shell-linux-arm64/chrome-headless-shell", "chrome-linux/headless_shell"]
+      : ["chrome-headless-shell-linux64/chrome-headless-shell", "chrome-linux/headless_shell"];
+  }
+  return ["chrome-headless-shell-win64/chrome-headless-shell.exe", "chrome-win/headless_shell.exe"];
+}
+
 /** Newest full Chromium (Chrome for Testing) in Playwright's browser cache (`chromium-<rev>`). */
 export function findPlaywrightCachedChromium(): string | undefined {
   return findInPlaywrightCache(
     "chromium",
-    (() => {
-      if (process.platform === "darwin") {
-        return [
-          "chrome-mac-arm64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing",
-          "chrome-mac/Chromium.app/Contents/MacOS/Chromium",
-          "chrome-mac-x64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing",
-        ];
-      }
-      if (process.platform === "linux") {
-        return ["chrome-linux64/chrome", "chrome-linux/chrome"];
-      }
-      return ["chrome-win64/chrome.exe", "chrome-win/chrome.exe"];
-    })(),
+    playwrightChromiumExecutableCandidates(process.platform),
     playwrightCoreRevision("chromium"),
   );
 }
@@ -148,33 +222,14 @@ export function findPlaywrightCachedChromium(): string | undefined {
 export function findPlaywrightCachedHeadlessShell(): string | undefined {
   return findInPlaywrightCache(
     "chromium_headless_shell",
-    (() => {
-      if (process.platform === "darwin") {
-        return [
-          "chrome-headless-shell-mac-arm64/chrome-headless-shell",
-          "chrome-headless-shell-mac-x64/chrome-headless-shell",
-          "chrome-mac/headless_shell",
-        ];
-      }
-      if (process.platform === "linux") {
-        return [
-          "chrome-headless-shell-linux64/chrome-headless-shell",
-          "chrome-headless-shell-linux-arm64/chrome-headless-shell",
-          "chrome-linux/headless_shell",
-        ];
-      }
-      return [
-        "chrome-headless-shell-win64/chrome-headless-shell.exe",
-        "chrome-win/headless_shell.exe",
-      ];
-    })(),
+    playwrightHeadlessShellExecutableCandidates(process.platform),
   );
 }
 
 /** `SPANA_HEADLESS_SHELL_PATH`, then spana's browser cache (`spana install`), then Playwright's. */
 export function findHeadlessShellExecutable(): string | undefined {
   const fromEnv = process.env["SPANA_HEADLESS_SHELL_PATH"];
-  if (fromEnv && existsSync(fromEnv)) return fromEnv;
+  if (fromEnv && isFile(fromEnv)) return fromEnv;
   return findSpanaInstalledBrowser("headless-shell") ?? findPlaywrightCachedHeadlessShell();
 }
 
@@ -183,9 +238,10 @@ function findCachedChrome(): string | undefined {
   return findSpanaInstalledBrowser("chrome") ?? findPlaywrightCachedChromium();
 }
 
-/** True for a `chrome-headless-shell` (or legacy `headless_shell`) binary path. */
+/** True for a path whose binary name ends like a `chrome-headless-shell` or legacy `headless_shell`. */
 export function isHeadlessShellPath(executablePath: string): boolean {
-  return /headless[-_]shell(\.exe)?$/i.test(executablePath);
+  const basename = executablePath.split(/[\\/]/).at(-1) ?? executablePath;
+  return /headless[-_]shell(\.exe)?$/i.test(basename);
 }
 
 /**
@@ -195,7 +251,10 @@ export function isHeadlessShellPath(executablePath: string): boolean {
  */
 export function headlessShellParityArgs(extraArgs: readonly string[] = []): string[] {
   const optedOut = extraArgs.some(
-    (a) => a === "--site-per-process" || a.startsWith("--disable-site-isolation-trials"),
+    (a) =>
+      a === "--site-per-process" ||
+      a === "--disable-site-isolation-trials" ||
+      a.startsWith("--disable-site-isolation-trials="),
   );
   return optedOut ? [] : ["--site-per-process"];
 }

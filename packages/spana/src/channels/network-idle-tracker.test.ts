@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import * as fc from "fast-check";
 import { isDevServerReloadChannel, NetworkIdleTracker } from "./network-idle-tracker.js";
 
 describe("NetworkIdleTracker", () => {
@@ -38,6 +39,24 @@ describe("NetworkIdleTracker", () => {
     expect(tracker.busyForMs(0)).toBe(50);
   });
 
+  test("only stream types may go quiet after messages", () => {
+    const tracker = new NetworkIdleTracker();
+    tracker.start("request", "fetch", "https://app.test/api");
+    tracker.message("request");
+    expect(tracker.busyForMs(0, "quiet-after-message")).toBe(50);
+  });
+
+  test("ending a stream clears its messaged state before key reuse", () => {
+    const tracker = new NetworkIdleTracker();
+    tracker.start("reused", "websocket", "wss://app.test/live");
+    tracker.message("reused");
+    tracker.end("reused");
+
+    tracker.start("reused", "fetch", "https://app.test/api");
+    tracker.message("reused");
+    expect(tracker.busyForMs(0, "quiet-after-message")).toBe(50);
+  });
+
   test("ending one key does not hide another in-flight request", () => {
     const tracker = new NetworkIdleTracker();
     tracker.start("one", "fetch", "https://app.test/one");
@@ -63,6 +82,17 @@ describe("isDevServerReloadChannel", () => {
     ]) {
       expect(isDevServerReloadChannel(url)).toBe(true);
     }
+  });
+
+  test("never classifies non-string values as reload channels", () => {
+    fc.assert(
+      fc.property(
+        fc.anything().filter((value) => typeof value !== "string"),
+        (value) => {
+          expect(isDevServerReloadChannel(value)).toBe(false);
+        },
+      ),
+    );
   });
 
   test("does not classify application streams or non-strings as reload channels", () => {

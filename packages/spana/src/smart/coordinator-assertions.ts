@@ -19,7 +19,7 @@ import {
 } from "../schemas/selector.js";
 import type { WaitOptions } from "./auto-wait.js";
 import { isNonRetryableDomError, resolveElementAcrossChannels } from "./channel-resolver.js";
-import { findElements, formatSelector } from "./element-matcher.js";
+import { findElements, findElementsExtended, formatSelector } from "./element-matcher.js";
 import type { HierarchyCache } from "./hierarchy-cache.js";
 
 export type UrlExpectation = string | RegExp | ((url: URL) => boolean);
@@ -164,6 +164,20 @@ function resolveTiming(
 ) {
   const timeout = opts?.timeout ?? defaults?.timeout ?? 5000;
   const pollInterval = opts?.pollInterval ?? defaults?.pollInterval ?? defaultPollInterval;
+  if (
+    !Number.isFinite(timeout) ||
+    timeout < 0 ||
+    !Number.isFinite(pollInterval) ||
+    pollInterval <= 0
+  ) {
+    return {
+      error: new DriverError({
+        message:
+          "assertion waits need a finite nonnegative timeout and a positive finite pollInterval",
+        command: "assertion",
+      }),
+    };
+  }
   const start = Date.now();
   return { timeout, pollInterval, start, deadline: start + timeout };
 }
@@ -513,7 +527,9 @@ export const pollUntilMatchEffect = Effect.fn("Spana.pollUntilMatchEffect")(func
     domMatchSpec,
     negate = false,
   } = params;
-  const { timeout, pollInterval, start, deadline } = resolveTiming(opts, defaults, 200);
+  const timing = resolveTiming(opts, defaults, 200);
+  if ("error" in timing) return yield* timing.error;
+  const { timeout, pollInterval, start, deadline } = timing;
 
   // Single-round-trip MutationObserver assertion wait on web/DOM channels (0 runner polling).
   const reactiveDom = domMatchSpec ? getWebReactiveDomChannel(driver, configPlatform) : undefined;
@@ -678,8 +694,12 @@ function probeElementAttached<T extends string, R extends string>(
     }
     const raw = yield* driver.dumpHierarchy;
     const root = parse(raw);
-    const baseSelector = isRelativeSelectorLike(selector) ? selector.selector : selector;
-    return findElements(root, baseSelector).length > 0;
+    return (
+      (isRelativeSelectorLike(selector)
+        ? findElementsExtended(root, selector)
+        : findElements(root, selector)
+      ).length > 0
+    );
   });
 }
 
@@ -713,7 +733,9 @@ export const assertAttachedEffect = Effect.fn("Spana.assertAttachedEffect")(func
   negate?: boolean;
 }): Effect.fn.Return<void, TextMismatchError | DriverError> {
   const { driver, parse, cache, defaults, configPlatform, selector, opts, negate = false } = params;
-  const { timeout, pollInterval, deadline } = resolveTiming(opts, defaults, 100);
+  const timing = resolveTiming(opts, defaults, 100);
+  if ("error" in timing) return yield* timing.error;
+  const { timeout, pollInterval, deadline } = timing;
   let lastActual: string | undefined;
 
   const ok = yield* runReactiveOrPollLoop({
@@ -791,7 +813,9 @@ export const waitForTitleEffect = Effect.fn("Spana.waitForTitleEffect")(function
   negate?: boolean;
 }): Effect.fn.Return<void, TextMismatchError | DriverError> {
   const { driver, defaults, configPlatform, expected, opts, negate = false } = params;
-  const { timeout, pollInterval, deadline } = resolveTiming(opts, defaults, 100);
+  const timing = resolveTiming(opts, defaults, 100);
+  if ("error" in timing) return yield* timing.error;
+  const { timeout, pollInterval, deadline } = timing;
   let lastTitle = "";
   const matchesTitle = (t: string): boolean =>
     Predicate.isRegExp(expected) ? testRegExp(expected, t) : t === expected;
@@ -841,8 +865,9 @@ function readElementCount<T extends string, R extends string>(
     }
     const raw = yield* driver.dumpHierarchy;
     const root = parse(raw);
-    const baseSelector = isRelativeSelectorLike(selector) ? selector.selector : selector;
-    const matched = findElements(root, baseSelector);
+    const matched = isRelativeSelectorLike(selector)
+      ? findElementsExtended(root, selector)
+      : findElements(root, selector);
     return visibleOnly ? matched.filter((el) => el.visible !== false).length : matched.length;
   });
 }
@@ -891,7 +916,15 @@ export const assertCountEffect = Effect.fn("Spana.assertCountEffect")(function* 
     opts,
     negate = false,
   } = params;
-  const { timeout, pollInterval, deadline } = resolveTiming(opts, defaults, 200);
+  if (!Number.isSafeInteger(expectedCount) || expectedCount < 0) {
+    return yield* new DriverError({
+      message: "assertCount() needs a nonnegative safe integer expected count",
+      command: "assertCount",
+    });
+  }
+  const timing = resolveTiming(opts, defaults, 200);
+  if ("error" in timing) return yield* timing.error;
+  const { timeout, pollInterval, deadline } = timing;
   const visibleOnly = Boolean(opts?.visible);
   let lastCount = -1;
   let lastActualStr: string | undefined;
@@ -1131,7 +1164,9 @@ export const waitForUrlEffect = Effect.fn("Spana.waitForUrlEffect")(function* <
   negate?: boolean;
 }): Effect.fn.Return<void, TextMismatchError | DriverError> {
   const { driver, defaults, configPlatform, expected, opts, negate = false } = params;
-  const { timeout, pollInterval, deadline } = resolveTiming(opts, defaults, 100);
+  const timing = resolveTiming(opts, defaults, 100);
+  if ("error" in timing) return yield* timing.error;
+  const { timeout, pollInterval, deadline } = timing;
   const matchesUrl = createUrlMatcher(expected);
   // The in-page reactive wait takes a string or RegExp; a predicate is polled from here.
   const staticExpected = typeof expected === "function" ? null : expected;

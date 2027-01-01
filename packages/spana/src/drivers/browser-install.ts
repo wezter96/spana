@@ -8,7 +8,16 @@
  * `%LOCALAPPDATA%\spana\browsers` (Windows). Each build lives in `<kind>-<version>/`.
  */
 import { execFileSync, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import {
+  accessSync,
+  constants,
+  mkdirSync,
+  mkdtempSync,
+  renameSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import { join } from "node:path";
 import { Option, Schema } from "effect";
 import {
@@ -43,12 +52,29 @@ const CftVersionsPayloadSchema = Schema.fromJsonString(
   }),
 );
 
+export function powershellExpandArchiveCommand(zipPath: string, into: string): string {
+  const quote = (value: string) => `'${value.replaceAll("'", "''")}'`;
+  return `Expand-Archive -LiteralPath ${quote(zipPath)} -DestinationPath ${quote(into)} -Force`;
+}
+
+function isExecutableFile(path: string): boolean {
+  try {
+    const stats = statSync(path);
+    if (!stats.isFile()) return false;
+    if (process.platform === "win32") return true;
+    accessSync(path, constants.X_OK);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 function unzip(zipPath: string, into: string): void {
   if (process.platform === "win32") {
     execFileSync("powershell", [
       "-NoProfile",
       "-Command",
-      `Expand-Archive -LiteralPath '${zipPath}' -DestinationPath '${into}' -Force`,
+      powershellExpandArchiveCommand(zipPath, into),
     ]);
   } else {
     execFileSync("unzip", ["-q", "-o", zipPath, "-d", into]);
@@ -139,7 +165,7 @@ export function installLinuxDeps(
     knownPackages?: () => Iterable<string>;
   } = {},
 ): void {
-  if (process.platform !== "linux") return;
+  if (process.platform !== "linux" || kinds.length === 0) return;
   const log = opts.log ?? (() => {});
   const run =
     opts.run ??
@@ -197,6 +223,7 @@ async function fetchStableCftBuild(
 
 function validateCftBuild(version: string, url: string): void {
   // Only Google's Chrome for Testing bucket is trusted for the archive (the list has no checksums).
+  if (!URL.canParse(url)) throw new Error(`Unexpected Chrome for Testing download host: ${url}`);
   const parsed = new URL(url);
   if (
     parsed.origin !== "https://storage.googleapis.com" ||
@@ -230,7 +257,7 @@ async function downloadAndUnpackCftArchive(
     mkdirSync(unpacked);
     unzip(zipPath, unpacked);
     const relExe = executableInArchive(kind, plat);
-    if (!existsSync(join(unpacked, relExe))) {
+    if (!isExecutableFile(join(unpacked, relExe))) {
       throw new Error(`${build.key} archive did not contain ${relExe}`);
     }
     rmSync(target, { recursive: true, force: true });
@@ -245,9 +272,9 @@ async function downloadAndUnpackCftArchive(
  * cache is not downloaded again. The download goes to a temp dir and is moved into place only
  * when it unpacked fully, so an interrupted install leaves nothing half-written behind.
  */
-export async function installBrowser(
+async function installBrowserUncached(
   kind: InstallableBrowser,
-  opts: { fetchFn?: typeof fetch; log?: (m: string) => void } = {},
+  opts: { fetchFn?: typeof fetch; log?: (m: string) => void },
 ): Promise<InstallResult> {
   const fetchFn = opts.fetchFn ?? fetch;
   const log = opts.log ?? (() => {});
@@ -263,7 +290,7 @@ export async function installBrowser(
   const root = spanaBrowsersDir();
   const target = join(root, `${kind}-${build.version}`);
   const exe = join(target, executableInArchive(kind, plat));
-  if (existsSync(exe)) {
+  if (isExecutableFile(exe)) {
     return { kind, version: build.version, executablePath: exe, alreadyInstalled: true };
   }
 
@@ -271,4 +298,20 @@ export async function installBrowser(
   await downloadAndUnpackCftArchive(fetchFn, build, kind, plat, root, target);
   log(`Installed ${build.key} ${build.version} → ${target}`);
   return { kind, version: build.version, executablePath: exe, alreadyInstalled: false };
+}
+
+const browserInstallsInFlight = new Map<string, Promise<InstallResult>>();
+
+/** Coalesces concurrent in-process installs of the same browser kind. */
+export function installBrowser(
+  kind: InstallableBrowser,
+  opts: { fetchFn?: typeof fetch; log?: (m: string) => void } = {},
+): Promise<InstallResult> {
+  const running = browserInstallsInFlight.get(kind);
+  if (running) return running;
+  const promise = installBrowserUncached(kind, opts).finally(() => {
+    if (browserInstallsInFlight.get(kind) === promise) browserInstallsInFlight.delete(kind);
+  });
+  browserInstallsInFlight.set(kind, promise);
+  return promise;
 }

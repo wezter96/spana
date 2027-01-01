@@ -26,6 +26,10 @@ export function maskError(entry: BrowserJSError): BrowserJSError {
   return error;
 }
 
+function copyConsoleLog(entry: BrowserConsoleLog): BrowserConsoleLog {
+  return { ...entry, ...(entry.location ? { location: { ...entry.location } } : {}) };
+}
+
 /** Sequence numbers survive eviction, simultaneous events and driver resets. */
 export function createBrowserLogs() {
   let sequence = 0;
@@ -52,7 +56,7 @@ export function createBrowserLogs() {
     log(entry: BrowserConsoleLog) {
       const log = maskLog(entry);
       const bucket = important.has(log.type) ? alerts : noisy;
-      logs.set(++sequence, log);
+      logs.set(++sequence, copyConsoleLog(log));
       bucket.push(sequence);
       if (bucket.length > capacity) {
         const oldest = bucket.shift();
@@ -62,7 +66,7 @@ export function createBrowserLogs() {
     },
     error(entry: BrowserJSError) {
       const error = maskError(entry);
-      errors.set(++sequence, error);
+      errors.set(++sequence, { ...error });
       if (errors.size > capacity) {
         const oldest = errors.keys().next();
         if (!oldest.done) errors.delete(oldest.value);

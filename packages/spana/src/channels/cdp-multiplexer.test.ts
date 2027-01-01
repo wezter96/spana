@@ -134,4 +134,254 @@ describe("CdpWebSocketMultiplexer", () => {
     expect(messages).toEqual([]);
     expect(replacementMessages).toEqual([]);
   });
+
+  test("records attach and browser-context ownership only after successful responses", () => {
+    const backend = new BackendSocket();
+    backend.readyState = 1;
+    const mux = new CdpWebSocketMultiplexer("ws://browser", () => backend);
+    const owner = mux.createVirtualSocket();
+    const other = mux.createVirtualSocket();
+    const ownerMessages = collectMessages(owner);
+    const otherMessages = collectMessages(other);
+
+    owner.send(JSON.stringify({ id: 10, method: "Target.createBrowserContext", params: {} }));
+    owner.send(
+      JSON.stringify({ id: 11, method: "Target.attachToTarget", params: { targetId: "page" } }),
+    );
+    backend.message({ id: 1, result: { browserContextId: "context-owned" } });
+    backend.message({ id: 2, result: { sessionId: "session-owned" } });
+
+    backend.message({
+      method: "Runtime.consoleAPICalled",
+      sessionId: "session-owned",
+      params: { type: "log" },
+    });
+    backend.message({
+      method: "Target.targetCreated",
+      params: { targetInfo: { browserContextId: "context-owned" } },
+    });
+    expect(ownerMessages).toEqual([
+      { id: 10, result: { browserContextId: "context-owned" } },
+      { id: 11, result: { sessionId: "session-owned" } },
+      {
+        method: "Runtime.consoleAPICalled",
+        sessionId: "session-owned",
+        params: { type: "log" },
+      },
+      {
+        method: "Target.targetCreated",
+        params: { targetInfo: { browserContextId: "context-owned" } },
+      },
+    ]);
+    expect(otherMessages).toEqual([]);
+
+    owner.send(
+      JSON.stringify({
+        id: 12,
+        method: "Target.disposeBrowserContext",
+        params: { browserContextId: "context-owned" },
+      }),
+    );
+    backend.message({ id: 3, result: {} });
+    backend.message({
+      method: "Target.targetCreated",
+      params: { targetInfo: { browserContextId: "context-owned" } },
+    });
+    expect(otherMessages).toEqual([
+      {
+        method: "Target.targetCreated",
+        params: { targetInfo: { browserContextId: "context-owned" } },
+      },
+    ]);
+  });
+
+  test("forgets session ownership when its owner closes", () => {
+    const backend = new BackendSocket();
+    backend.readyState = 1;
+    const mux = new CdpWebSocketMultiplexer("ws://browser", () => backend);
+    const owner = mux.createVirtualSocket();
+    const replacement = mux.createVirtualSocket();
+    const replacementMessages = collectMessages(replacement);
+
+    owner.send(
+      JSON.stringify({ id: 1, method: "Runtime.evaluate", sessionId: "session-owned", params: {} }),
+    );
+    owner.close();
+    backend.message({
+      method: "Runtime.consoleAPICalled",
+      sessionId: "session-owned",
+      params: { type: "log" },
+    });
+
+    expect(replacementMessages).toEqual([
+      {
+        method: "Runtime.consoleAPICalled",
+        sessionId: "session-owned",
+        params: { type: "log" },
+      },
+    ]);
+  });
+
+  test("closes every client when the backend closes and reconnects later clients", () => {
+    const created: BackendSocket[] = [];
+    const mux = new CdpWebSocketMultiplexer("ws://browser", () => {
+      const socket = new BackendSocket();
+      created.push(socket);
+      return socket;
+    });
+    const firstClient = mux.createVirtualSocket();
+    const firstMessages = collectMessages(firstClient);
+    const closeEvents: MinimalWebSocketEvent[] = [];
+    firstClient.addEventListener("close", (event) => closeEvents.push(event));
+
+    firstClient.send(JSON.stringify({ id: 1, method: "Runtime.evaluate", params: {} }));
+    const firstBackend = created[0];
+    if (!firstBackend) throw new Error("missing first backend");
+    firstBackend.open();
+    firstBackend.emit("close");
+
+    expect(firstClient.readyState).toBe(3);
+    expect(closeEvents).toEqual([{}]);
+    firstBackend.message({ id: 1, result: { value: "late" } });
+    expect(firstMessages).toEqual([]);
+
+    const replacement = mux.createVirtualSocket();
+    replacement.send(JSON.stringify({ id: 2, method: "Runtime.evaluate", params: {} }));
+    const secondBackend = created[1];
+    if (!secondBackend) throw new Error("missing second backend");
+    expect(secondBackend.sent).toEqual([]);
+    secondBackend.open();
+    expect(secondBackend.sent).toEqual([
+      JSON.stringify({ id: 2, method: "Runtime.evaluate", params: {} }),
+    ]);
+  });
+
+  test("inherits nested session ownership and releases it on detach", () => {
+    const backend = new BackendSocket();
+    backend.readyState = 1;
+    const mux = new CdpWebSocketMultiplexer("ws://browser", () => backend);
+    const owner = mux.createVirtualSocket();
+    const other = mux.createVirtualSocket();
+    const ownerMessages = collectMessages(owner);
+    const otherMessages = collectMessages(other);
+
+    owner.send(
+      JSON.stringify({ id: 1, method: "Runtime.evaluate", sessionId: "parent", params: {} }),
+    );
+    backend.message({
+      method: "Target.attachedToTarget",
+      sessionId: "parent",
+      params: { sessionId: "child" },
+    });
+    backend.message({ method: "Runtime.consoleAPICalled", sessionId: "child", params: {} });
+    expect(ownerMessages).toEqual([
+      { method: "Target.attachedToTarget", sessionId: "parent", params: { sessionId: "child" } },
+      { method: "Runtime.consoleAPICalled", sessionId: "child", params: {} },
+    ]);
+    expect(otherMessages).toEqual([]);
+
+    backend.message({ method: "Target.detachedFromTarget", params: { sessionId: "child" } });
+    backend.message({ method: "Runtime.consoleAPICalled", sessionId: "child", params: {} });
+    expect(otherMessages).toEqual([
+      { method: "Runtime.consoleAPICalled", sessionId: "child", params: {} },
+    ]);
+  });
+
+  test("does not infer ownership from unrelated methods or failed responses", () => {
+    const backend = new BackendSocket();
+    backend.readyState = 1;
+    const mux = new CdpWebSocketMultiplexer("ws://browser", () => backend);
+    const owner = mux.createVirtualSocket();
+    const other = mux.createVirtualSocket();
+    const otherMessages = collectMessages(other);
+
+    owner.send(JSON.stringify({ id: 1, method: "Runtime.evaluate", params: {} }));
+    backend.message({
+      id: 1,
+      result: { browserContextId: "spoofed-context", sessionId: "spoofed-session" },
+    });
+    backend.message({
+      method: "Runtime.consoleAPICalled",
+      sessionId: "spoofed-session",
+      params: {},
+    });
+    backend.message({
+      method: "Target.targetCreated",
+      params: { targetInfo: { browserContextId: "spoofed-context" } },
+    });
+    expect(otherMessages).toEqual([
+      { method: "Runtime.consoleAPICalled", sessionId: "spoofed-session", params: {} },
+      {
+        method: "Target.targetCreated",
+        params: { targetInfo: { browserContextId: "spoofed-context" } },
+      },
+    ]);
+
+    otherMessages.length = 0;
+    owner.send(JSON.stringify({ id: 2, method: "Target.createBrowserContext", params: {} }));
+    backend.message({
+      id: 2,
+      error: { message: "failed" },
+      result: { browserContextId: "failed" },
+    });
+    backend.message({
+      method: "Target.targetCreated",
+      params: { targetInfo: { browserContextId: "failed" } },
+    });
+    expect(otherMessages).toEqual([
+      { method: "Target.targetCreated", params: { targetInfo: { browserContextId: "failed" } } },
+    ]);
+  });
+
+  test("drops sends from closed clients instead of leaking them into a reconnection", () => {
+    const created: BackendSocket[] = [];
+    const mux = new CdpWebSocketMultiplexer("ws://browser", () => {
+      const socket = new BackendSocket();
+      created.push(socket);
+      return socket;
+    });
+    const closed = mux.createVirtualSocket();
+    const firstBackend = created[0];
+    if (!firstBackend) throw new Error("missing first backend");
+    firstBackend.open();
+    closed.close();
+
+    closed.send(JSON.stringify({ id: 9, method: "Runtime.evaluate", params: {} }));
+    if (!closed.sendParsed) throw new Error("missing sendParsed");
+    closed.sendParsed({ id: 10, method: "Runtime.evaluate", params: {} });
+
+    const replacement = mux.createVirtualSocket();
+    const secondBackend = created[1];
+    if (!secondBackend) throw new Error("missing second backend");
+    replacement.send(JSON.stringify({ id: 1, method: "Runtime.evaluate", params: {} }));
+    secondBackend.open();
+
+    expect(secondBackend.sent).toEqual([
+      JSON.stringify({ id: 1, method: "Runtime.evaluate", params: {} }),
+    ]);
+  });
+
+  test("forgets browser-context ownership when its owner closes", () => {
+    const backend = new BackendSocket();
+    backend.readyState = 1;
+    const mux = new CdpWebSocketMultiplexer("ws://browser", () => backend);
+    const owner = mux.createVirtualSocket();
+    const replacement = mux.createVirtualSocket();
+    const replacementMessages = collectMessages(replacement);
+
+    owner.send(JSON.stringify({ id: 1, method: "Target.createBrowserContext", params: {} }));
+    backend.message({ id: 1, result: { browserContextId: "context-owned" } });
+    owner.close();
+    backend.message({
+      method: "Target.targetCreated",
+      params: { targetInfo: { browserContextId: "context-owned" } },
+    });
+
+    expect(replacementMessages).toEqual([
+      {
+        method: "Target.targetCreated",
+        params: { targetInfo: { browserContextId: "context-owned" } },
+      },
+    ]);
+  });
 });

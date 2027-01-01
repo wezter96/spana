@@ -32,7 +32,7 @@ function normalizeStackFile(raw: string): string {
   const trimmed = raw.trim();
   if (trimmed.startsWith("file://")) {
     try {
-      return fileURLToPath(trimmed);
+      return fileURLToPath(trimmed) || trimmed.replace(/^file:\/\//, "");
     } catch {
       return trimmed.replace(/^file:\/\//, "");
     }
@@ -147,7 +147,8 @@ export function extractCodeFrame(
   if (!chosen) return undefined;
 
   const source = Result.getOrUndefined(Result.try(() => readFileSync(chosen.file, "utf8")));
-  const frame = source ? formatCodeFrame(source, chosen.line, chosen.column, contextLines) : "";
+  const frame =
+    source === undefined ? "" : formatCodeFrame(source, chosen.line, chosen.column, contextLines);
   return frame
     ? {
         location: { file: chosen.file, line: chosen.line, column: chosen.column },

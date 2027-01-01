@@ -103,17 +103,27 @@ function androidIdentifier(name: string): string {
   return name;
 }
 
+function assertCoordinate(value: number, min: number, max: number, label: string): void {
+  if (!Number.isFinite(value) || value < min || value > max) {
+    throw new Error(`${label} must be a finite number between ${min} and ${max} (got ${value})`);
+  }
+}
+
 function isExtraValue(value: unknown): value is string | number | boolean {
   return typeof value === "string" || typeof value === "number" || typeof value === "boolean";
 }
 
 function parseAndroidExtras(raw: unknown): Record<string, string | number | boolean> | undefined {
-  if (!isRecord(raw)) return undefined;
+  if (raw === undefined) return undefined;
+  if (!isRecord(raw)) throw new Error("Android push notification extras must be an object");
   const extras: Record<string, string | number | boolean> = {};
   for (const [key, value] of Object.entries(raw)) {
-    if (isExtraValue(value)) {
-      extras[key] = value;
+    if (!isExtraValue(value)) {
+      throw new Error(
+        `Android push notification extras must contain only string, number, or boolean values (key "${key}")`,
+      );
     }
+    extras[key] = value;
   }
   return Object.keys(extras).length > 0 ? extras : undefined;
 }
@@ -241,6 +251,8 @@ export function iosSimulatorControls(udid?: string, command = run, defaultBundle
   return {
     setGeolocation: (point: Geolocation) =>
       deviceEffect("setGeolocation", () => {
+        assertCoordinate(point.latitude, -90, 90, "Latitude");
+        assertCoordinate(point.longitude, -180, 180, "Longitude");
         simctl("location", ["set", `${point.latitude.toFixed(7)},${point.longitude.toFixed(7)}`]);
       }),
     setPermission: (appId: string, permission: string, state: "grant" | "deny") =>

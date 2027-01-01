@@ -3,6 +3,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
 import { Effect } from "effect";
+import { uncheckedCast } from "./unchecked-generic.js";
 import type { DeviceInfo } from "../schemas/device.js";
 import type { RawDriverService } from "../drivers/raw-driver.js";
 import { DriverError } from "../errors.js";
@@ -90,6 +91,54 @@ describe("artifacts", () => {
     });
   });
 
+  test("resolveArtifactConfig ignores explicitly undefined override values", () => {
+    const resolved = resolveArtifactConfig(
+      uncheckedCast<Parameters<typeof resolveArtifactConfig>[0]>({
+        captureOnFailure: undefined,
+        screenshot: undefined,
+        outputDir: undefined,
+      }),
+    );
+    expect(resolved.captureOnFailure).toBe(true);
+    expect(resolved.screenshot).toBe(true);
+    expect(resolved.outputDir).toBe("./spana-output");
+  });
+
+  test("safe artifact names collapse hostile characters with exact boundaries", () => {
+    const outputDir = join(tempDir, "safe-names");
+    expect(
+      flowArtifactDir(resolveArtifactConfig({ outputDir }), 'a/b\\c:d*e?f"g<h>i|j', "web"),
+    ).toBe(join(outputDir, "a_b_c_d_e_f_g_h_i_j-web"));
+    expect(flowArtifactDir(resolveArtifactConfig({ outputDir }), "___///___", "___")).toBe(
+      join(outputDir, "artifact-artifact"),
+    );
+    const longName = flowArtifactDir(
+      resolveArtifactConfig({ outputDir }),
+      `${"x".repeat(100)}end`,
+      "web",
+    );
+    expect(longName.length - outputDir.length - 5).toBeLessThanOrEqual(80);
+  });
+
+  test("captureArtifacts honors passed and failed capture switches", async () => {
+    const driver = createDriver();
+    const outputDir = join(tempDir, "capture-switches");
+    const config = resolveArtifactConfig({
+      outputDir,
+      captureOnFailure: false,
+      captureOnSuccess: true,
+      consoleLogs: false,
+      jsErrors: false,
+      har: false,
+    });
+    expect(await captureArtifacts(driver, config, "capture switches", "web", "failed")).toEqual([]);
+    expect(
+      (await captureArtifacts(driver, config, "capture switches", "web", "passed")).map(
+        (attachment) => attachment.name,
+      ),
+    ).toEqual(["passed-screenshot", "passed-hierarchy"]);
+  });
+
   test("captureArtifacts writes screenshot and hierarchy files", async () => {
     const driver = createDriver();
     const config = resolveArtifactConfig({
@@ -140,6 +189,172 @@ describe("artifacts", () => {
     expect(attachment?.path).toContain("007-take_screenshot_home.png");
     expect(attachment ? existsSync(attachment.path) : false).toBe(true);
     expect(attachment ? Array.from(readFileSync(attachment.path)) : []).toEqual([9, 8, 7]);
+  });
+
+  test("captureArtifacts writes DOM snapshots only for failed flows with HTML", async () => {
+    const driver = createDriver({
+      evaluate: <T>() => Effect.succeed(uncheckedCast<T>("<html><body>failed</body></html>")),
+    });
+    const config = resolveArtifactConfig({
+      outputDir: join(tempDir, "dom-snapshots"),
+      screenshot: false,
+      captureOnSuccess: true,
+    });
+
+    const failed = await captureArtifacts(driver, config, "dom snapshot", "web", "failed");
+    const failedNames = failed.map((attachment) => attachment.name);
+    expect(failedNames).toContain("failed-dom-snapshot");
+    const snapshot = failed.find((attachment) => attachment.name === "failed-dom-snapshot");
+    if (!snapshot) throw new Error("expected DOM snapshot");
+    expect(readFileSync(snapshot.path, "utf8")).toBe("<html><body>failed</body></html>");
+
+    const passed = await captureArtifacts(driver, config, "dom snapshot", "web", "passed");
+    expect(passed.map((attachment) => attachment.name)).not.toContain("passed-dom-snapshot");
+  });
+
+  test("captureArtifacts skips native DOM snapshots without a connected DOM channel", async () => {
+    const driver = createDriver({
+      evaluate: <T>() => Effect.succeed(uncheckedCast<T>("<html><body>failed</body></html>")),
+    });
+    const config = resolveArtifactConfig({
+      outputDir: join(tempDir, "native-dom-snapshots"),
+      screenshot: false,
+    });
+    const attachments = await captureArtifacts(
+      driver,
+      config,
+      "native snapshot",
+      "android",
+      "failed",
+    );
+    expect(attachments.map((attachment) => attachment.name)).not.toContain("failed-dom-snapshot");
+  });
+
+  test("captureArtifacts writes nonempty HAR and driver logs with exact formats", async () => {
+    const driver = createDriver({
+      getHAR: () =>
+        Effect.succeed(
+          uncheckedCast<never>({
+            log: { entries: [{ request: { url: "https://example.test" } }] },
+          }),
+        ),
+      getDriverLogs: () => Effect.succeed(["first", "second"]),
+    });
+    const config = resolveArtifactConfig({
+      outputDir: join(tempDir, "har-driver-logs"),
+      screenshot: false,
+      uiHierarchy: false,
+      consoleLogs: false,
+      jsErrors: false,
+    });
+
+    const attachments = await captureArtifacts(driver, config, "diagnostics", "web", "failed");
+    expect(attachments.map((attachment) => attachment.name)).toEqual([
+      "failed-network-har",
+      "failed-driver-logs",
+    ]);
+    const [har, logs] = attachments;
+    if (!har || !logs) throw new Error("expected diagnostic attachments");
+    expect(JSON.parse(readFileSync(har.path, "utf8"))).toEqual({
+      log: { entries: [{ request: { url: "https://example.test" } }] },
+    });
+    expect(readFileSync(logs.path, "utf8")).toBe("first\nsecond");
+  });
+
+  test("captureArtifacts omits empty diagnostic collections", async () => {
+    const driver = createDriver({
+      getConsoleLogs: () => Effect.succeed([]),
+      getJSErrors: () => Effect.succeed([]),
+      getHAR: () => Effect.succeed(uncheckedCast<never>({ log: { entries: [] } })),
+      getDriverLogs: () => Effect.succeed([]),
+    });
+    const config = resolveArtifactConfig({
+      outputDir: join(tempDir, "empty-diagnostics"),
+      screenshot: false,
+      uiHierarchy: false,
+    });
+    expect(await captureArtifacts(driver, config, "empty diagnostics", "web", "failed")).toEqual(
+      [],
+    );
+  });
+
+  test("disabled diagnostic flags do not query their driver providers", async () => {
+    let queries = 0;
+    const observe = <T>(value: T) => {
+      queries++;
+      return Effect.succeed(value);
+    };
+    const driver = createDriver({
+      getConsoleLogs: () => observe([{ type: "info", text: "ready" }]),
+      getJSErrors: () => observe([{ name: "Error", message: "boom" }]),
+      getHAR: () => observe(uncheckedCast<never>({ log: { entries: [{}] } })),
+    });
+    const config = resolveArtifactConfig({
+      outputDir: join(tempDir, "disabled-diagnostics"),
+      screenshot: false,
+      uiHierarchy: false,
+      consoleLogs: false,
+      jsErrors: false,
+      har: false,
+    });
+
+    expect(await captureArtifacts(driver, config, "disabled diagnostics", "web", "failed")).toEqual(
+      [],
+    );
+    expect(queries).toBe(0);
+  });
+
+  test("best-effort diagnostic provider failures produce no attachments", async () => {
+    const driver = createDriver({
+      takeScreenshot: Effect.fail(new DriverError({ message: "screenshot failed" })),
+      dumpHierarchy: Effect.fail(new DriverError({ message: "hierarchy failed" })),
+      getConsoleLogs: () => Effect.fail(new DriverError({ message: "console failed" })),
+      getJSErrors: () => Effect.fail(new DriverError({ message: "errors failed" })),
+      getHAR: () => Effect.fail(new DriverError({ message: "har failed" })),
+      getDriverLogs: () => Effect.fail(new DriverError({ message: "logs failed" })),
+    });
+    const config = resolveArtifactConfig({ outputDir: join(tempDir, "failing-diagnostics") });
+
+    expect(await captureArtifacts(driver, config, "failing diagnostics", "web", "failed")).toEqual(
+      [],
+    );
+  });
+
+  test("captureStepScreenshot honors disabled screenshots before querying the driver", async () => {
+    let screenshots = 0;
+    const driver = createDriver({
+      takeScreenshot: Effect.suspend(() => {
+        screenshots++;
+        return Effect.fail(new DriverError({ message: "must not capture" }));
+      }),
+    });
+    const attachment = await captureStepScreenshot(
+      driver,
+      resolveArtifactConfig({ outputDir: join(tempDir, "disabled-steps"), screenshot: false }),
+      "flow",
+      "web",
+      0,
+      "step",
+    );
+    expect(attachment).toBeUndefined();
+    expect(screenshots).toBe(0);
+  });
+
+  test("captureStepScreenshot writes explicitly empty provided bytes", async () => {
+    const attachment = await captureStepScreenshot(
+      createDriver({
+        takeScreenshot: Effect.fail(new DriverError({ message: "must not capture" })),
+      }),
+      resolveArtifactConfig({ outputDir: join(tempDir, "empty-step") }),
+      "flow",
+      "web",
+      0,
+      "empty screenshot",
+      new Uint8Array(),
+    );
+    if (!attachment) throw new Error("expected empty screenshot attachment");
+    expect(attachment.path).toContain("000-empty_screenshot.png");
+    expect(readFileSync(attachment.path)).toHaveLength(0);
   });
 
   test("captureArtifacts writes web console log and JS error files when available", async () => {

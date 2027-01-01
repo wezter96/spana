@@ -4,8 +4,6 @@ import { connect, type Session, type ConnectOptions } from "../../agent/session.
 import type { Platform } from "../../schemas/selector.js";
 import type { ProvConfig } from "../../schemas/config.js";
 
-const sessions = new Map<string, Session>();
-
 function sessionKey(platform: string, deviceId?: string): string {
   return `${platform}:${deviceId ?? "default"}`;
 }
@@ -33,28 +31,102 @@ function connectOptsFromConfig(
   return opts;
 }
 
+type ConnectSession = (opts: ConnectOptions) => Promise<Session>;
+
+export class InspectorSessionManager {
+  private readonly sessions = new Map<string, Session>();
+  private readonly connectInFlight = new Map<string, Promise<Session>>();
+  private readonly disconnectInFlight = new Map<string, Promise<void>>();
+
+  constructor(private readonly connectSession: ConnectSession = connect) {}
+
+  async getOrCreateSession(
+    platform: Platform,
+    config: ProvConfig,
+    deviceId?: string,
+  ): Promise<Session> {
+    const key = sessionKey(platform, deviceId);
+    const existing = this.sessions.get(key);
+    if (existing) return existing;
+    const pending = this.connectInFlight.get(key);
+    if (pending) return pending;
+
+    const connecting = (async () => {
+      const opts = connectOptsFromConfig(platform, config, deviceId);
+      const session = await this.connectSession(opts);
+      this.sessions.set(key, session);
+      return session;
+    })();
+    this.connectInFlight.set(key, connecting);
+    try {
+      return await connecting;
+    } finally {
+      if (this.connectInFlight.get(key) === connecting) this.connectInFlight.delete(key);
+    }
+  }
+
+  async disconnectSessionIfCurrent(
+    platform: Platform,
+    deviceId: string | undefined,
+    expectedSession: Session,
+  ): Promise<void> {
+    const key = sessionKey(platform, deviceId);
+    const disconnecting = this.disconnectInFlight.get(key);
+    if (disconnecting) await disconnecting.catch(() => undefined);
+    const connecting = this.connectInFlight.get(key);
+    if (connecting) {
+      const connected = await connecting.catch(() => undefined);
+      if (connected !== expectedSession) return;
+    }
+    if (this.sessions.get(key) !== expectedSession) return;
+    await this.disconnectSession(platform, deviceId);
+  }
+
+  async disconnectSession(platform: Platform, deviceId?: string): Promise<void> {
+    const key = sessionKey(platform, deviceId);
+    const pending = this.disconnectInFlight.get(key);
+    if (pending) {
+      await pending;
+      return;
+    }
+
+    const disconnecting = (async () => {
+      const connecting = this.connectInFlight.get(key);
+      if (connecting) await connecting.catch(() => undefined);
+      const session = this.sessions.get(key);
+      this.sessions.delete(key);
+      if (session) await session.disconnect();
+    })();
+    this.disconnectInFlight.set(key, disconnecting);
+    try {
+      await disconnecting;
+    } finally {
+      if (this.disconnectInFlight.get(key) === disconnecting) this.disconnectInFlight.delete(key);
+    }
+    return;
+  }
+}
+
+const defaultSessionManager = new InspectorSessionManager();
+
 export async function getOrCreateSession(
   platform: Platform,
   config: ProvConfig,
   deviceId?: string,
 ): Promise<Session> {
-  const key = sessionKey(platform, deviceId);
-  const existing = sessions.get(key);
-  if (existing) return existing;
-
-  const opts = connectOptsFromConfig(platform, config, deviceId);
-  const session = await connect(opts);
-  sessions.set(key, session);
-  return session;
+  return defaultSessionManager.getOrCreateSession(platform, config, deviceId);
 }
 
 async function disconnectSession(platform: Platform, deviceId?: string): Promise<void> {
-  const key = sessionKey(platform, deviceId);
-  const session = sessions.get(key);
-  sessions.delete(key);
-  if (session) {
-    await session.disconnect();
-  }
+  await defaultSessionManager.disconnectSession(platform, deviceId);
+}
+
+async function disconnectSessionIfCurrent(
+  platform: Platform,
+  deviceId: string | undefined,
+  session: Session,
+): Promise<void> {
+  await defaultSessionManager.disconnectSessionIfCurrent(platform, deviceId, session);
 }
 
 export async function runWithRecoveredSession<T>(
@@ -75,6 +147,25 @@ export async function runWithRecoveredSession<T>(
   }
 }
 
+async function runWithRecoveredInspectorSession<T>(
+  platform: Platform,
+  config: ProvConfig,
+  deviceId: string | undefined,
+  operation: (session: Session) => Promise<T>,
+): Promise<T> {
+  let attemptedSession: Session | undefined;
+  return runWithRecoveredSession(
+    async () => {
+      const session = await getOrCreateSession(platform, config, deviceId);
+      attemptedSession = session;
+      return operation(session);
+    },
+    async () => {
+      if (attemptedSession) await disconnectSessionIfCurrent(platform, deviceId, attemptedSession);
+    },
+  );
+}
+
 const inspectorInput = z.object({
   platform: z.enum(["web", "android", "ios"]),
   deviceId: z.string().optional(),
@@ -82,33 +173,30 @@ const inspectorInput = z.object({
 
 export const inspectorRouter = {
   screenshot: publicProcedure.input(inspectorInput).handler(async ({ input, context }) => {
-    const data = await runWithRecoveredSession(
-      async () => {
-        const session = await getOrCreateSession(input.platform, context.config, input.deviceId);
-        return session.screenshot();
-      },
-      () => disconnectSession(input.platform, input.deviceId),
+    const data = await runWithRecoveredInspectorSession(
+      input.platform,
+      context.config,
+      input.deviceId,
+      (session) => session.screenshot(),
     );
     return { image: Buffer.from(data).toString("base64") };
   }),
 
   hierarchy: publicProcedure.input(inspectorInput).handler(async ({ input, context }) => {
-    return runWithRecoveredSession(
-      async () => {
-        const session = await getOrCreateSession(input.platform, context.config, input.deviceId);
-        return session.hierarchy();
-      },
-      () => disconnectSession(input.platform, input.deviceId),
+    return runWithRecoveredInspectorSession(
+      input.platform,
+      context.config,
+      input.deviceId,
+      (session) => session.hierarchy(),
     );
   }),
 
   selectors: publicProcedure.input(inspectorInput).handler(async ({ input, context }) => {
-    return runWithRecoveredSession(
-      async () => {
-        const session = await getOrCreateSession(input.platform, context.config, input.deviceId);
-        return session.selectors();
-      },
-      () => disconnectSession(input.platform, input.deviceId),
+    return runWithRecoveredInspectorSession(
+      input.platform,
+      context.config,
+      input.deviceId,
+      (session) => session.selectors(),
     );
   }),
 

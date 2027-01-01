@@ -353,7 +353,8 @@ const heuristicRules: readonly PatternRule[] = [
       'Keyboard dismissal failed. On Android try `app.dismissKeyboard({ strategy: "back" })`; on iOS prefer an explicit Done / Close control.',
   },
   {
-    pattern: /ECONNREFUSED|ECONNRESET|disconnected|web\s*socket closed|connection lost/i,
+    pattern:
+      /ECONNREFUSED|ECONNRESET|disconnected|web\s*socket closed|connection lost|spana-bridge server stopped/i,
     category: "device-disconnected",
     suggestion: "The connection was lost. Check the device or emulator/simulator is still running.",
   },

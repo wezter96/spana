@@ -2,7 +2,7 @@ import { Option, Predicate, Schema } from "effect";
 import { whenObj, ifDefined, ifTruthy } from "./compact.js";
 import { execFileSync } from "node:child_process";
 import { readFileSync, existsSync, statSync } from "node:fs";
-import { basename, dirname, relative, resolve } from "node:path";
+import { basename, dirname, relative, resolve, sep } from "node:path";
 import { StringDecoder } from "node:string_decoder";
 import type { FlowDefinition } from "../api/flow.js";
 import type { Platform } from "../schemas/selector.js";
@@ -100,6 +100,10 @@ const DEFAULT_LOCKFILES = new Set([
 const DEFAULT_MAX_DIFF_BYTES = 60 * 1024; // 60 kB fail-open safety ceiling
 
 function normalizePath(p: string): string {
+  return (sep === "\\" ? p.replaceAll("\\", "/") : p).replace(/^\.\//, "");
+}
+
+function normalizeRulePath(p: string): string {
   return p.replaceAll("\\", "/").replace(/^\.\//, "");
 }
 
@@ -168,22 +172,70 @@ function resolveGitMergeBase(
   return mergeBase;
 }
 
+function decodeGitPath(value: string): string {
+  if (value.length < 2 || !value.startsWith('"') || !value.endsWith('"')) return value;
+  const bytes: number[] = [];
+  const pushChar = (char: string) => {
+    for (const byte of Buffer.from(char, "utf8")) bytes.push(byte);
+  };
+  const escapes: Record<string, string> = {
+    a: "\x07",
+    b: "\b",
+    f: "\f",
+    n: "\n",
+    r: "\r",
+    t: "\t",
+    v: "\v",
+    "\\": "\\",
+    '"': '"',
+  };
+  for (let i = 1; i < value.length - 1; i++) {
+    const char = value[i];
+    if (char !== "\\") {
+      const codePoint = value.codePointAt(i);
+      if (codePoint !== undefined) {
+        pushChar(String.fromCodePoint(codePoint));
+        if (codePoint > 0xffff) i += 1;
+      }
+      continue;
+    }
+    const next = value[++i];
+    if (next === undefined) {
+      pushChar("\\");
+      break;
+    }
+    if (next >= "0" && next <= "7") {
+      let octal = next;
+      while (octal.length < 3) {
+        const digit = value[i + 1];
+        if (digit === undefined || digit < "0" || digit > "7") break;
+        octal += digit;
+        i += 1;
+      }
+      bytes.push(Number.parseInt(octal, 8) & 0xff);
+      continue;
+    }
+    pushChar(escapes[next] ?? next);
+  }
+  return Buffer.from(bytes).toString("utf8");
+}
+
 function parseGitNameStatus(nameStatusRaw: string): ParsedGitNameStatus {
   const entries: ChangedFile[] = [];
   const files: string[] = [];
 
-  for (const line of nameStatusRaw.split("\n")) {
-    const trimmed = line.trim();
-    if (!trimmed) continue;
-    const parts = trimmed.split(/\t+/);
+  for (const rawLine of nameStatusRaw.split("\n")) {
+    const line = rawLine.endsWith("\r") ? rawLine.slice(0, -1) : rawLine;
+    if (!line) continue;
+    const parts = line.split(/\t+/);
     const status = parts[0]?.[0] ?? "M";
     // A rename also removes the old path. Importers of that path still need verification.
     if (status === "R" && parts.length >= 3 && parts[1]) {
-      const source = normalizePath(parts[1]);
+      const source = normalizePath(decodeGitPath(parts[1]));
       entries.push({ path: source, status: "D" });
       files.push(source);
     }
-    const filePath = normalizePath(parts[parts.length - 1] ?? "");
+    const filePath = normalizePath(decodeGitPath(parts[parts.length - 1] ?? ""));
     if (!filePath) continue;
     entries.push({ path: filePath, status });
     files.push(filePath);
@@ -362,6 +414,19 @@ function isBelowDecisionThreshold(prob: number | undefined, threshold: number): 
   return typeof prob === "number" && !Number.isNaN(prob) && prob >= 0 && prob < threshold;
 }
 
+function setOwnRecordValue(record: Record<string, string>, key: string, value: string): void {
+  Object.defineProperty(record, key, {
+    value,
+    writable: true,
+    enumerable: true,
+    configurable: true,
+  });
+}
+
+function ownRecordValue(record: Record<string, string>, key: string): string | undefined {
+  return Object.hasOwn(record, key) ? record[key] : undefined;
+}
+
 function recordDecisionExclusion(
   exclude: Record<string, string>,
   candidateId: string,
@@ -371,8 +436,11 @@ function recordDecisionExclusion(
 ): void {
   if (!isBelowDecisionThreshold(prob, threshold)) return;
   const pct = Math.round(prob * 100);
-  exclude[candidateId] =
-    reason ?? `rated ${pct}% likely affected (< ${Math.round(threshold * 100)}%)`;
+  setOwnRecordValue(
+    exclude,
+    candidateId,
+    reason ?? `rated ${pct}% likely affected (< ${Math.round(threshold * 100)}%)`,
+  );
 }
 
 async function runBatchDecisionJudge(
@@ -465,7 +533,7 @@ export function decisionFilter(options: DecisionFilterOptions): TestFilter {
   const maxDiffBytes = options.maxDiffBytes ?? DEFAULT_MAX_DIFF_BYTES;
   const maxFileBytes = options.maxFileBytes ?? 32 * 1024;
   const alwaysRunTags = new Set(options.alwaysRunTags ?? []);
-  const runAllOnPaths = (options.runAllOnPaths ?? []).map(normalizePath);
+  const runAllOnPaths = (options.runAllOnPaths ?? []).map(normalizeRulePath);
 
   return {
     name: filterName,
@@ -847,7 +915,7 @@ function matchesPathRule(candidate: FilterCandidate, rule: PathRule): boolean {
   if (!tag && !filePrefix) return false;
   const tagOk = tag ? candidate.tags.includes(tag) : true;
   const fileOk = filePrefix
-    ? normalizePath(candidate.file).startsWith(normalizePath(filePrefix))
+    ? normalizePath(candidate.file).startsWith(normalizeRulePath(filePrefix))
     : true;
   return tagOk && fileOk;
 }
@@ -859,7 +927,7 @@ function matchesPathRule(candidate: FilterCandidate, rule: PathRule): boolean {
 export function pathRuleFilter(options: PathRuleFilterOptions): TestFilter {
   const filterName = options.name ?? "path-rules";
   const alwaysRunTags = new Set(options.alwaysRunTags ?? []);
-  const runAllOnPaths = (options.runAllOnPaths ?? []).map(normalizePath);
+  const runAllOnPaths = (options.runAllOnPaths ?? []).map(normalizeRulePath);
 
   return {
     name: filterName,
@@ -882,13 +950,17 @@ export function pathRuleFilter(options: PathRuleFilterOptions): TestFilter {
         // No rule owns this flow -> fail open (keep it)
         if (matchedRules.length === 0) continue;
 
-        const watchedPrefixes = matchedRules.flatMap((r) => r.watchPaths.map(normalizePath));
+        const watchedPrefixes = matchedRules.flatMap((r) => r.watchPaths.map(normalizeRulePath));
         const affected = changedFiles.some((cf) =>
           watchedPrefixes.some((prefix) => cf.startsWith(prefix)),
         );
 
         if (!affected) {
-          exclude[candidate.id] = `no changed files matched [${watchedPrefixes.join(", ")}]`;
+          setOwnRecordValue(
+            exclude,
+            candidate.id,
+            `no changed files matched [${watchedPrefixes.join(", ")}]`,
+          );
         }
       }
 
@@ -918,7 +990,7 @@ export interface DeterministicImpactFilterOptions {
 }
 
 const IMPORT_SPECIFIER_RE =
-  /(?:import|export)\s+(?:[^'"]*?\s+from\s+)?["'](\.{1,2}\/[^"']+)["']|require\(\s*["'](\.{1,2}\/[^"']+)["']\s*\)|import\(\s*["'](\.{1,2}\/[^"']+)["']\s*\)/g;
+  /(?:import|export)\s+(?:[^'"]*?\s+from\s+)?["'](\.{1,2}(?:\/[^"']*)?)["']|require\(\s*["'](\.{1,2}(?:\/[^"']*)?)["']\s*\)|import\(\s*["'](\.{1,2}(?:\/[^"']*)?)["']\s*\)/g;
 
 const RESOLVE_EXTENSIONS = [
   "",
@@ -934,10 +1006,25 @@ const RESOLVE_EXTENSIONS = [
   "/index.js",
   "/index.mjs",
 ];
+const INDEX_RESOLUTIONS = RESOLVE_EXTENSIONS.filter((ext) => ext.startsWith("/index"));
 
 function resolveLocalImport(fromFileAbs: string, specifier: string): string | null {
   const baseDir = dirname(fromFileAbs);
   const rawTarget = resolve(baseDir, specifier);
+  const explicitDirectory = specifier === "." || specifier === ".." || specifier.endsWith("/");
+  if (explicitDirectory) {
+    try {
+      if (statSync(rawTarget).isDirectory()) {
+        for (const ext of INDEX_RESOLUTIONS) {
+          const full = rawTarget + ext;
+          if (existsSync(full) && statSync(full).isFile()) return full;
+        }
+        return null;
+      }
+    } catch {
+      // Missing or unreadable targets fall through to file-extension resolution.
+    }
+  }
   // Handle TS ESM `.js` -> `.ts` / `.tsx` extension rewriting
   const withoutJs = rawTarget.replace(/\.m?js$/, "");
   const candidates =
@@ -1046,7 +1133,7 @@ function isCandidateTouchedByPathMappings(
   const matchedRules = pathMappings.filter((rule) => matchesPathRule(candidate, rule));
   return matchedRules.some((rule) =>
     changedFiles.some((cf) =>
-      rule.watchPaths.some((prefix) => cf.startsWith(normalizePath(prefix))),
+      rule.watchPaths.some((prefix) => cf.startsWith(normalizeRulePath(prefix))),
     ),
   );
 }
@@ -1081,7 +1168,7 @@ export function deterministicImpactFilter(
 ): TestFilter {
   const filterName = options.name ?? "deterministic-impact";
   const alwaysRunTags = new Set(options.alwaysRunTags ?? []);
-  const runAllOnPaths = (options.runAllOnPaths ?? []).map(normalizePath);
+  const runAllOnPaths = (options.runAllOnPaths ?? []).map(normalizeRulePath);
   const pathMappings = options.pathMappings ?? [];
   const failOpenOnUnmapped = options.failOpenOnUnmappedChange ?? true;
   const maxDepth = options.maxDepth ?? 12;
@@ -1097,7 +1184,7 @@ export function deterministicImpactFilter(
       const changedFiles = changes.files.map(normalizePath);
       const changedSet = new Set(changedFiles);
       const { flowDeps, allKnownFiles } = buildFlowImportGraph(flows, cwd, maxDepth);
-      const allWatchedPrefixes = pathMappings.flatMap((r) => r.watchPaths.map(normalizePath));
+      const allWatchedPrefixes = pathMappings.flatMap((r) => r.watchPaths.map(normalizeRulePath));
 
       if (failOpenOnUnmapped) {
         const unmapped = changedFiles.find(
@@ -1124,7 +1211,11 @@ export function deterministicImpactFilter(
             pathMappings,
           )
         ) {
-          exclude[candidate.id] = "unaffected by changed imports or path mappings";
+          setOwnRecordValue(
+            exclude,
+            candidate.id,
+            "unaffected by changed imports or path mappings",
+          );
         }
       }
 
@@ -1159,7 +1250,7 @@ async function applySingleFilter<T>(
     let excludedCount = 0;
 
     for (const entry of remaining) {
-      const reason = excludeMap[entry.candidate.id];
+      const reason = ownRecordValue(excludeMap, entry.candidate.id);
       if (reason !== undefined) {
         excludedCount += 1;
         excluded.push({

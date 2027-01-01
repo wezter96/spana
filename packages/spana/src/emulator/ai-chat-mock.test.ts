@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, jest, test } from "bun:test";
 import { uncheckedCast } from "../core/unchecked-generic.js";
 import { createAiChatEmulator, type AiChatRequest } from "./ai-chat-mock.js";
 
@@ -93,6 +93,43 @@ describe("createAiChatEmulator request matching", () => {
     mock.handleRequest(request("plain prompt"));
     expect(mock.history()[0]?.request.body).toBe("plain prompt");
     expect(mock.history()[0]?.turnMatched).toBe(true);
+  });
+
+  test("history snapshots isolate input objects and caller mutation", () => {
+    const headers = { "x-evolving": "before" };
+    const mock = createAiChatEmulator({ turns: [{ content: "ok" }] });
+    mock.handleRequest({ ...request("body"), headers });
+
+    headers["x-evolving"] = "after";
+    const entries = uncheckedCast<
+      Array<{ status: number; request: { headers: Record<string, string> } }>
+    >(mock.history());
+    entries[0]!.status = 599;
+    entries[0]!.request.headers["x-evolving"] = "corrupted";
+    entries.push({ status: 200, request: { headers: {} } });
+
+    const fresh = mock.history();
+    expect(fresh).toHaveLength(1);
+    expect(fresh[0]?.status).toBe(200);
+    expect(fresh[0]?.request.headers["x-evolving"]).toBe("before");
+  });
+
+  test("matching cannot corrupt the recorded request snapshot", () => {
+    const mock = createAiChatEmulator({
+      turns: [
+        {
+          match: (req) => {
+            req.prompt = "corrupted";
+            uncheckedCast<Record<string, unknown>>(req.body)["prompt"] = "corrupted";
+            return true;
+          },
+          content: "ok",
+        },
+      ],
+    });
+    mock.handleRequest(request(JSON.stringify({ prompt: "original" })));
+    expect(mock.history()[0]?.request.prompt).toBe("original");
+    expect(mock.history()[0]?.request.body).toEqual({ prompt: "original" });
   });
 
   test("uses the unmatched fallback and exact HTTP error envelopes", async () => {
@@ -225,6 +262,16 @@ describe("createAiChatEmulator wire formats", () => {
     );
     expect(text).not.toContain("content_block_stop");
     expect(text).not.toContain("tool_use");
+  });
+
+  test("omits empty citation metadata from OpenAI chunks", async () => {
+    const mock = createAiChatEmulator({
+      format: "openai",
+      turns: [{ chunks: ["x"], citations: [] }],
+    });
+    const payloads = openAiPayloads(await mock.handleRequest(request("x")).text());
+    expect(Object.hasOwn(payloads[0] ?? {}, "citations")).toBe(false);
+    expect(payloads.at(-1)?.["choices"]).toEqual([{ index: 0, delta: {}, finish_reason: "stop" }]);
   });
 
   test("emits exact Vercel AI, raw SSE, and NDJSON protocol frames", async () => {
@@ -407,6 +454,68 @@ describe("createAiChatEmulator stream edge cases", () => {
     expect(observed).toBe(expected);
   });
 
+  test("zero-delay chunks are available without timer advancement", async () => {
+    jest.useFakeTimers();
+    try {
+      const mock = createAiChatEmulator({
+        format: "ndjson",
+        turns: [{ chunks: ["a", "b"], chunkDelayMs: 0 }],
+      });
+      const reader = uncheckedCast<ReadableStream<Uint8Array>>(
+        mock.handleRequest(request("x")).body,
+      ).getReader();
+      let firstSettled = false;
+      let secondSettled = false;
+      void reader.read().then(() => {
+        firstSettled = true;
+      });
+      void reader.read().then(() => {
+        secondSettled = true;
+      });
+      for (let i = 0; i < 10; i++) await Promise.resolve();
+      expect(firstSettled).toBe(true);
+      expect(secondSettled).toBe(true);
+      expect(jest.getTimerCount()).toBe(0);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  test("paces delayed chunks without delaying the first frame", async () => {
+    jest.useFakeTimers();
+    try {
+      const mock = createAiChatEmulator({
+        format: "ndjson",
+        turns: [{ chunks: ["a", "b"], chunkDelayMs: 10 }],
+      });
+      const response = mock.handleRequest(request("x"));
+      const reader = uncheckedCast<ReadableStream<Uint8Array>>(response.body).getReader();
+      const firstPromise = reader.read();
+      for (let i = 0; i < 10; i++) await Promise.resolve();
+      const first = await firstPromise;
+      expect(new TextDecoder().decode(first.value)).toBe('{"type":"delta","text":"a"}\n');
+
+      const secondPromise = reader.read();
+      let secondSettled = false;
+      void secondPromise.then(() => {
+        secondSettled = true;
+      });
+      for (let i = 0; i < 10; i++) await Promise.resolve();
+      expect(secondSettled).toBe(false);
+      jest.advanceTimersByTime(9);
+      for (let i = 0; i < 10; i++) await Promise.resolve();
+      expect(secondSettled).toBe(false);
+      jest.advanceTimersByTime(1);
+      for (let i = 0; i < 10; i++) await Promise.resolve();
+      expect(secondSettled).toBe(true);
+      expect(new TextDecoder().decode((await secondPromise).value)).toBe(
+        '{"type":"delta","text":"b"}\n',
+      );
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
   test("uses an empty implicit fallback and default HTTP error message", async () => {
     const fallbackless = createAiChatEmulator({ turns: [{ match: "miss", content: "wrong" }] });
     const response = fallbackless.handleRequest(request("no match"));
@@ -471,6 +580,13 @@ describe("createAiChatEmulator option validation", () => {
     );
   });
 
+  test.each([400, 599])("accepts HTTP error boundary status %s", async (status) => {
+    const mock = createAiChatEmulator({ turns: [{ status, error: "boundary" }] });
+    const response = mock.handleRequest(request("x"));
+    expect(response.status).toBe(status);
+    expect(await response.json()).toEqual({ error: { message: "boundary" } });
+  });
+
   test.each([201, 399, 600, Number.NaN, Number.POSITIVE_INFINITY, 429.5])(
     "rejects non-error or malformed status %s before streaming",
     (status) => {
@@ -487,6 +603,16 @@ describe("createAiChatEmulator option validation", () => {
       const mock = createAiChatEmulator({ turns: [{ chunks: ["x"], failAfterChunk }] });
       expect(() => mock.handleRequest(request("x"))).toThrow(
         "failAfterChunk must be a non-negative integer",
+      );
+    },
+  );
+
+  test.each([[{ chunks: ["x"], failAfterChunk: 1 }], [{ content: "", failAfterChunk: 0 }]])(
+    "rejects failAfterChunk outside the emitted chunks %#",
+    (turn) => {
+      const mock = createAiChatEmulator({ turns: [uncheckedCast(turn)] });
+      expect(() => mock.handleRequest(request("x"))).toThrow(
+        "failAfterChunk must reference an emitted chunk",
       );
     },
   );

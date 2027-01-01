@@ -107,12 +107,25 @@ export function hasConfig(value: object | undefined): boolean {
 }
 
 export function parseAppiumCredentials(appiumUrl: string, label: string): AppiumCredentials {
-  const url = new URL(appiumUrl);
-  const username = decodeURIComponent(url.username);
-  const password = decodeURIComponent(url.password);
+  let url: URL;
+  try {
+    url = new URL(appiumUrl);
+  } catch {
+    throw new Error(`${label} helper features require a valid URL in execution.appium.serverUrl.`);
+  }
+
+  const credentialsMessage = `${label} helper features require credentials in execution.appium.serverUrl.`;
+  let username: string;
+  let password: string;
+  try {
+    username = decodeURIComponent(url.username);
+    password = decodeURIComponent(url.password);
+  } catch {
+    throw new Error(credentialsMessage);
+  }
 
   if (!username || !password) {
-    throw new Error(`${label} helper features require credentials in execution.appium.serverUrl.`);
+    throw new Error(credentialsMessage);
   }
 
   return { url, username, password };

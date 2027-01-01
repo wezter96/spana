@@ -20,9 +20,12 @@ export function selectorToFrameCss(frameSel: Selector): string {
   if (typeof frameSel === "string") return frameSel;
   if (typeof frameSel === "object") {
     if ("css" in frameSel && frameSel.css) return frameSel.css;
-    if ("testID" in frameSel && frameSel.testID) return `[data-testid="${frameSel.testID}"]`;
+    if ("testID" in frameSel && frameSel.testID) {
+      return `[data-testid="${frameSel.testID.replaceAll('"', '\\"')}"]`;
+    }
     if ("accessibilityLabel" in frameSel && frameSel.accessibilityLabel) {
-      return `[aria-label="${frameSel.accessibilityLabel}"], iframe[title="${frameSel.accessibilityLabel}"]`;
+      const label = frameSel.accessibilityLabel.replaceAll('"', '\\"');
+      return `[aria-label="${label}"], iframe[title="${label}"]`;
     }
   }
   return "iframe";
@@ -319,7 +322,7 @@ function resolveBaseLocator(
   if ("role" in selector) return resolveRoleLocator(scope, selector);
   const simple = resolveSimpleAttributeLocator(scope, selector);
   if (simple) return simple;
-  return "text" in selector ? scope.getByLabel(selector.text, { exact: true }) : scope.locator("*");
+  return "text" in selector ? scope.getByText(selector.text, { exact: true }) : scope.locator("*");
 }
 
 function applyLocatorModifiers(

@@ -194,9 +194,13 @@ function sharedQueueUrl(): string | undefined {
 function postSharedSnapshot(path: string, payload: Record<string, unknown>): Promise<unknown> {
   const queueUrl = sharedQueueUrl();
   if (!queueUrl) return Promise.resolve();
+  const claimant = process.env["SPANA_QUEUE_CLAIMANT"];
   return fetch(`${queueUrl}${path}`, {
     method: "POST",
-    headers: { "content-type": "application/json" },
+    headers: {
+      "content-type": "application/json",
+      ...(claimant ? { "x-spana-claimant": claimant } : {}),
+    },
     body: JSON.stringify(payload),
   }).catch(() => undefined);
 }
@@ -206,9 +210,13 @@ async function acquireSharedSnapshot(key: string): Promise<StateSnapshot | undef
   const queueUrl = sharedQueueUrl();
   if (!queueUrl) return undefined;
   try {
+    const claimant = process.env["SPANA_QUEUE_CLAIMANT"];
     const res = await fetch(`${queueUrl}/snapshot/acquire`, {
       method: "POST",
-      headers: { "content-type": "application/json" },
+      headers: {
+        "content-type": "application/json",
+        ...(claimant ? { "x-spana-claimant": claimant } : {}),
+      },
       body: JSON.stringify({ key }),
     });
     const raw: unknown = res.ok ? await res.json() : undefined;

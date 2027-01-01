@@ -172,7 +172,13 @@ function createNavigateTracker(
 
   offs.push(
     channel.onEvent("Page.frameStartedNavigating", (params, fromSid) => {
-      if (!matchesEventSession(eventSid, fromSid) || ourLoaderId) return;
+      if (
+        !matchesEventSession(eventSid, fromSid) ||
+        ourLoaderId ||
+        !isMainFrameMatch(mainFrameId, params["frameId"])
+      ) {
+        return;
+      }
       const loaderId = asOptString(params["loaderId"]);
       if (loaderId !== undefined && sameUrl(params["url"], url)) {
         ourLoaderId = loaderId;

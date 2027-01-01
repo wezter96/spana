@@ -1,0 +1,51 @@
+<!doctype html>
+<title>aria css fixture</title>
+<style>
+  .hex::before {
+    content: "\41";
+  }
+  .hex::after {
+    content: "\000042";
+  }
+  .newline::before {
+    content: "x\A y";
+  }
+  .alternative::before {
+    content: "visible" / "alternative";
+  }
+  .attribute::before {
+    content: attr(data-label);
+  }
+  .concat::before {
+    content: "a" "b";
+  }
+  .quote::before {
+    content: 'say "hi"';
+  }
+  .backslash::before {
+    content: "\\";
+  }
+  .empty-alt::before {
+    content: "visible" / "";
+  }
+  .multi-space::before {
+    content: "a" "b";
+  }
+  .uppercase-attr::before {
+    content: ATTR(data-label);
+  }
+  .unknown-function::before {
+    content: "visible" unsupported();
+  }
+</style>
+<p class="hex">base</p>
+<p class="newline">base</p>
+<p class="alternative">base</p>
+<p class="attribute" data-label="attribute text">base</p>
+<p class="concat">base</p>
+<p class="quote">base</p>
+<p class="backslash">base</p>
+<p class="empty-alt">base</p>
+<p class="multi-space">base</p>
+<p class="uppercase-attr" data-label="attribute text">base</p>
+<p class="unknown-function">base</p>

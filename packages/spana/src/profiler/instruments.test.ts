@@ -1,7 +1,10 @@
 import { describe, expect, test } from "bun:test";
+import { EventEmitter } from "node:events";
 import { uncheckedCast } from "../core/unchecked-generic.js";
+import { rejectionOf } from "../testing/rejection-of.js";
 import {
   buildXctraceExportArgs,
+  createIosProfiler,
   buildXctraceRecordArgs,
   type InstrumentsTemplate,
   parseXctraceExportXml,
@@ -102,11 +105,22 @@ describe("parseXctraceExportXml", () => {
       </table>
     </data></run></trace-toc>`;
 
-    expect(parseXctraceExportXml(xml).frames).toMatchObject({
+    const frames = parseXctraceExportXml(xml).frames;
+    expect(frames).toMatchObject({
       total: 2,
       janky: 1,
       jankPercent: 50,
       hitchTimeRatio: 0.5,
+    });
+    expect(frames?.fps).toBe(60);
+  });
+
+  test("zero-weight CPU samples keep their exact zero cost", () => {
+    const xml =
+      '<x><schema name="time-profile"/><row><weight>0</weight><backtrace><frame name="leaf"/></backtrace></row></x>';
+    expect(parseXctraceExportXml(xml).cpu).toEqual({
+      totalCpuMs: 0,
+      topFunctions: [{ functionName: "leaf", selfTimeMs: 0, hitCount: 1 }],
     });
   });
 
@@ -158,5 +172,32 @@ describe("parseXctraceExportXml", () => {
     expect(parseXctraceExportXml("<trace-toc />")).toEqual({
       warnings: ["xctrace export held no Time Profiler or hitch rows"],
     });
+  });
+});
+
+describe("Instruments profiler lifecycle", () => {
+  test("a second start rejects instead of leaking the first recorder", async () => {
+    const children: EventEmitter[] = [];
+    const profiler = createIosProfiler({
+      udid: "SIM-1",
+      attach: "MyApp",
+      spawn: () => {
+        const child = Object.assign(new EventEmitter(), {
+          stdout: new EventEmitter(),
+          kill: () => {
+            queueMicrotask(() => child.emit("exit"));
+            return true;
+          },
+        });
+        children.push(child);
+        queueMicrotask(() => child.stdout.emit("data", "Starting recording. Ctrl-C to stop."));
+        return child;
+      },
+      exec: async () => "",
+    });
+    await profiler.start();
+    expect(await rejectionOf(profiler.start())).toBe("Instruments profiler is already running");
+    expect(children).toHaveLength(1);
+    await profiler.stop();
   });
 });

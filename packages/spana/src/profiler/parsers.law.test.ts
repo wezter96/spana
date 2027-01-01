@@ -1,5 +1,6 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, jest, test } from "bun:test";
 import * as fc from "fast-check";
+import { rejectionOf } from "../testing/rejection-of.js";
 import {
   buildXctraceExportArgs,
   buildXctraceRecordArgs,
@@ -448,6 +449,66 @@ describe("profiler parser corruption boundaries", () => {
 });
 
 describe("Android profiler error-path contracts", () => {
+  test("stop before start rejects without touching adb", async () => {
+    const seen: string[] = [];
+    const profiler = createAndroidProfiler({
+      serial: "s",
+      packageName: "com.app",
+      exec: async (args) => {
+        seen.push(args.join(" "));
+        return "";
+      },
+    });
+    expect(await rejectionOf(profiler.stop())).toBe("Android profiler was not started");
+    expect(seen).toEqual([]);
+  });
+
+  test("a second start rejects instead of resetting frames and leaking perfetto", async () => {
+    const seen: string[] = [];
+    const profiler = createAndroidProfiler({
+      serial: "s",
+      packageName: "com.app",
+      perfetto: true,
+      exec: async (args) => {
+        const cmd = args.join(" ");
+        seen.push(cmd);
+        if (cmd.includes("perfetto --background")) return "123";
+        if (cmd.includes("kill -0")) throw new Error("process is gone");
+        return "Total frames rendered: 1";
+      },
+    });
+    await profiler.start();
+    expect(await rejectionOf(profiler.start())).toBe("Android profiler is already running");
+    expect(seen.filter((cmd) => cmd.includes("gfxinfo com.app reset"))).toHaveLength(1);
+    expect(seen.filter((cmd) => cmd.includes("perfetto --background"))).toHaveLength(1);
+    await profiler.stop();
+  });
+
+  test("device cleanup failure does not discard a pulled Perfetto trace", async () => {
+    const profiler = createAndroidProfiler({
+      serial: "s",
+      packageName: "com.app",
+      perfetto: true,
+      outputPath: "/tmp/local.perfetto-trace",
+      exec: async (args) => {
+        const cmd = args.join(" ");
+        if (cmd.includes("perfetto --background")) return "123";
+        if (cmd.endsWith("framestats")) return "Total frames rendered: 1";
+        if (cmd.includes("kill -0")) throw new Error("process is gone");
+        if (cmd.includes(" pull ")) return "";
+        if (cmd.includes("shell rm -f")) throw new Error("device cleanup denied");
+        return "";
+      },
+    });
+    await profiler.start();
+    const report = await profiler.stop();
+    expect(report.rawTracePath).toBe("/tmp/local.perfetto-trace");
+    expect(report.warnings).toEqual([
+      "could not remove the device Perfetto trace: Error: device cleanup denied",
+      "gfxinfo framestats were unavailable; fps comes from the summary and is 0",
+    ]);
+  });
+
   const execFor = (framestats: string, meminfo = "") => {
     return async (args: readonly string[]) => {
       const cmd = args.join(" ");
@@ -456,6 +517,102 @@ describe("Android profiler error-path contracts", () => {
       return "";
     };
   };
+
+  test("an already-expired Perfetto recorder does not wedge the profiler", async () => {
+    const profiler = createAndroidProfiler({
+      serial: "s",
+      packageName: "com.app",
+      perfetto: true,
+      outputPath: "/tmp/expired.perfetto-trace",
+      exec: async (args) => {
+        const cmd = args.join(" ");
+        if (cmd.includes("perfetto --background")) return "123";
+        if (cmd.endsWith("framestats")) return "Total frames rendered: 1";
+        if (cmd.includes("kill -TERM") || cmd.includes("kill -0")) {
+          throw new Error("No such process");
+        }
+        return "";
+      },
+    });
+    await profiler.start();
+    const report = await profiler.stop();
+    expect(report.rawTracePath).toBe("/tmp/expired.perfetto-trace");
+    await profiler.start();
+    await profiler.stop();
+  });
+
+  test("a recorder still alive after the stop wait is not pulled or deleted", async () => {
+    jest.useFakeTimers();
+    try {
+      const seen: string[] = [];
+      const profiler = createAndroidProfiler({
+        serial: "s",
+        packageName: "com.app",
+        perfetto: true,
+        outputPath: "/tmp/live.perfetto-trace",
+        exec: async (args) => {
+          const cmd = args.join(" ");
+          seen.push(cmd);
+          if (cmd.includes("perfetto --background")) return "123";
+          if (cmd.endsWith("framestats")) return "Total frames rendered: 1";
+          if (cmd.includes("kill -0")) return "";
+          return "";
+        },
+      });
+      await profiler.start();
+      const stopping = profiler.stop();
+      for (let elapsed = 0; elapsed < 5_000; elapsed += 100) {
+        for (let tick = 0; tick < 20; tick++) await Promise.resolve();
+        jest.advanceTimersByTime(100);
+      }
+      for (let tick = 0; tick < 20; tick++) await Promise.resolve();
+      const report = await stopping;
+      expect(report.rawTracePath).toBeUndefined();
+      expect(report.warnings).toEqual([
+        "perfetto did not exit within 5s; leaving the incomplete trace on the device",
+        "gfxinfo framestats were unavailable; fps comes from the summary and is 0",
+      ]);
+      expect(seen.some((cmd) => cmd.includes(" pull "))).toBe(false);
+      expect(seen.some((cmd) => cmd.includes("shell rm -f"))).toBe(false);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  test("a recorder exiting during the final stop wait is still collected", async () => {
+    jest.useFakeTimers();
+    try {
+      let livenessChecks = 0;
+      const profiler = createAndroidProfiler({
+        serial: "s",
+        packageName: "com.app",
+        perfetto: true,
+        outputPath: "/tmp/final-exit.perfetto-trace",
+        exec: async (args) => {
+          const cmd = args.join(" ");
+          if (cmd.includes("perfetto --background")) return "123";
+          if (cmd.endsWith("framestats")) return "Total frames rendered: 1";
+          if (cmd.includes("kill -0")) {
+            livenessChecks++;
+            if (livenessChecks <= 50) return "";
+            throw new Error("process is gone");
+          }
+          return "";
+        },
+      });
+      await profiler.start();
+      const stopping = profiler.stop();
+      for (let elapsed = 0; elapsed < 5_000; elapsed += 100) {
+        for (let tick = 0; tick < 20; tick++) await Promise.resolve();
+        jest.advanceTimersByTime(100);
+      }
+      for (let tick = 0; tick < 20; tick++) await Promise.resolve();
+      const report = await stopping;
+      expect(report.rawTracePath).toBe("/tmp/final-exit.perfetto-trace");
+    } finally {
+      jest.useRealTimers();
+    }
+  });
 
   test("missing frames and missing memory become warnings or omissions, never throw", async () => {
     const profiler = createAndroidProfiler({

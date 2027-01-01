@@ -66,16 +66,30 @@ function validateAndroidDeviceState(normalizedState: DeviceStateConfig): void {
   }
 }
 
+function serializeIOSLaunchArgument(key: string, value: unknown): string {
+  const invalid = () =>
+    new Error(
+      `iOS launch argument "${key}" must be a string, finite number, boolean, null, or JSON-serializable value`,
+    );
+  if (typeof value === "string") return value;
+  if (typeof value === "number") {
+    if (!Number.isFinite(value)) throw invalid();
+    return String(value);
+  }
+  let serialized: string | undefined;
+  try {
+    serialized = JSON.stringify(value);
+  } catch {
+    throw invalid();
+  }
+  if (typeof serialized === "string") return serialized;
+  throw invalid();
+}
+
 function appendIOSLaunchArguments(argumentsList: string[], options: LaunchOptions): void {
   if (!options.launchArguments) return;
   for (const [key, value] of Object.entries(options.launchArguments)) {
-    const serialized =
-      typeof value === "string"
-        ? value
-        : typeof value === "number" || typeof value === "boolean" || value == null
-          ? String(value)
-          : JSON.stringify(value);
-    argumentsList.push(`-${key}`, serialized);
+    argumentsList.push(`-${key}`, serializeIOSLaunchArgument(key, value));
   }
 }
 
@@ -120,8 +134,6 @@ export function deviceStateToAppiumCapabilities(
     platform === "android"
       ? resolveAndroidDeviceState(deviceState)
       : resolveIOSDeviceState(deviceState);
-  if (!hasLaunchDeviceState(normalizedState)) return {};
-
   if (platform === "android") {
     validateAndroidDeviceState(normalizedState);
   }

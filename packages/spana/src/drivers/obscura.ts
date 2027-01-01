@@ -14,6 +14,7 @@ import {
   readFileSync,
   renameSync,
   rmSync,
+  statSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -75,12 +76,20 @@ export function obscuraInstallDir(): string {
 }
 
 /** The obscura binary: Spana's installed copy first, then `obscura` on PATH. */
+function isFile(path: string): boolean {
+  try {
+    return statSync(path).isFile();
+  } catch {
+    return false;
+  }
+}
+
 export function findObscuraBinary(): string | undefined {
   const installed = join(obscuraInstallDir(), exeName("obscura"));
-  if (existsSync(installed)) return installed;
+  if (isFile(installed)) return installed;
   for (const dir of (process.env["PATH"] ?? "").split(delimiter)) {
     const candidate = dir && join(dir, exeName("obscura"));
-    if (candidate && existsSync(candidate)) return candidate;
+    if (candidate && isFile(candidate)) return candidate;
   }
   return undefined;
 }
@@ -91,12 +100,16 @@ export interface ObscuraInstallResult {
   alreadyInstalled: boolean;
 }
 
+function powerShellSingleQuoted(value: string): string {
+  return `'${value.replaceAll("'", "''")}'`;
+}
+
 function extractObscuraArchive(archiveFile: string, archivePath: string, unpacked: string): void {
   if (archiveFile.endsWith(".zip")) {
     execFileSync("powershell", [
       "-NoProfile",
       "-Command",
-      `Expand-Archive -LiteralPath '${archivePath}' -DestinationPath '${unpacked}' -Force`,
+      `Expand-Archive -LiteralPath ${powerShellSingleQuoted(archivePath)} -DestinationPath ${powerShellSingleQuoted(unpacked)} -Force`,
     ]);
     return;
   }
@@ -149,7 +162,7 @@ export async function installObscura(
   }
   const target = obscuraInstallDir();
   const exe = join(target, exeName("obscura"));
-  if (existsSync(exe)) {
+  if (isFile(exe)) {
     return { version: OBSCURA_VERSION, executablePath: exe, alreadyInstalled: true };
   }
 
@@ -207,7 +220,8 @@ function isValidObscuraRecord(
     record.host === "127.0.0.1" &&
     Number.isInteger(record.port) &&
     record.port > 0 &&
-    record.websocket_path.startsWith("/")
+    record.port <= 65_535 &&
+    /^\/\S+$/.test(record.websocket_path)
   );
 }
 
@@ -260,6 +274,14 @@ function describeObscuraFailure(
 export async function launchObscura(
   options: { launchTimeout?: number; executablePath?: string; caCertPath?: string } = {},
 ): Promise<DirectCdpBrowserHandle> {
+  if (
+    options.launchTimeout !== undefined &&
+    (!Number.isFinite(options.launchTimeout) || options.launchTimeout <= 0)
+  ) {
+    throw new TypeError(
+      `launchTimeout must be a finite positive number, got ${options.launchTimeout}`,
+    );
+  }
   const bin = options.executablePath ?? findObscuraBinary();
   if (!bin) {
     throw new Error(

@@ -240,6 +240,7 @@ async function runBeforeAllHook(params: {
         durationMs: 0,
         error: classified,
         ...ifTruthy(flow.config.tags, (v) => ({ tags: v })),
+        ...ifTruthy(flow.config.annotations, (v) => ({ annotations: v })),
       };
       pushAndNotify(result, params.results, params.options?.onResult);
     }

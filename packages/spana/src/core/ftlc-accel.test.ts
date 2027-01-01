@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { flow } from "../api/flow.js";
@@ -8,6 +8,52 @@ import { checkResultCacheWithFtlc, findFtlcBinary, runCdpBatchWithFtlc } from ".
 import { resolveCdpBrowserLaunchSpec } from "../drivers/cdp-browser-launch.js";
 import { buildInjectedCallScript, SPANA_INJECTED_RUNTIME_SCRIPT } from "../channels/dom-channel.js";
 import { computeFlowCacheKey, createFlowResultCache } from "./result-cache.js";
+
+function fakeFtlc(
+  dir: string,
+  payload: string,
+  exitCode = 0,
+  command = "cache-check",
+): { bin: string; capture: string } {
+  const bin = join(dir, "spana-ftlc");
+  const capture = join(dir, "stdin.json");
+  writeFileSync(
+    bin,
+    `#!/bin/sh
+[ "$1" = "${command}" ] && [ "$2" = "-" ] || exit 42
+cat > ${capture}
+cat <<'JSON'
+${payload}
+JSON
+exit ${exitCode}
+`,
+    "utf8",
+  );
+  chmodSync(bin, 0o755);
+  return { bin, capture };
+}
+
+function cacheManifest() {
+  return {
+    cacheDir: "/cache",
+    configDigest: "config",
+    lockfileDigest: "lock",
+    spanaVersion: "1.0.0",
+    includeKeys: true,
+    flows: [{ name: "flow", platform: "web", file: "/flow.ts" }],
+  };
+}
+
+function batchPlan() {
+  return {
+    url: "https://app.test/",
+    cdpUrls: ["ws://cdp.test"],
+    browsers: 1,
+    workers: 2,
+    runtimeScript: "runtime",
+    flows: [{ id: 0, evalExpr: "eval", stepCount: 1 }],
+  };
+}
 
 describe("ftlc-accel optional native helper", () => {
   test("returns null cleanly when binary is absent", () => {
@@ -22,6 +68,105 @@ describe("ftlc-accel optional native helper", () => {
       "/nonexistent/spana-ftlc",
     );
     expect(out).toBeNull();
+  });
+
+  test("cache-check sends the exact manifest over stdin and parses a valid payload", () => {
+    const dir = mkdtempSync(join(tmpdir(), "spana-ftlc-cache-contract-"));
+    try {
+      const payload = {
+        ok: true,
+        allHit: false,
+        hits: 1,
+        misses: 1,
+        total: 2,
+        uniqueFiles: 2,
+        elapsedMs: 0.5,
+        hitIndices: [0],
+        missIndices: [1],
+        keys: ["hit", "miss"],
+      };
+      const { bin, capture } = fakeFtlc(dir, JSON.stringify(payload));
+      const manifest = cacheManifest();
+      expect(checkResultCacheWithFtlc(manifest, bin)).toEqual(payload);
+      expect(JSON.parse(readFileSync(capture, "utf8"))).toEqual(manifest);
+
+      const minimal = fakeFtlc(dir, JSON.stringify({ ok: true, hits: 0 }));
+      expect(checkResultCacheWithFtlc(manifest, minimal.bin)).toEqual({ ok: true, hits: 0 });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test.each([
+    ["invalid json", "not json", 0],
+    ["native failure", JSON.stringify({ ok: true, hits: 0 }), 1],
+    ["negative count", JSON.stringify({ ok: true, hits: -1 }), 0],
+    ["fractional count", JSON.stringify({ ok: true, misses: 0.5 }), 0],
+    ["negative hit index", JSON.stringify({ ok: true, hitIndices: [-1] }), 0],
+    ["mixed hit indices", JSON.stringify({ ok: true, hitIndices: [0, -1] }), 0],
+    ["fractional miss index", JSON.stringify({ ok: true, missIndices: [0.5] }), 0],
+    ["mixed miss indices", JSON.stringify({ ok: true, missIndices: [0, 0.5] }), 0],
+    ["negative elapsed time", JSON.stringify({ ok: true, elapsedMs: -0.1 }), 0],
+  ])("cache-check rejects malformed helper output: %s", (_name, payload, exitCode) => {
+    const dir = mkdtempSync(join(tmpdir(), "spana-ftlc-cache-invalid-"));
+    try {
+      const { bin } = fakeFtlc(dir, payload, exitCode);
+      expect(checkResultCacheWithFtlc(cacheManifest(), bin)).toBeNull();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("cdp-batch sends the exact plan and accepts failed tests despite exit status 1", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "spana-ftlc-batch-contract-"));
+    try {
+      const payload = {
+        ok: false,
+        passed: 0,
+        failed: 1,
+        totalFlows: 1,
+        totalSteps: 1,
+        browsers: 1,
+        workers: 2,
+        launchMs: 1.5,
+        runMs: 2.5,
+        wallMs: 4,
+        firstError: "Expected ready",
+        results: [{ id: 0, ok: false, durationMs: 0, steps: 1, error: "Expected ready" }],
+      };
+      const { bin, capture } = fakeFtlc(dir, JSON.stringify(payload), 1, "cdp-batch");
+      const plan = batchPlan();
+      expect(await runCdpBatchWithFtlc(plan, bin)).toEqual(payload);
+      expect(JSON.parse(readFileSync(capture, "utf8"))).toEqual(plan);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test.each([
+    ["fatal protocol error", { ok: false, error: "invalid plan json" }],
+    [
+      "negative outcome duration",
+      { ok: true, results: [{ id: 0, ok: true, durationMs: -1, steps: 1, error: "" }] },
+    ],
+    [
+      "fractional outcome steps",
+      { ok: true, results: [{ id: 0, ok: true, durationMs: 1, steps: 0.5, error: "" }] },
+    ],
+    [
+      "negative outcome id",
+      { ok: true, results: [{ id: -1, ok: true, durationMs: 1, steps: 1, error: "" }] },
+    ],
+    ["negative passed count", { ok: true, passed: -1, results: [] }],
+    ["negative wall time", { ok: true, wallMs: -0.1, results: [] }],
+  ])("cdp-batch rejects malformed helper output: %s", async (_name, payload) => {
+    const dir = mkdtempSync(join(tmpdir(), "spana-ftlc-batch-invalid-"));
+    try {
+      const { bin } = fakeFtlc(dir, JSON.stringify(payload), 0, "cdp-batch");
+      expect(await runCdpBatchWithFtlc(batchPlan(), bin)).toBeNull();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   test("flow.batch and flowMatrix.batch attach static compiledPlan metadata", () => {

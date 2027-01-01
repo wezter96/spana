@@ -113,11 +113,10 @@ export function selectWebKitTarget(
   if (attachable.length === 0) return undefined;
 
   if (bundleId) {
+    const exactBundle = attachable.find((t) => t.appId === bundleId);
+    if (exactBundle) return exactBundle;
     const byBundle = attachable.find(
-      (t) =>
-        t.appId === bundleId ||
-        (t.url ?? "").includes(bundleId) ||
-        (t.title ?? "").includes(bundleId),
+      (t) => (t.url ?? "").includes(bundleId) || (t.title ?? "").includes(bundleId),
     );
     if (byBundle) return byBundle;
   }
@@ -376,6 +375,11 @@ export class WebKitInspectorChannel implements DomChannel {
       const timer = setTimeout(() => {
         if (settled) return;
         settled = true;
+        try {
+          ws.close();
+        } catch {
+          /* best effort */
+        }
         reject(
           new Error(`WebKit Inspector connection to ${wsUrl} timed out after ${this.timeoutMs}ms`),
         );
@@ -447,7 +451,13 @@ export class WebKitInspectorChannel implements DomChannel {
         reject,
         timer,
       });
-      ws.send(JSON.stringify({ id, method, params }));
+      try {
+        ws.send(JSON.stringify({ id, method, params }));
+      } catch (error) {
+        clearTimeout(timer);
+        this.pending.delete(id);
+        reject(error);
+      }
     });
   }
 

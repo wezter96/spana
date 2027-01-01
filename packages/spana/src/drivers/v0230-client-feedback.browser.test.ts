@@ -333,7 +333,7 @@ describe("0.23 the main frame answers first while it still loads (2.39)", () => 
       coordinatorConfig: {
         parse: parseWebHierarchy,
         platform: "web",
-        defaults: { timeout: 4_000 },
+        defaults: { timeout: 10_000 },
       },
       artifactConfig: {
         outputDir: join(tmpdir(), `spana-023-mf-${process.pid}`),

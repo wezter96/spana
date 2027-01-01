@@ -1,5 +1,6 @@
 import { describe, it, expect } from "bun:test";
 import { flattenTree, getElementByPath, elementsAtPoint, searchElements } from "./element-tree.js";
+import { uncheckedCast } from "../../core/unchecked-generic.js";
 import type { Element } from "../../schemas/element.js";
 
 function makeElement(overrides: Partial<Element> & { bounds: Element["bounds"] }): Element {
@@ -33,6 +34,53 @@ const tree: Element = makeElement({
 });
 
 describe("flattenTree", () => {
+  it("flattens deep trees without recursive stack growth", () => {
+    const root = makeElement({ bounds: { x: 0, y: 0, width: 1, height: 1 } });
+    let parent = root;
+    for (let i = 0; i < 5000; i++) {
+      const child = makeElement({ bounds: { x: 0, y: 0, width: 1, height: 1 } });
+      uncheckedCast<{ children?: Element[] }>(parent).children = [child];
+      parent = child;
+    }
+    const flat = flattenTree(root);
+    expect(flat).toHaveLength(5001);
+    expect(flat.at(-1)?.depth).toBe(5000);
+    expect(flat.at(-1)?.path).toHaveLength(5000);
+  });
+
+  it("rejects direct and indirect cyclic trees instead of overflowing the stack", () => {
+    const root = makeElement({ bounds: { x: 0, y: 0, width: 1, height: 1 } });
+    uncheckedCast<{ children?: Element[] }>(root).children = [root];
+    expect(() => flattenTree(root)).toThrow("cycle");
+
+    const indirect = makeElement({ bounds: { x: 0, y: 0, width: 1, height: 1 } });
+    const child = makeElement({ bounds: { x: 0, y: 0, width: 1, height: 1 } });
+    uncheckedCast<{ children?: Element[] }>(indirect).children = [child];
+    uncheckedCast<{ children?: Element[] }>(child).children = [indirect];
+    expect(() => flattenTree(indirect)).toThrow("cycle");
+  });
+
+  it("skips sparse child slots without dropping later siblings", () => {
+    const first = makeElement({ bounds: { x: 0, y: 0, width: 1, height: 1 } });
+    const second = makeElement({ bounds: { x: 0, y: 0, width: 1, height: 1 } });
+    const children: Element[] = [];
+    children[0] = first;
+    children[2] = second;
+    const root = makeElement({ bounds: { x: 0, y: 0, width: 1, height: 1 }, children });
+    expect(flattenTree(root).map(({ path }) => path)).toEqual([[], [0], [2]]);
+  });
+
+  it("allows a shared subtree when it is not cyclic", () => {
+    const shared = makeElement({ bounds: { x: 0, y: 0, width: 1, height: 1 } });
+    const root = makeElement({
+      bounds: { x: 0, y: 0, width: 1, height: 1 },
+      children: [shared, shared],
+    });
+    const flat = flattenTree(root);
+    expect(flat).toHaveLength(3);
+    expect(flat.map(({ path }) => path)).toEqual([[], [0], [1]]);
+  });
+
   it("returns all elements with correct depth and path", () => {
     const flat = flattenTree(tree);
     expect(flat).toHaveLength(4);
@@ -81,6 +129,25 @@ describe("elementsAtPoint", () => {
     expect(results[2]?.element.elementType).toBe("FrameLayout");
   });
 
+  it("includes exact left, right, top, and bottom bounds edges", () => {
+    const edgeTree = makeElement({
+      elementType: "edge",
+      bounds: { x: 10, y: 20, width: 10, height: 10 },
+    });
+    for (const [x, y] of [
+      [10, 25],
+      [20, 25],
+      [15, 20],
+      [15, 30],
+    ] as const) {
+      expect(elementsAtPoint(edgeTree, x, y)).toHaveLength(1);
+    }
+    expect(elementsAtPoint(edgeTree, 9, 25)).toHaveLength(0);
+    expect(elementsAtPoint(edgeTree, 21, 25)).toHaveLength(0);
+    expect(elementsAtPoint(edgeTree, 15, 19)).toHaveLength(0);
+    expect(elementsAtPoint(edgeTree, 15, 31)).toHaveLength(0);
+  });
+
   it("returns empty for a point outside all bounds", () => {
     const results = elementsAtPoint(tree, 999, 999);
     expect(results).toHaveLength(0);
@@ -117,6 +184,11 @@ describe("searchElements", () => {
     const results = searchElements(tree, "textview");
     expect(results).toHaveLength(1);
     expect(results[0]?.element.elementType).toBe("TextView");
+  });
+
+  it("ignores elements without searchable fields", () => {
+    const sparse = makeElement({ bounds: { x: 0, y: 0, width: 1, height: 1 } });
+    expect(searchElements(sparse, "anything")).toHaveLength(0);
   });
 
   it("returns empty for no match", () => {

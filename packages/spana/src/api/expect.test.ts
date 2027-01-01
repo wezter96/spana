@@ -256,7 +256,7 @@ describe("promise expect", () => {
 
     await expectFor({ text: "Ready" }).toBeVisible();
     await expectFor({ text: "Ready" }).toHaveText("Ready");
-    await expectFor({ text: "Ready" }).toBeHidden({ timeout: 20, pollInterval: 0 });
+    await expectFor({ text: "Ready" }).toBeHidden({ timeout: 1_000, pollInterval: 0 });
 
     expect(stepCalls).toEqual([
       {

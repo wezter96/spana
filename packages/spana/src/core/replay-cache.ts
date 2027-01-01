@@ -412,14 +412,17 @@ export class ProviderUnavailableError extends Error {
 }
 
 function isProviderUnavailable(error: unknown): boolean {
-  if (error instanceof ProviderUnavailableError) return true;
-  if (error instanceof AggregateError) return error.errors.some(isProviderUnavailable);
-  return (
-    error instanceof Error &&
-    error.cause !== undefined &&
-    error.cause !== error &&
-    isProviderUnavailable(error.cause)
-  );
+  const pending: unknown[] = [error];
+  const seen = new Set<unknown>();
+  while (pending.length > 0) {
+    const current = pending.pop();
+    if (seen.has(current)) continue;
+    seen.add(current);
+    if (current instanceof ProviderUnavailableError) return true;
+    if (current instanceof AggregateError) pending.push(...current.errors);
+    if (current instanceof Error && current.cause !== undefined) pending.push(current.cause);
+  }
+  return false;
 }
 
 export class ReplaySession {
@@ -439,6 +442,7 @@ export class ReplaySession {
     wasExisting: boolean;
   }> = [];
   private replayedKeys: Array<{ key: string; outcomeIndex: number }> = [];
+  private handoffKeys: Array<{ key: string; outcomeIndex: number }> = [];
   private outcomes: ReplayStepOutcome[] = [];
 
   private readonly signal: AbortSignal | undefined;
@@ -565,16 +569,18 @@ export class ReplaySession {
       ...ifDefined(handoffReason, (value) => ({ handoffReason: value })),
     });
 
+    const cacheable = result.cacheable !== false && result.actions.every(isRecordedAction);
     const outcome: ReplayStepOutcome = {
       goal,
       key,
       status: wasExisting ? "handed-off" : this.mode === "read-write" ? "missed" : "live",
-      writeStatus: this.mode === "off" || result.cacheable === false ? "skipped" : "unconfirmed",
+      writeStatus: this.mode === "off" || !cacheable ? "skipped" : "unconfirmed",
       actionCount: result.actions.length,
     };
     const idx = this.outcomes.push(outcome) - 1;
+    if (wasExisting) this.handoffKeys.push({ key, outcomeIndex: idx });
 
-    if (before && result.cacheable !== false && result.actions.length > 0) {
+    if (before && cacheable && result.actions.length > 0) {
       const completedAt = performance.now();
       const after = await readReplayState(this.app, normalize);
       this.pendingWrites.push({
@@ -629,6 +635,7 @@ export class ReplaySession {
       saved += 1;
     }
     this.pendingWrites = [];
+    this.handoffKeys = [];
     return saved;
   }
 
@@ -650,6 +657,9 @@ export class ReplaySession {
       for (const replayed of this.replayedKeys) {
         if (this.evictEntry(replayed.key, replayed.outcomeIndex)) evicted += 1;
       }
+      for (const handoff of this.handoffKeys) {
+        if (this.evictEntry(handoff.key, handoff.outcomeIndex)) evicted += 1;
+      }
       for (const pending of this.pendingWrites) {
         if (pending.wasExisting && this.evictEntry(pending.entry.key, pending.outcomeIndex)) {
           evicted += 1;
@@ -663,6 +673,7 @@ export class ReplaySession {
   discardPending(): void {
     this.pendingWrites = [];
     this.replayedKeys = [];
+    this.handoffKeys = [];
   }
 
   getOutcomes(): ReplayStepOutcome[] {

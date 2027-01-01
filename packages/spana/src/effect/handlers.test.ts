@@ -320,6 +320,81 @@ describe("spana-test/effect route handlers", () => {
     expect(texts).toEqual(['{"ok":true}', { ok: true }]);
   });
 
+  test("regex matchers use their exact stringification in reported failures", async () => {
+    const fake = handlerDriver();
+    const outcome = await run(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const registration = yield* Spana.route(/api/, () => Effect.fail("regex boom"));
+          yield* send(fake, "api");
+          return yield* Effect.flip(registration.failures);
+        }),
+      ),
+      fake.driver,
+    );
+
+    expect(outcome.matcher).toBe("/api/");
+    expect(outcome.message).toBe("Route handler for /api/ failed: regex boom");
+  });
+
+  test("missing response body methods fail explicitly", async () => {
+    const fake = handlerDriver();
+    const seen: string[] = [];
+    await run(
+      Effect.scoped(
+        Effect.gen(function* () {
+          yield* Spana.route("api", (req) =>
+            Effect.gen(function* () {
+              const response = yield* req.fetch();
+              const textMessage = yield* Effect.match(response.text, {
+                onFailure: (error) => error.message,
+                onSuccess: () => "unexpected text success",
+              });
+              const jsonMessage = yield* Effect.match(response.json, {
+                onFailure: (error) => error.message,
+                onSuccess: () => "unexpected json success",
+              });
+              seen.push(textMessage, jsonMessage);
+              yield* req.continue();
+            }),
+          );
+          yield* send(fake, "api", {
+            response: {
+              url: "https://app.test/empty",
+              status: 204,
+              statusText: "No Content",
+              headers: {},
+            },
+          });
+        }),
+      ),
+      fake.driver,
+    );
+
+    expect(seen).toEqual(["Response body unavailable", "Response body unavailable"]);
+  });
+
+  test("route requires both registration and removal support", async () => {
+    const fake = handlerDriver();
+    const { unroute: _unroute, ...withoutRemoval } = fake.driver;
+    const missingRemoval = await run(
+      Effect.flip(Effect.scoped(Spana.route("x", () => Effect.void))),
+      withoutRemoval,
+    );
+    expect(missingRemoval.message).toBe(
+      "route() is not supported on web with the current driver (web only)",
+    );
+
+    const { route: _route, ...withoutRegistration } = fake.driver;
+    const missingRegistration = await run(
+      Effect.flip(Effect.scoped(Spana.route("x", () => Effect.void))),
+      withoutRegistration,
+    );
+    expect(missingRegistration.message).toBe(
+      "route() is not supported on web with the current driver (web only)",
+    );
+  });
+
   test("typed failures, throws, defects and rejections resolve the request and report the cause", async () => {
     const original = new Error("boom");
     const handlers: ((req: Spana.RouteRequest) => Effect.Effect<void, unknown>)[] = [
@@ -546,12 +621,88 @@ describe("spana-test/effect route handlers", () => {
     );
     expect(max).toBe(2);
     await Promise.all(
-      [{ concurrency: 0 }, { concurrency: 1.5 }, { timeoutMs: Infinity }].map(async (options) => {
+      [
+        { options: { concurrency: 0 }, expected: "concurrency must be a positive integer, got 0" },
+        {
+          options: { concurrency: -1 },
+          expected: "concurrency must be a positive integer, got -1",
+        },
+        {
+          options: { concurrency: 1.5 },
+          expected: "concurrency must be a positive integer, got 1.5",
+        },
+        {
+          options: { concurrency: Number.MAX_SAFE_INTEGER + 1 },
+          expected: "concurrency must be a positive integer, got 9007199254740992",
+        },
+        {
+          options: { timeoutMs: 0 },
+          expected: "timeoutMs must be a positive finite number, got 0",
+        },
+        {
+          options: { timeoutMs: -1 },
+          expected: "timeoutMs must be a positive finite number, got -1",
+        },
+        {
+          options: { timeoutMs: Number.NaN },
+          expected: "timeoutMs must be a positive finite number, got NaN",
+        },
+        {
+          options: { timeoutMs: Infinity },
+          expected: "timeoutMs must be a positive finite number, got Infinity",
+        },
+      ].map(async ({ options, expected }) => {
         const exit = await runEffectPromiseExit(
           withDriver(fake.driver)(Effect.scoped(Spana.route("api", () => Effect.void, options))),
         );
-        expect(Exit.isFailure(exit) && String(exit.cause)).toContain("RangeError");
+        expect(Exit.isFailure(exit) && String(exit.cause)).toContain(expected);
       }),
+    );
+  });
+
+  test("route method rejections are wrapped with the failing command and original cause", async () => {
+    const fake = handlerDriver();
+    const outcome = await run(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const registration = yield* Spana.route("api", (req) => req.continue());
+          const raw = fake.lastRegistered();
+          if (!raw) return yield* Effect.die(new Error("route was not registered"));
+          yield* Effect.promise(async () => {
+            await raw({
+              request: () => ({
+                url: "https://app.test/api",
+                method: "POST",
+                headers: {},
+                resourceType: "fetch",
+                postData: () => null,
+                postDataJSON: () => null,
+              }),
+              continue: () => Promise.reject("raw string failure"),
+              fallback: async () => undefined,
+              abort: async () => undefined,
+              fulfill: async () => undefined,
+              fetch: async () => ({
+                url: "https://app.test/api",
+                status: 500,
+                statusText: "error",
+                headers: {},
+              }),
+            });
+          });
+          return yield* Effect.flip(registration.failures);
+        }),
+      ),
+      fake.driver,
+    );
+
+    expect(outcome.message).toBe(
+      "Route handler for api failed: route.continue failed: raw string failure",
+    );
+    expect(outcome.method).toBe("POST");
+    expect(outcome.cause).toBeInstanceOf(DriverError);
+    expect(uncheckedCast<{ message: string; cause: unknown }>(outcome.cause).cause).toBe(
+      "raw string failure",
     );
   });
 
@@ -672,6 +823,30 @@ describe("spana-test/effect dialog handlers", () => {
     expect(outcome.second).toBe("onDialog(): this session already has a scoped dialog handler");
     expect(outcome.reused).toBe("ok");
     expect(fake.dialogSets).toEqual(["handler", "null", "handler", "null"]);
+  });
+
+  test("concurrent first registrations claim the dialog slot exactly once", async () => {
+    const fake = handlerDriver();
+    const outcomes = await run(
+      Effect.gen(function* () {
+        const scope = yield* Scope.make();
+        const attempts = Array.from({ length: 2 }, () =>
+          Effect.exit(Scope.provide(scope)(Spana.onDialog(noopDialogHandler))),
+        );
+        const exits = yield* Effect.all(attempts, { concurrency: 2 });
+        yield* Scope.close(scope, Exit.void);
+        return exits;
+      }).pipe(Effect.provideService(References.MaxOpsBeforeYield, 1)),
+      fake.driver,
+    );
+
+    expect(outcomes.filter(Exit.isSuccess)).toHaveLength(1);
+    const failures = outcomes.filter(Exit.isFailure);
+    expect(failures).toHaveLength(1);
+    expect(String(failures[0]?.cause)).toContain(
+      "onDialog(): this session already has a scoped dialog handler",
+    );
+    expect(fake.dialogSets).toEqual(["handler", "null"]);
   });
 
   test("a failed dialog registration resets the handler and frees the slot", async () => {

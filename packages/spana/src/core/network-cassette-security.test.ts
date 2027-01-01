@@ -171,6 +171,7 @@ test("corrupt cassette entry counts and statuses do not replay", async () => {
         entries: [
           { key: `GET ${url} `, n: -1, status: 200, headers: {}, body: "negative" },
           { key: `GET ${url} `, n: 0, status: 99, headers: {}, body: "bad-status" },
+          { key: `GET ${url} `, n: 0, status: 1000, headers: {}, body: "too-high" },
         ],
       }),
     );

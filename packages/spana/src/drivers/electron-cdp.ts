@@ -119,11 +119,36 @@ async function waitForFirstElectronPage(
   return waitForFirstElectronPage(endpoint, child, deadline, fetchFn);
 }
 
+function validateElectronCdpPort(port: number | undefined): void {
+  if (port === undefined) return;
+  if (!Number.isSafeInteger(port) || port < 0 || port > 65_535) {
+    throw new RangeError(`cdpPort must be a safe integer between 0 and 65535, got ${port}`);
+  }
+}
+
+function electronDevToolsHost(wsUrl: string): string {
+  const parsed = URL.parse(wsUrl);
+  const port = parsed?.port ? Number(parsed.port) : undefined;
+  if (
+    !parsed ||
+    parsed.protocol !== "ws:" ||
+    parsed.username ||
+    parsed.password ||
+    !["127.0.0.1", "[::1]", "localhost"].includes(parsed.hostname) ||
+    (port !== undefined && (!Number.isSafeInteger(port) || port <= 0 || port > 65_535)) ||
+    !parsed.pathname.startsWith("/devtools/")
+  ) {
+    throw new Error(`Electron reported an invalid local DevTools websocket URL: ${wsUrl}`);
+  }
+  return parsed.host;
+}
+
 /** Start Electron with remote debugging and wait until it has a page (its first window). */
 export async function launchElectronForCdp(
   options: ElectronDriverOptions,
   fetchFn: typeof fetch = fetch,
 ): Promise<ElectronCdpProcess> {
+  validateElectronCdpPort(options.cdpPort);
   const cwd = options.cwd ?? process.cwd();
   const exe = options.executablePath ?? resolveElectronExecutable(cwd);
   if (!exe) {
@@ -157,7 +182,7 @@ export async function launchElectronForCdp(
 
   try {
     const wsUrl = await waitForDevToolsWsUrl(child);
-    const endpoint = `http://${new URL(wsUrl).host}`;
+    const endpoint = `http://${electronDevToolsHost(wsUrl)}`;
     // The first BrowserWindow shows up as a "page" target shortly after start.
     await waitForFirstElectronPage(endpoint, child, Date.now() + LAUNCH_TIMEOUT_MS, fetchFn);
     child.stderr?.resume();
@@ -170,6 +195,7 @@ export async function launchElectronForCdp(
 
 export function resolveElectronAttachUrl(options: ElectronDriverOptions): string | undefined {
   if (options.cdpUrl) return options.cdpUrl;
+  validateElectronCdpPort(options.cdpPort);
   if (options.cdpPort && !options.entry && !options.executablePath) {
     return `http://127.0.0.1:${options.cdpPort}`;
   }
@@ -200,7 +226,10 @@ function runProcessCleanup(fn: () => Promise<void>): Effect.Effect<void> {
 export const makeElectronCdpDriver = Effect.fn("Spana.makeElectronCdpDriver")(function* (
   options: ElectronDriverOptions,
 ): Effect.fn.Return<RawDriverService, DriverError> {
-  const attachUrl = resolveElectronAttachUrl(options);
+  const attachUrl = yield* Effect.try({
+    try: () => resolveElectronAttachUrl(options),
+    catch: (e) => new DriverError({ message: formatError(e) }),
+  });
   const warmScope =
     options.warmAppScope ?? `electron:${options.entry ?? options.executablePath ?? "default"}`;
   let warmAttachedUrl: string | undefined;

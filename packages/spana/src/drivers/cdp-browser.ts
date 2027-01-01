@@ -2004,7 +2004,10 @@ export const makeLightweightCdpDriver = Effect.fn("Spana.makeLightweightCdpDrive
   ) => {
     if (warmList && activeSlot && sid === activeSlot.sessionId) {
       const origin = parseHttpOrigin(frame?.url);
-      if (origin) currentTopOrigin = origin;
+      if (origin) {
+        currentTopOrigin = origin;
+        warmList.observeFlowOrigin(origin);
+      }
     }
     const isMainSession = !activeSlot || !sid || sid === activeSlot.sessionId;
     if (isMainSession && typeof frame?.id === "string") {

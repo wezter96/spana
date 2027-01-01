@@ -63,6 +63,7 @@ function asJsonString(value: Schema.Json | undefined): string | undefined {
 interface HierarchyIdentifiers {
   testIDs: string[];
   texts: string[];
+  accessibilityLabels: string[];
 }
 
 interface StepPair {
@@ -123,25 +124,30 @@ function levenshtein(a: string, b: string): number {
 function extractIdentifiers(hierarchyJson: string): HierarchyIdentifiers {
   const testIDs: string[] = [];
   const texts: string[] = [];
+  const accessibilityLabels: string[] = [];
 
   const parsed = Schema.decodeOption(JsonFromString)(hierarchyJson);
-  if (Option.isNone(parsed)) return { testIDs, texts };
+  if (Option.isNone(parsed)) return { testIDs, texts, accessibilityLabels };
 
   const queue: Schema.Json[] = [parsed.value];
   while (queue.length > 0) {
     const node = queue.pop();
     if (!isJsonObject(node)) continue;
-    const testID = asJsonString(node["testID"]);
-    if (testID) testIDs.push(testID);
-    const text = asJsonString(node["text"]);
-    if (text) texts.push(text);
+    if (node["visible"] !== false) {
+      const testID = asJsonString(node["testID"]) ?? asJsonString(node["id"]);
+      if (testID) testIDs.push(testID);
+      const text = asJsonString(node["text"]);
+      if (text) texts.push(text);
+      const accessibilityLabel = asJsonString(node["accessibilityLabel"]);
+      if (accessibilityLabel) accessibilityLabels.push(accessibilityLabel);
+    }
     const children = node["children"];
     if (Array.isArray(children)) {
       for (const child of children) queue.push(child);
     }
   }
 
-  return { testIDs, texts };
+  return { testIDs, texts, accessibilityLabels };
 }
 
 /**
@@ -149,6 +155,7 @@ function extractIdentifiers(hierarchyJson: string): HierarchyIdentifiers {
  * Returns up to 5 matches ranked by relevance.
  */
 interface NearbySearch {
+  readonly exact: string;
   readonly target: string;
   readonly candidates: readonly string[];
 }
@@ -159,30 +166,44 @@ function resolveNearbySearch(
 ): NearbySearch | undefined {
   if (typeof attempted === "string") {
     return {
+      exact: attempted,
       target: attempted.toLowerCase(),
       candidates: [...identifiers.testIDs, ...identifiers.texts],
     };
   }
   if (!isRecord(attempted)) return undefined;
   if (typeof attempted.testID === "string") {
-    return { target: attempted.testID.toLowerCase(), candidates: identifiers.testIDs };
+    return {
+      exact: attempted.testID,
+      target: attempted.testID.toLowerCase(),
+      candidates: identifiers.testIDs,
+    };
   }
   if (typeof attempted.text === "string") {
-    return { target: attempted.text.toLowerCase(), candidates: identifiers.texts };
+    return {
+      exact: attempted.text,
+      target: attempted.text.toLowerCase(),
+      candidates: identifiers.texts,
+    };
   }
   if (typeof attempted.accessibilityLabel === "string") {
     return {
+      exact: attempted.accessibilityLabel,
       target: attempted.accessibilityLabel.toLowerCase(),
-      candidates: [...identifiers.testIDs, ...identifiers.texts],
+      candidates: identifiers.accessibilityLabels,
     };
   }
   return undefined;
 }
 
-function rankNearbyCandidates(target: string, candidates: readonly string[]): string[] {
+function rankNearbyCandidates(
+  exact: string,
+  target: string,
+  candidates: readonly string[],
+): string[] {
   const scored: Array<{ value: string; score: number }> = [];
   for (const c of candidates) {
-    if (c === target) continue;
+    if (c === exact) continue;
     const cl = c.toLowerCase();
     const substringMatch = cl.includes(target) || target.includes(cl);
     const score = substringMatch ? 0 : levenshtein(target, cl);
@@ -208,7 +229,7 @@ export function findNearbySelectors(
   if (!hierarchyJson) return [];
   const search = resolveNearbySearch(attempted, extractIdentifiers(hierarchyJson));
   if (!search) return [];
-  return rankNearbyCandidates(search.target, search.candidates);
+  return rankNearbyCandidates(search.exact, search.target, search.candidates);
 }
 
 /**
@@ -344,6 +365,7 @@ function parseConsoleLogDiagnostics(consolePath: string): ConsoleLogDiagnostics 
 }
 
 function formatJsErrorEntry(entry: Schema.Json): string | undefined {
+  if (typeof entry === "string") return entry;
   if (isJsonObject(entry)) {
     const msg = asJsonString(entry["message"]) ?? asJsonString(entry["text"]);
     if (msg) return msg;

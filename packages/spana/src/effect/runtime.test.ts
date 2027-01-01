@@ -32,6 +32,12 @@ describe("runEffectPromise boundary helpers", () => {
 });
 
 describe("handler context references", () => {
+  test("uses stable unique context keys", () => {
+    expect(InHandler.key).toBe("spana-test/effect/InHandler");
+    expect(HandlerFailures.key).toBe("spana-test/effect/HandlerFailures");
+    expect(InHandler.key).not.toBe(HandlerFailures.key);
+  });
+
   test("InHandler defaults false and uses exact provided values", async () => {
     expect(await runEffectPromise(InHandler)).toBe(false);
     expect(await runEffectPromise(InHandler.pipe(Effect.provideService(InHandler, true)))).toBe(

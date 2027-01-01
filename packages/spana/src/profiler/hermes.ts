@@ -48,13 +48,45 @@ async function connectCdp(wsUrl: string): Promise<CdpConnection> {
   const pending = new Map<number, PendingCall>();
   let nextId = 1;
   await new Promise<void>((resolve, reject) => {
-    ws.addEventListener("open", () => resolve(), { once: true });
-    ws.addEventListener("error", () => reject(new Error(`Could not connect to ${wsUrl}`)), {
+    let settled = false;
+    const fail = (error: Error) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      reject(error);
+    };
+    const timer = setTimeout(() => {
+      try {
+        ws.close();
+      } catch {
+        /* best effort */
+      }
+      fail(new Error(`Could not connect to ${wsUrl}: timed out after ${REQUEST_TIMEOUT_MS} ms`));
+    }, REQUEST_TIMEOUT_MS);
+    ws.addEventListener(
+      "open",
+      () => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        resolve();
+      },
+      { once: true },
+    );
+    ws.addEventListener("error", () => fail(new Error(`Could not connect to ${wsUrl}`)), {
+      once: true,
+    });
+    ws.addEventListener("close", () => fail(new Error(`Could not connect to ${wsUrl}`)), {
       once: true,
     });
   });
   ws.addEventListener("message", (event) => {
-    const msg: unknown = JSON.parse(String(event.data));
+    let msg: unknown;
+    try {
+      msg = JSON.parse(String(event.data));
+    } catch {
+      return;
+    }
     if (!isRecord(msg)) return;
     const id = asOptNumber(msg["id"]);
     const call = id === undefined ? undefined : pending.get(id);
@@ -86,7 +118,13 @@ async function connectCdp(wsUrl: string): Promise<CdpConnection> {
             reject(error);
           },
         });
-        ws.send(JSON.stringify({ id, method, params }));
+        try {
+          ws.send(JSON.stringify({ id, method, params }));
+        } catch (error) {
+          clearTimeout(timer);
+          pending.delete(id);
+          reject(error);
+        }
       }),
     close: () => ws.close(),
   };
@@ -152,6 +190,14 @@ export interface HermesProfilerOptions {
 
 /** CPU (and heap, when Hermes reports it) profiler over the Hermes inspector. */
 export function createHermesProfiler(options: HermesProfilerOptions = {}): Profiler {
+  if (
+    options.topFunctions !== undefined &&
+    (!Number.isSafeInteger(options.topFunctions) || options.topFunctions < 0)
+  ) {
+    throw new RangeError(
+      `topFunctions must be a non-negative safe integer, got ${String(options.topFunctions)}`,
+    );
+  }
   let conn: CdpConnection | undefined;
   let startedAtMs = 0;
   return {
@@ -186,7 +232,7 @@ export function createHermesProfiler(options: HermesProfilerOptions = {}): Profi
         try {
           const heap = await c.send("Runtime.getHeapUsage");
           const used = isRecord(heap) ? asOptNumber(heap["usedSize"]) : undefined;
-          if (used !== undefined) jsHeapMb = round2(used / 1024 / 1024);
+          if (used !== undefined && used >= 0) jsHeapMb = round2(used / 1024 / 1024);
         } catch (error) {
           warnings.push(`Runtime.getHeapUsage failed: ${String(error)}`);
         }
@@ -316,14 +362,13 @@ function parseSnapshot(value: unknown): IdleSnapshot {
   const raw: unknown = typeof value === "string" ? JSON.parse(value) : value;
   if (!isRecord(raw)) throw new Error(`Unexpected idle monitor result: ${String(value)}`);
   const n = (key: string) => {
-    if (!(key in raw)) return 0;
-    const count = asOptNumber(raw[key]);
-    if (count === undefined || !Number.isFinite(count) || count < 0) {
+    const count = Object.hasOwn(raw, key) ? asOptNumber(raw[key]) : undefined;
+    if (count === undefined || !Number.isSafeInteger(count) || count < 0) {
       throw new Error(`Unexpected idle monitor ${key}: ${String(raw[key])}`);
     }
     return count;
   };
-  const idleForMs = !("idleForMs" in raw) ? 0 : asOptNumber(raw["idleForMs"]);
+  const idleForMs = Object.hasOwn(raw, "idleForMs") ? asOptNumber(raw["idleForMs"]) : undefined;
   if (idleForMs === undefined || !Number.isFinite(idleForMs)) {
     throw new Error(`Unexpected idle monitor idleForMs: ${String(raw["idleForMs"])}`);
   }

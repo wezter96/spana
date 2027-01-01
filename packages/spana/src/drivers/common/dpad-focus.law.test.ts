@@ -57,6 +57,12 @@ describe("D-pad focus laws", () => {
       expect(chooseDpadDirection(box(0, 0), bad, 0)).toBeNull();
       expect(chooseDpadDirection(box(0, 0), 0, bad)).toBeNull();
     }
+    for (const badTolerance of [-1, Number.NaN, Number.NEGATIVE_INFINITY]) {
+      expect(chooseDpadDirection(box(0, 0), 5, 5, badTolerance)).toBeNull();
+      expect(chooseDpadDirection(box(0, 0), 100, 5, badTolerance)).toBeNull();
+    }
+    expect(chooseDpadDirection(box(0, 0), 5, 5, 0)).toBeNull();
+    expect(chooseDpadDirection(box(0, 0), 6, 5, 0)).toBe("right");
   });
 
   test("findFocusedElement is depth-first and terminates on cyclic malformed trees", () => {
@@ -286,6 +292,26 @@ describe("D-pad focus laws", () => {
     expect(found).toBe(matching);
     expect(moves).toEqual(["down"]);
 
+    const longerStates = [el({ id: "a", focused: true }), el({ id: "b", focused: true }), matching];
+    const longerMoves: DpadDirection[] = [];
+    expect(
+      await focusUntilMatch(
+        {
+          dumpTree: () =>
+            Promise.resolve(
+              longerStates.length > 1 ? (longerStates.shift() ?? matching) : matching,
+            ),
+          move: (direction) => {
+            longerMoves.push(direction);
+            return Promise.resolve();
+          },
+        },
+        "down",
+        (candidate) => candidate.id === "match",
+      ),
+    ).toBe(matching);
+    expect(longerMoves).toEqual(["down", "down"]);
+
     const stalled = el({ focused: true });
     let stallMoves = 0;
     expect(
@@ -318,13 +344,21 @@ describe("D-pad focus laws", () => {
       ),
     ).toBeNull();
     expect(zeroMoves).toBe(0);
+    let unfocusedMoves = 0;
     expect(
       await focusUntilMatch(
-        { dumpTree: () => Promise.resolve(el()), move: () => Promise.resolve() },
+        {
+          dumpTree: () => Promise.resolve(el()),
+          move: () => {
+            unfocusedMoves += 1;
+            return Promise.resolve();
+          },
+        },
         "up",
         () => false,
       ),
     ).toBeNull();
+    expect(unfocusedMoves).toBe(1);
   });
 
   test("focus signatures do not collide for delimiter-containing ids and text", async () => {

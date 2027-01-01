@@ -10,7 +10,11 @@ import { rejectionOf } from "../testing/rejection-of.js";
 import { studioRouter } from "./api.js";
 import type { StudioContext } from "./context.js";
 import { devicesRouter } from "./routers/devices.js";
-import { recordingRouter } from "./routers/recording.js";
+import {
+  executeRecordedAction,
+  recordingRouter,
+  type RecordedActionExecutionInput,
+} from "./routers/recording.js";
 
 type RpcHandler<Input, Output> = (args: {
   input: Input;
@@ -107,6 +111,246 @@ describe("recorded flow generation", () => {
     ).toBe(
       'import { flow } from "spana-test";\n\nexport default flow("Recorded flow", async ({ app, expect }) => {\n  await app.tap({ testID: "submit" });\n});',
     );
+  });
+});
+
+const ALTERNATIVE_SELECTOR = {
+  suggestedSelector: { testID: "alternative" },
+  bounds: { x: 1, y: 2, width: 3, height: 4 },
+};
+
+function fakeRecordingAgent() {
+  const events: string[] = [];
+  const agent = uncheckedCast<Record<string, unknown>>({
+    tap: async (selector: unknown) => void events.push(`tap:${JSON.stringify(selector)}`),
+    doubleTap: async (selector: unknown) =>
+      void events.push(`doubleTap:${JSON.stringify(selector)}`),
+    longPress: async (selector: unknown) =>
+      void events.push(`longPress:${JSON.stringify(selector)}`),
+    inputText: async (text: string) => void events.push(`inputText:${text}`),
+    tapXY: async (x: number, y: number) => void events.push(`tapXY:${x},${y}`),
+    longPressXY: async (x: number, y: number) => void events.push(`longPressXY:${x},${y}`),
+    scroll: async (direction: string) => void events.push(`scroll:${direction}`),
+    swipe: async (direction: string) => void events.push(`swipe:${direction}`),
+    pressKey: async (key: string) => void events.push(`pressKey:${key}`),
+    back: async () => void events.push("back"),
+    selectors: async () => [ALTERNATIVE_SELECTOR],
+  });
+  const connectCalls: string[] = [];
+  const connect = async (platform: string, _config: unknown, deviceId?: string) => {
+    connectCalls.push(`${platform}:${deviceId ?? ""}`);
+    return agent;
+  };
+  return { events, connectCalls, connect: uncheckedCast<never>(connect) };
+}
+
+function executeFake(
+  fake: ReturnType<typeof fakeRecordingAgent>,
+  input: RecordedActionExecutionInput,
+) {
+  return executeRecordedAction(input, uncheckedCast<never>({}), fake.connect);
+}
+
+describe("recording execution contracts", () => {
+  test("uses exact default action parameters and returns selector alternatives", async () => {
+    const fake = fakeRecordingAgent();
+    const result = await executeFake(fake, {
+      platform: "web",
+      deviceId: "device-1",
+      actionType: "inputText",
+      params: {},
+    });
+    expect(result).toEqual({ selectorAlternatives: [ALTERNATIVE_SELECTOR] });
+    expect(fake.connectCalls).toEqual(["web:device-1"]);
+    expect(fake.events).toEqual(["inputText:"]);
+  });
+
+  test("uses point params as the tap selector when no element selector exists", async () => {
+    const fake = fakeRecordingAgent();
+    await executeFake(fake, { platform: "web", actionType: "tap", params: { x: 25, y: 40 } });
+    expect(fake.events).toEqual(["tapXY:25,40"]);
+  });
+
+  test("prefers an explicit selector over point params", async () => {
+    const fake = fakeRecordingAgent();
+    await executeFake(fake, {
+      platform: "web",
+      actionType: "doubleTap",
+      selector: { testID: "submit" },
+      params: { x: 25, y: 40 },
+    });
+    expect(fake.events).toEqual(['doubleTap:{"testID":"submit"}']);
+  });
+
+  test("uses documented scroll, swipe, key, and back defaults", async () => {
+    const fake = fakeRecordingAgent();
+    for (const actionType of ["scroll", "swipe", "pressKey", "back"] as const) {
+      await executeFake(fake, { platform: "web", actionType, params: {} });
+    }
+    expect(fake.events).toEqual(["scroll:down", "swipe:left", "pressKey:", "back"]);
+  });
+
+  test("does not invoke pointer actions without a usable selector", async () => {
+    const fake = fakeRecordingAgent();
+    await executeFake(fake, { platform: "web", actionType: "longPress", params: {} });
+    expect(fake.events).toEqual([]);
+  });
+});
+
+describe("recording action contracts", () => {
+  test("rejects executeAction for a missing recording session before connecting", async () => {
+    const context = studioContext();
+    const execute = procedureHandler<
+      { sessionId: string; platform: "web"; actionType: "back" },
+      unknown
+    >(recordingRouter.executeAction);
+
+    const message = await rejectionOf(
+      execute({
+        input: { sessionId: "missing", platform: "web", actionType: "back" },
+        context,
+      }),
+    );
+    expect(message).toBe("Session not found: missing");
+  });
+
+  test("rejects malformed executeAction params instead of silently replacing them", async () => {
+    const context = studioContext();
+    const execute = procedureHandler<
+      {
+        sessionId: string;
+        platform: "web";
+        actionType: "inputText";
+        params: { text: number };
+      },
+      unknown
+    >(recordingRouter.executeAction);
+
+    const start = procedureHandler<{ platform: "web" }, { sessionId: string }>(
+      recordingRouter.start,
+    );
+    const { sessionId } = await start({ input: { platform: "web" }, context });
+    const message = await rejectionOf(
+      execute({
+        input: {
+          sessionId,
+          platform: "web",
+          actionType: "inputText",
+          params: { text: 1 },
+        },
+        context,
+      }),
+    );
+    expect(message).toContain("Invalid executeAction params");
+  });
+
+  test("rejects selector updates for missing sessions and actions", async () => {
+    const context = studioContext();
+    const start = procedureHandler<{ platform: "web" }, { sessionId: string }>(
+      recordingRouter.start,
+    );
+    const update = procedureHandler<
+      { sessionId: string; actionId: string; selector: { testID: string } },
+      unknown
+    >(recordingRouter.updateSelector);
+    const { sessionId } = await start({ input: { platform: "web" }, context });
+
+    expect(
+      await rejectionOf(
+        update({
+          input: { sessionId: "missing", actionId: "action", selector: { testID: "x" } },
+          context,
+        }),
+      ),
+    ).toBe("Session or action not found: missing/action");
+    expect(
+      await rejectionOf(
+        update({
+          input: { sessionId, actionId: "missing-action", selector: { testID: "x" } },
+          context,
+        }),
+      ),
+    ).toBe(`Session or action not found: ${sessionId}/missing-action`);
+  });
+
+  test("reports missing recording sessions for read, generate, and save operations", async () => {
+    const context = studioContext();
+    const getSession = procedureHandler<{ sessionId: string }, unknown>(recordingRouter.getSession);
+    const generate = procedureHandler<{ sessionId: string; flowName: string }, unknown>(
+      recordingRouter.generateCode,
+    );
+    const save = procedureHandler<{ sessionId: string; flowName: string }, unknown>(
+      recordingRouter.save,
+    );
+
+    for (const run of [
+      () => getSession({ input: { sessionId: "missing" }, context }),
+      () => generate({ input: { sessionId: "missing", flowName: "Flow" }, context }),
+      () => save({ input: { sessionId: "missing", flowName: "Flow" }, context }),
+    ]) {
+      expect(await rejectionOf(run())).toBe("Session not found: missing");
+    }
+  });
+
+  test("uses finite point params as the recorded selector when no element selector exists", async () => {
+    const context = studioContext();
+    const start = procedureHandler<{ platform: "web" }, { sessionId: string }>(
+      recordingRouter.start,
+    );
+    const addAction = procedureHandler<
+      {
+        sessionId: string;
+        action: {
+          type: "tap" | "expect.toBeVisible";
+          selectorAlternatives: [];
+          params: { x: number; y: number };
+          timestamp: number;
+        };
+      },
+      { actionId: string }
+    >(recordingRouter.addAction);
+    const getSession = procedureHandler<
+      { sessionId: string },
+      { actions: Array<{ selector?: unknown }> }
+    >(recordingRouter.getSession);
+    const generate = procedureHandler<{ sessionId: string; flowName: string }, { code: string }>(
+      recordingRouter.generateCode,
+    );
+
+    const { sessionId } = await start({ input: { platform: "web" }, context });
+    await addAction({
+      input: {
+        sessionId,
+        action: {
+          type: "tap",
+          selectorAlternatives: [],
+          params: { x: 25, y: 40 },
+          timestamp: 1,
+        },
+      },
+      context,
+    });
+
+    const session = await getSession({ input: { sessionId }, context });
+    expect(session.actions[0]?.selector).toBeUndefined();
+    const generated = await generate({ input: { sessionId, flowName: "Point tap" }, context });
+    expect(generated.code).toContain("await app.tapXY(25, 40);");
+
+    const message = await rejectionOf(
+      addAction({
+        input: {
+          sessionId,
+          action: {
+            type: "expect.toBeVisible",
+            selectorAlternatives: [],
+            params: { x: 25, y: 40 },
+            timestamp: 2,
+          },
+        },
+        context,
+      }),
+    );
+    expect(message).toBe("expectation actions require an element selector");
   });
 });
 
