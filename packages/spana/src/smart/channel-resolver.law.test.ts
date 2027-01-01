@@ -77,6 +77,15 @@ describe("WebView frame laws", () => {
     }
   });
 
+  test("equal-area ties resolve in document order", () => {
+    const a = webViewElement(0, 0, 2, 6);
+    const b = webViewElement(0, 0, 3, 4);
+    const rootAB: Element = { bounds: { x: 0, y: 0, width: 1, height: 1 }, children: [a, b] };
+    const rootBA: Element = { bounds: { x: 0, y: 0, width: 1, height: 1 }, children: [b, a] };
+    expect(findWebViewFrame(rootAB)).toEqual(a.bounds);
+    expect(findWebViewFrame(rootBA)).toEqual(b.bounds);
+  });
+
   test("selects the largest positive finite WebView independent of sibling order", () => {
     fc.assert(
       fc.property(
@@ -92,7 +101,15 @@ describe("WebView frame laws", () => {
             bounds: { x: 0, y: 0, width: 1, height: 1 },
             children: flip ? [a, b] : [b, a],
           };
-          const expected = aw * ah >= bw * bh ? a.bounds : b.bounds;
+          const first = flip ? a : b;
+          const second = flip ? b : a;
+          const expected =
+            aw * ah === bw * bh
+              ? first.bounds // stable sort: document order wins ties
+              : aw * ah > bw * bh
+                ? a.bounds
+                : b.bounds;
+          expect(second.bounds).not.toBeNull();
           expect(findWebViewFrame(root)).toEqual(expected);
         },
       ),
