@@ -5,7 +5,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 
 const PACKAGE = "spana-test";
 const IMPORT =
-  /(?:^|[\s;}])(?:import|export)\s+(type\s+)?\{([^{}]*)\}\s*from\s*["']spana-test["']/g;
+  /(?:^|[\s;}])(?:import|export)\s*(type\s*)?\{([^{}]*)\}\s*from\s*["']spana-test["']/g;
 /**
  * An `import(…)` or `require(…)` of anything but one plain string: it may name the package. A
  * comment right after the keyword counts too, as it can hide the parenthesis.
@@ -66,6 +66,34 @@ export function exportedNames(entrySource: string): ReadonlySet<string> {
   );
 }
 
+/** Resolve an importer to the smallest built entry it can use, when it uses this installed copy. */
+export function createFlowApiEntryResolver(
+  entries: ReadonlyArray<{ path: string; source: string | undefined }>,
+): (importer: string) => string | undefined {
+  const [first] = entries;
+  if (!first?.source) return () => undefined; // running from source
+  const packageDir = realpathSync(dirname(dirname(first.path)));
+  const named = entries.map(({ path, source = "" }) => ({ path, names: exportedNames(source) }));
+  return (importer: string): string | undefined => {
+    if (installedPackageDir(importer) !== packageDir) return undefined;
+    const source = readSource(importer);
+    if (source === undefined) return undefined;
+    return named.find(({ names }) => importsOnly(source, names))?.path;
+  };
+}
+
+/** Apply one resolved entry through Node's module resolution hook while preserving its other fields. */
+export function resolveNodeFlowApiSpecifier<Resolution extends { url: string }>(
+  specifier: string,
+  parentURL: string | undefined,
+  resolved: Resolution,
+  entryFor: (importer: string) => string | undefined,
+): Resolution {
+  if (specifier !== PACKAGE || !parentURL?.startsWith("file:")) return resolved;
+  const path = entryFor(fileURLToPath(parentURL));
+  return path ? { ...resolved, url: pathToFileURL(path).href } : resolved;
+}
+
 let installed = false;
 
 /**
@@ -82,16 +110,7 @@ export function installFlowApiResolver(): void {
     const path = fileURLToPath(new URL(`./${file}`, import.meta.url));
     return { path, source: readSource(path) };
   });
-  const [first] = entries;
-  if (!first?.source) return; // running from source
-  const packageDir = realpathSync(dirname(dirname(first.path)));
-  const named = entries.map(({ path, source = "" }) => ({ path, names: exportedNames(source) }));
-  const entryFor = (importer: string): string | undefined => {
-    if (installedPackageDir(importer) !== packageDir) return undefined;
-    const source = readSource(importer);
-    if (source === undefined) return undefined;
-    return named.find(({ names }) => importsOnly(source, names))?.path;
-  };
+  const entryFor = createFlowApiEntryResolver(entries);
 
   if (process.versions["bun"]) {
     Bun.plugin({
@@ -108,10 +127,12 @@ export function installFlowApiResolver(): void {
   // Node 22.15+; older versions load the full index.
   module.registerHooks?.({
     resolve(specifier, context, nextResolve) {
-      const resolved = nextResolve(specifier, context);
-      if (specifier !== PACKAGE || !context.parentURL?.startsWith("file:")) return resolved;
-      const path = entryFor(fileURLToPath(context.parentURL));
-      return path ? { ...resolved, url: pathToFileURL(path).href } : resolved;
+      return resolveNodeFlowApiSpecifier(
+        specifier,
+        context.parentURL,
+        nextResolve(specifier, context),
+        entryFor,
+      );
     },
   });
 }
