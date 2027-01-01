@@ -71,9 +71,11 @@ function buildCartesian<A extends MatrixAxes>(
   let rows: Array<Record<string, unknown>> = [{}];
   for (const key of axisKeys) {
     // Duplicate axis values would emit identical flows with colliding names; keep the first.
-    const vals = (axes[key] ?? []).filter(
-      (value, index, values) => indexOfValue(values, value) === index,
-    );
+    // Array.from normalizes holes into explicit undefined entries: filter skips holes,
+    // so without this copy a sparse array like [, undefined] would read its hole as the
+    // first undefined and drop the real one.
+    const dense = Array.from(axes[key] ?? []);
+    const vals = dense.filter((value, index) => indexOfValue(dense, value) === index);
     if (vals.length === 0) return [];
     const next: Array<Record<string, unknown>> = [];
     for (const row of rows) {

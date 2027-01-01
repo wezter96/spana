@@ -85,6 +85,14 @@ describe("matrix expansion boundaries", () => {
     expect(expandMatrixCases({ x: [object, object] }, {})).toEqual([{ x: object }]);
     expect(expandMatrixCases({ x: [Number.NaN, Number.NaN, 0, -0] }, {})).toHaveLength(3);
   });
+
+  test("sparse axes keep the explicit undefined case", () => {
+    const sparse: Array<unknown> = [];
+    sparse.length = 1;
+    sparse.push(undefined);
+    expect(sparse).toHaveLength(2);
+    expect(expandMatrixCases({ x: sparse }, {})).toEqual([{ x: undefined }]);
+  });
 });
 
 describe("matrix affinity boundaries", () => {
