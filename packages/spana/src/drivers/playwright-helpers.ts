@@ -101,7 +101,7 @@ export function buildViewportMetricsOverride(
 export function hasSelectorModifiers(selector: NonPointObjectSelector): boolean {
   return Boolean(
     selector.within ||
-    selector.frame ||
+    selector.frame !== undefined ||
     selector.hasText !== undefined ||
     selector.hasNotText !== undefined ||
     selector.nth !== undefined ||

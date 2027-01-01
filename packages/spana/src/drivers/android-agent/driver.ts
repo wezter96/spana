@@ -179,7 +179,7 @@ export function parseAndroidAgentHierarchy(raw: string): Element {
 function hasComplexModifiers(modifiers: SelectorModifiers): boolean {
   return Boolean(
     modifiers.within ||
-    modifiers.frame ||
+    modifiers.frame !== undefined ||
     modifiers.has ||
     modifiers.hasNot ||
     modifiers.hasText !== undefined ||
