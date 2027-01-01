@@ -82,11 +82,11 @@ function parsePositiveInt(raw: string | undefined, flag: string): number | { err
 
 function parseNonNegInt(raw: string | undefined, flag: string): number | { error: string } {
   if (raw === undefined || !/^\d+$/.test(raw)) {
-    return { error: `${flag} requires a non-negative integer` };
+    return { error: `${flag} requires a 32-bit non-negative integer` };
   }
   const value = Number(raw);
-  if (!Number.isSafeInteger(value) || value < 0) {
-    return { error: `${flag} requires a non-negative integer` };
+  if (!Number.isSafeInteger(value) || value < 0 || value > 0xffffffff) {
+    return { error: `${flag} requires a 32-bit non-negative integer` };
   }
   return value;
 }
@@ -144,7 +144,7 @@ function applyStringFlag(
 ): FuzzFlagHandler {
   return (state, next) => {
     const value = next();
-    if (!value) return error;
+    if (!value || value.startsWith("-")) return error;
     assign(state, value);
     return undefined;
   };
@@ -189,9 +189,13 @@ const FUZZ_FLAG_HANDLERS: Record<string, FuzzFlagHandler> = {
     s.allowConsoleErrors = true;
     return undefined;
   },
-  "--url": applyStringFlag("--url requires a URL", (s, v) => {
-    s.url = v;
-  }),
+  "--url": (s, next) => {
+    const value = next();
+    if (!value || value.startsWith("-")) return "--url requires a URL";
+    if (!URL.canParse(value)) return "--url must be an absolute URL";
+    s.url = value;
+    return undefined;
+  },
   "--platform": (s, next) => {
     const parsed = parseFuzzPlatform(next());
     if (!parsed) return "--platform must be web, android, or ios";
@@ -213,9 +217,17 @@ const FUZZ_FLAG_HANDLERS: Record<string, FuzzFlagHandler> = {
   "--shrink-timeout": applyIntFlag("--shrink-timeout", parsePositiveInt, (s, v) => {
     s.shrinkTimeoutMs = v;
   }),
-  "--allow-origin": applyStringFlag("--allow-origin requires an origin", (s, v) => {
-    s.allowedOrigins.push(v);
-  }),
+  "--allow-origin": (s, next) => {
+    const value = next();
+    if (!value || value.startsWith("-")) return "--allow-origin requires an origin";
+    try {
+      if (new URL(value).origin !== value) return "--allow-origin must be a canonical origin";
+    } catch {
+      return "--allow-origin must be a canonical origin";
+    }
+    s.allowedOrigins.push(value);
+    return undefined;
+  },
   "--export-flow": applyStringFlag("--export-flow requires a file path", (s, v) => {
     s.exportFlowPath = v;
   }),
@@ -259,9 +271,9 @@ export function parseFuzzArgs(
       if (error) return { error, json };
       continue;
     }
-    if (arg.startsWith("--")) return { error: `Unknown option ${arg}`, json };
+    if (arg.startsWith("-")) return { error: `Unknown option ${JSON.stringify(arg)}`, json };
     if (!state.specPath) state.specPath = arg;
-    else return { error: `Unexpected extra argument ${arg}`, json };
+    else return { error: `Unexpected extra argument ${JSON.stringify(arg)}`, json };
   }
 
   return {

@@ -66,15 +66,22 @@ export async function loadCustomReporter(modulePath: string, configDir: string):
     );
   }
 
-  const exported: unknown = isRecord(loadedModule) ? loadedModule["default"] : undefined;
-  if (!exported) {
+  if (!isRecord(loadedModule) || !("default" in loadedModule)) {
     throw new Error(
       `Custom reporter "${modulePath}" has no default export. Export a Reporter object or a (options) => Reporter factory function.`,
     );
   }
+  const exported: unknown = loadedModule["default"];
 
   if (isCustomReporterFactory(exported)) {
-    const created: unknown = exported({ outputDir: configDir });
+    let created: unknown;
+    try {
+      created = exported({ outputDir: configDir });
+    } catch (err) {
+      throw new Error(`Custom reporter "${modulePath}" factory threw: ${formatError(err)}`, {
+        cause: err,
+      });
+    }
     if (isReporterObject(created)) {
       return created;
     }
@@ -181,6 +188,9 @@ async function loadSingleReporter(
   const colonIdx = trimmed.indexOf(":");
   const reporterKind = colonIdx > 0 ? trimmed.slice(0, colonIdx) : trimmed;
   const reporterTarget = colonIdx > 0 ? trimmed.slice(colonIdx + 1) : undefined;
+  if (reporterTarget === "") {
+    throw new Error(`Reporter "${trimmed}" has an empty output target after ':'.`);
+  }
 
   if (BUILTIN_REPORTERS.has(reporterKind)) {
     return createBuiltinReporter(reporterKind, reporterTarget, deps);
@@ -309,7 +319,7 @@ export function configureReporterFlowCounts(
       reporter.flowCount = totalFlowCount;
     }
     if ("platformFlowCounts" in reporter) {
-      reporter.platformFlowCounts = platformCounts;
+      reporter.platformFlowCounts = { ...platformCounts };
     }
   }
 }

@@ -226,7 +226,7 @@ if (command === "test") {
     } else if (arg === "--caps" && next) {
       capsPath = next;
       i++;
-    } else if (arg === "--caps-json" && next) {
+    } else if (arg === "--caps-json" && next !== undefined) {
       capsJson = next;
       i++;
     } else if (arg === "--no-provider-reporting") {
@@ -644,6 +644,25 @@ if (command === "test") {
     const cleared = clearReplayCache(cacheDir, {
       ...ifDefined(match, (defined) => ({ match: defined })),
     });
+    if (cleared.listError !== undefined) {
+      const message = `Unable to read replay cache directory ${cleared.cacheDir}: ${cleared.listError}`;
+      if (jsonMode) {
+        printMachinePayload(
+          createMachineFailure(
+            "cache",
+            {
+              errorCode: "CACHE_UNREADABLE",
+              message,
+              suggestedFix: "Check that the cache path is a readable directory.",
+            },
+            { ...cleared },
+          ),
+        );
+      } else {
+        console.error(message);
+      }
+      process.exit(1);
+    }
     if (jsonMode) {
       printMachinePayload(createMachineSuccess("cache", { ...cleared }));
     } else {
@@ -653,6 +672,25 @@ if (command === "test") {
     }
   } else {
     const inspected = inspectReplayCache(cacheDir);
+    if (inspected.listError !== undefined) {
+      const message = `Unable to read replay cache directory ${inspected.cacheDir}: ${inspected.listError}`;
+      if (jsonMode) {
+        printMachinePayload(
+          createMachineFailure(
+            "cache",
+            {
+              errorCode: "CACHE_UNREADABLE",
+              message,
+              suggestedFix: "Check that the cache path is a readable directory.",
+            },
+            { ...inspected },
+          ),
+        );
+      } else {
+        console.log(formatCacheInspectTable(inspected));
+      }
+      process.exit(1);
+    }
     if (jsonMode) {
       printMachinePayload(createMachineSuccess("cache", { ...inspected }));
     } else {

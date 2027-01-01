@@ -1,4 +1,5 @@
-const EFFECT_BARREL_IMPORT_RE = /^import\s+(type\s+)?\{([^}]+)\}\s+from\s+["']effect["'];?/gm;
+const EFFECT_BARREL_IMPORT_RE =
+  /^import\s+(type\s+)?\{([^}]+)\}\s+from\s+["']effect["'][ \t]*(?:;[ \t]*)?(?=$|\/\/|\/\*)/gm;
 
 /**
  * Rewrite Effect barrel namespace imports to direct subpath imports during bundling so
@@ -21,11 +22,16 @@ export function rewriteEffectBarrelImports(
       for (const raw of specList.split(",")) {
         const spec = raw.trim();
         if (!spec) continue;
-        if (spec.startsWith("type ")) {
+        if (
+          !spec.includes("/*") &&
+          !spec.includes("//") &&
+          /^type\s/.test(spec) &&
+          !/^type\s+as(?:\s|$)/.test(spec)
+        ) {
           typeSpecs.push(spec);
           continue;
         }
-        const aliasMatch = /^(\w+)(?:\s+as\s+(\w+))?$/.exec(spec);
+        const aliasMatch = /^([A-Za-z]+)(?:\s+as\s+([$A-Z_a-z][$\w]*))?$/.exec(spec);
         const orig = aliasMatch?.[1];
         const local = aliasMatch?.[2] ?? orig;
         if (orig && local && namespaces.has(orig)) {

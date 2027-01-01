@@ -191,6 +191,7 @@ export function parseExploreArgs(args: string[]): ParsedExploreArgs | { error: s
     if (valueHandler) {
       const value = args[i + 1];
       if (value === undefined) return { error: `Missing value for ${arg}` };
+      if (value.length === 0) return { error: `${arg} requires a non-empty value` };
       valueHandler(state, value);
       i++;
       continue;
@@ -202,6 +203,7 @@ export function parseExploreArgs(args: string[]): ParsedExploreArgs | { error: s
     }
     if (arg.startsWith("--")) return { error: `Unknown option ${arg}` };
     if (!state.out.goal) state.out.goal = arg;
+    else return { error: `Unexpected extra argument ${arg}` };
   }
   return validateExploreArgs(state.out, state.platformRaw);
 }
@@ -234,18 +236,30 @@ async function collectChanges(baseRef: string, cwd: string): Promise<ExploreChan
   };
 }
 
-function printSummary(result: ExploreRunResult, reportPath: string): void {
-  logStderr("");
-  logStderr(
-    `ended: ${result.endReason} after ${result.steps} step(s), ${(result.durationMs / 1000).toFixed(1)} s`,
-  );
-  if (result.error) logStderr(`error: ${result.error}`);
-  logStderr(`assessment: ${result.assessment}`);
+export function escapeTerminalControl(value: string): string {
+  return value.replaceAll(/[\p{Cc}\p{Cf}]/gu, (char) => {
+    const code = char.codePointAt(0) ?? 0;
+    return `\\u${code.toString(16).padStart(4, "0")}`;
+  });
+}
+
+export function formatExploreSummary(result: ExploreRunResult, reportPath: string): string[] {
+  const lines = [
+    "",
+    `ended: ${escapeTerminalControl(result.endReason)} after ${result.steps} step(s), ${(result.durationMs / 1000).toFixed(1)} s`,
+  ];
+  if (result.error) lines.push(`error: ${escapeTerminalControl(result.error)}`);
+  lines.push(`assessment: ${escapeTerminalControl(result.assessment)}`);
   const issues = result.findings.filter((f) => f.severity === "issue").length;
-  logStderr(`findings: ${issues} issue(s), ${result.findings.length - issues} warning(s)`);
+  lines.push(`findings: ${issues} issue(s), ${result.findings.length - issues} warning(s)`);
   const cost = result.usage.cost !== undefined ? `, cost $${result.usage.cost.toFixed(4)}` : "";
-  logStderr(`tokens: ${result.usage.totalTokens}${cost}`);
-  logStderr(`report: ${reportPath}`);
+  lines.push(`tokens: ${result.usage.totalTokens}${cost}`);
+  lines.push(`report: ${escapeTerminalControl(reportPath)}`);
+  return lines;
+}
+
+function printSummary(result: ExploreRunResult, reportPath: string): void {
+  for (const line of formatExploreSummary(result, reportPath)) logStderr(line);
 }
 
 async function loadOptionalChanges(
@@ -331,22 +345,24 @@ async function startExploreRuntime(
   }
 }
 
-function logExploreEvent(e: ExploreEvent): void {
+export function formatExploreEvent(e: ExploreEvent): string | undefined {
   if (e.type === "step") {
-    logStderr(
-      `step ${e.step}: ${e.actions} action(s), ${((e.durationMs ?? 0) / 1000).toFixed(1)} s`,
-    );
-    return;
+    return `step ${e.step}: ${e.actions} action(s), ${((e.durationMs ?? 0) / 1000).toFixed(1)} s`;
   }
   if (e.type === "finding" && e.finding) {
     const severity = e.finding.severity === "issue" ? "ISSUE" : "warning";
-    const suffix = e.finding.url ? ` (${e.finding.url})` : "";
-    logStderr(`  ${severity}: ${e.finding.title}${suffix}`);
-    return;
+    const suffix = e.finding.url ? ` (${escapeTerminalControl(e.finding.url)})` : "";
+    return `  ${severity}: ${escapeTerminalControl(e.finding.title)}${suffix}`;
   }
   if (e.type === "action-error") {
-    logStderr(`  action failed: ${e.message}`);
+    return `  action failed: ${escapeTerminalControl(e.message)}`;
   }
+  return undefined;
+}
+
+function logExploreEvent(e: ExploreEvent): void {
+  const line = formatExploreEvent(e);
+  if (line !== undefined) logStderr(line);
 }
 
 function writeExploreOutputs(
@@ -363,7 +379,7 @@ function writeExploreOutputs(
     const absOut = resolve(opts.output);
     mkdirSync(dirname(absOut), { recursive: true });
     writeFileSync(absOut, result.flowCode, "utf8");
-    logStderr(`flow draft (${result.actions.length} actions): ${absOut}`);
+    logStderr(`flow draft (${result.actions.length} actions): ${escapeTerminalControl(absOut)}`);
   }
   printSummary(result, reportPath);
   if (opts.json) process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
@@ -424,7 +440,7 @@ async function executeExploreSession(
     }
 
     const describeScreen = await createScreenDescriber(opts.platform, app, built);
-    logStderr(`exploring (${opts.platform}): ${opts.goal}`);
+    logStderr(`exploring (${opts.platform}): ${escapeTerminalControl(opts.goal)}`);
     const result = await runExploreLoop({
       goal: opts.goal,
       app,

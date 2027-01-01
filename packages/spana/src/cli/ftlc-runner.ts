@@ -75,13 +75,13 @@ export function areFlowsFtlcEligible(flows: readonly FlowDefinition[]): boolean 
   );
 }
 
-function resolveBaseWebUrl(config: ProvConfig): string {
+export function resolveBaseWebUrl(config: ProvConfig): string {
   const raw = config.apps?.web?.url;
   if (typeof raw === "function") return raw({ workerIndex: 0, parallelIndex: 0 });
   return raw ?? "about:blank";
 }
 
-function resolveFlowUrl(baseUrl: string, flowUrl: string | undefined): string {
+export function resolveFlowUrl(baseUrl: string, flowUrl: string | undefined): string {
   if (!flowUrl) return baseUrl;
   try {
     return new URL(flowUrl, baseUrl !== "about:blank" ? baseUrl : undefined).toString();
@@ -90,7 +90,7 @@ function resolveFlowUrl(baseUrl: string, flowUrl: string | undefined): string {
   }
 }
 
-function classifyBatchError(
+export function classifyBatchError(
   msg: string,
 ): "text-mismatch" | "element-not-visible" | "element-not-found" | "timeout" | "driver-error" {
   const lower = msg.toLowerCase();
@@ -102,7 +102,7 @@ function classifyBatchError(
   return "driver-error";
 }
 
-function buildStepPlaceholders(stepCount: number, ok: boolean): StepResult[] {
+export function buildStepPlaceholders(stepCount: number, ok: boolean): StepResult[] {
   if (stepCount <= 0) return [];
   return Array.from({ length: stepCount }, (_, idx) => ({
     command: idx + 1 === stepCount && !ok ? "batch" : "batch-op",

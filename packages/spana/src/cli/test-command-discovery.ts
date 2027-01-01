@@ -369,6 +369,10 @@ export async function discoverAndFilterFlows(
   };
 }
 
+function escapeTerminalText(value: string): string {
+  return JSON.stringify(value).slice(1, -1);
+}
+
 function formatListFlowLine(item: {
   name: string;
   sourcePath: string;
@@ -377,18 +381,19 @@ function formatListFlowLine(item: {
   skip: boolean;
   fixme: boolean;
 }): string {
-  const tagsText = item.tags.length > 0 ? ` [${item.tags.join(", ")}]` : "";
+  const tagsText = item.tags.length > 0 ? ` [${item.tags.map(escapeTerminalText).join(", ")}]` : "";
   const flags = [item.only ? "only" : "", item.skip ? "skip" : "", item.fixme ? "fixme" : ""]
     .filter(Boolean)
     .join(",");
   const flagText = flags ? ` (${flags})` : "";
-  return `  • ${item.name}${tagsText}${flagText} — ${item.sourcePath}`;
+  return `  • ${escapeTerminalText(item.name)}${tagsText}${flagText} — ${escapeTerminalText(item.sourcePath)}`;
 }
 
 export async function handleListOnlyMode(
   discoveryInput: FlowDiscoveryInput,
   jsonOutput: boolean | undefined,
   runStartedAt: number,
+  log: (line: string) => void = console.log,
 ): Promise<RunTestCommandOnceResult> {
   const listed = await discoverAndFilterFlows(discoveryInput);
   if (!listed.ok) {
@@ -408,11 +413,11 @@ export async function handleListOnlyMode(
     only: Boolean(item.flow.config.only),
   }));
   if (jsonOutput) {
-    console.log(JSON.stringify({ count: items.length, flows: items }, null, 2));
+    log(JSON.stringify({ count: items.length, flows: items }, null, 2));
   } else {
-    console.log(`Found ${items.length} flow(s):`);
+    log(`Found ${items.length} flow(s):`);
     for (const item of items) {
-      console.log(formatListFlowLine(item));
+      log(formatListFlowLine(item));
     }
   }
   return {

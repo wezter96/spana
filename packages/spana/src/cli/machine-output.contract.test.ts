@@ -1,5 +1,5 @@
 import { describe, expect, test, beforeAll, afterAll } from "bun:test";
-import { spawnSync } from "node:child_process";
+import { spawn } from "node:child_process";
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -13,15 +13,38 @@ interface CliResult {
   readonly stderr: string;
 }
 
-function runCli(args: readonly string[], cwd: string): CliResult {
-  const result = spawnSync("bun", [cliEntry, ...args], {
-    cwd,
-    encoding: "utf8",
-    timeout: 30_000,
-    maxBuffer: 8 * 1024 * 1024,
+function runCli(args: readonly string[], cwd: string): Promise<CliResult> {
+  return new Promise((finish, reject) => {
+    const child = spawn("bun", [cliEntry, ...args], { cwd });
+    let stdout = "";
+    let stderr = "";
+    let outputBytes = 0;
+    const maxBuffer = 8 * 1024 * 1024;
+    const timer = setTimeout(() => {
+      child.kill("SIGKILL");
+      reject(new Error(`spana ${args.join(" ")} timed out`));
+    }, 30_000);
+    const append = (chunk: Buffer, target: "stdout" | "stderr") => {
+      outputBytes += chunk.byteLength;
+      if (outputBytes > maxBuffer) {
+        child.kill("SIGKILL");
+        reject(new Error(`spana ${args.join(" ")} exceeded maxBuffer`));
+        return;
+      }
+      if (target === "stdout") stdout += chunk.toString("utf8");
+      else stderr += chunk.toString("utf8");
+    };
+    child.stdout.on("data", (chunk: Buffer) => append(chunk, "stdout"));
+    child.stderr.on("data", (chunk: Buffer) => append(chunk, "stderr"));
+    child.on("error", (error) => {
+      clearTimeout(timer);
+      reject(error);
+    });
+    child.on("close", (status) => {
+      clearTimeout(timer);
+      finish({ status, stdout, stderr });
+    });
   });
-  if (result.error) throw result.error;
-  return { status: result.status, stdout: result.stdout, stderr: result.stderr };
 }
 
 function parseMachineStdout(result: CliResult): Record<string, unknown> {
@@ -57,7 +80,7 @@ describe("--json machine output contracts", () => {
   let badEnvConfig = "";
   const results = new Map<string, CliResult>();
 
-  beforeAll(() => {
+  beforeAll(async () => {
     workDir = mkdtempSync(join(tmpdir(), "spana-machine-contract-"));
     const flowsDir = join(workDir, "flows");
     const invalidFlowsDir = join(workDir, "invalid-flows");
@@ -92,7 +115,7 @@ describe("--json machine output contracts", () => {
       ["doctor-failure", ["doctor", "--config", badEnvConfig, "--platform", "electron", "--json"]],
     ];
     for (const [name, args] of cases) {
-      results.set(name, runCli(args, workDir));
+      results.set(name, await runCli(args, workDir));
     }
   }, 120_000);
 

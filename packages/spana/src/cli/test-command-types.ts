@@ -9,6 +9,7 @@ import type { ShardOptions } from "../core/runner.js";
 import type { SchedulingConfig, UnitClaim } from "../core/scheduling.js";
 import { unitClaim } from "../core/scheduling.js";
 import { ifDefined, ifTruthy, optionalItems, whenObj } from "../core/compact.js";
+import { isRecord } from "../core/type-guards.js";
 import { planProcessPool } from "../core/process-plan.js";
 import type { ProvConfig } from "../schemas/config.js";
 import type { Platform } from "../schemas/selector.js";
@@ -379,14 +380,14 @@ function applyWebAndCacheOverrides(config: ProvConfig, opts: TestCommandOptions)
 }
 
 function validateCapsJson(capsJson: string | undefined): boolean {
-  if (!capsJson) return true;
+  if (capsJson === undefined) return true;
   try {
-    JSON.parse(capsJson);
-    return true;
+    if (isRecord(JSON.parse(capsJson))) return true;
   } catch {
-    console.log("Invalid JSON in --caps-json flag.");
-    return false;
+    // Fall through to the shared diagnostic below.
   }
+  console.log("Invalid JSON in --caps-json flag.");
+  return false;
 }
 
 function validateAppiumMode(opts: TestCommandOptions, config: ProvConfig): boolean {
@@ -571,11 +572,16 @@ export function queueClaimOf(
   scheduling: SchedulingConfig | undefined,
   slots?: UnitClaim["slots"],
 ) {
-  const byName = new Map(flows.map((f) => [f.name, f]));
+  const byName = new Map<string, FlowDefinition[]>();
+  for (const flow of flows) {
+    const queue = byName.get(flow.name) ?? [];
+    queue.push(flow);
+    byName.set(flow.name, queue);
+  }
   return (names: string[]) => {
     const matched: FlowDefinition[] = [];
     for (const name of names) {
-      const flow = byName.get(name);
+      const flow = byName.get(name)?.shift();
       if (flow) matched.push(flow);
     }
     return unitClaim(matched, scheduling, slots);

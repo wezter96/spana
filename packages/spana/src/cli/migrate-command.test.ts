@@ -124,6 +124,82 @@ test("mirrors test directories, ignores generated and dependency trees and honor
   expect(existsSync(path("e2e/cart.flow.ts"))).toBe(false);
 });
 
+test("matches exact source extensions and reports same-root test discovery todos", () => {
+  for (const name of [
+    "alpha.test.tsx",
+    "beta.spec.mts",
+    "gamma.spec.cjs",
+    "delta.spec.mjs",
+    "epsilon.test.cts",
+    "todo.test.ts",
+  ]) {
+    writeFileSync(path("e2e/" + name), spec);
+  }
+  for (const name of [
+    "near.test.ts5",
+    "near.spec.jsxbackup",
+    "xplaywright.config.ts",
+    "playwright.config.ts.bak",
+  ]) {
+    writeFileSync(path("e2e/" + name), spec);
+  }
+  mkdirSync(path("nested"));
+  writeFileSync(path("nested/playwright.config.ts"), "export default {};\n");
+  writeFileSync(path("nested/deep.spec.ts"), spec);
+
+  const output = cli(["--dry-run", "--json"]);
+  for (const name of [
+    "alpha.test.tsx",
+    "beta.spec.mts",
+    "gamma.spec.cjs",
+    "delta.spec.mjs",
+    "epsilon.test.cts",
+  ]) {
+    expect(output).toContain(name);
+  }
+  for (const name of [
+    "near.test.ts5",
+    "near.spec.jsxbackup",
+    "xplaywright.config.ts",
+    "playwright.config.ts.bak",
+  ]) {
+    expect(output).not.toContain(name);
+  }
+  expect(output).toContain("nested/spana.config.ts");
+  expect(output).toContain("Spana discovers .test.ts originals too");
+});
+
+test("preserves exact relative imports when writing sibling outputs", () => {
+  mkdirSync(path("e2e/nested"));
+  writeFileSync(path("e2e/helper.js"), "export const helper = true;\n");
+  writeFileSync(path("e2e/imports.test.js"), 'import "./nested/../helper.js";\n' + spec);
+
+  cli([]);
+  expect(read("e2e/imports.flow.ts")).toContain('import "./nested/../helper.js";');
+});
+
+test("omits skipped file todos and conversion counts", () => {
+  writeFileSync(
+    path("e2e/pause.spec.ts"),
+    'import {test} from "@playwright/test"; test("pause", async ({page}) => { await page.pause(); });',
+  );
+  const first = cli([]);
+  expect(first).toContain("Convert page.pause manually.");
+
+  const second = cli([]);
+  expect(second).not.toContain("Convert page.pause manually.");
+  const json: unknown = JSON.parse(cli(["--json"]));
+  expect(json).toMatchObject({
+    data: {
+      flowsConverted: 0,
+      actionsConverted: 0,
+      assertionsConverted: 0,
+      locatorsConverted: 0,
+      todos: 0,
+    },
+  });
+});
+
 test("detects source collisions and refuses to overwrite a link to the original", () => {
   symlinkSync(path("e2e/login.spec.ts"), path("e2e/login.flow.ts"));
   expect(cli(["--overwrite", "--json"], 1)).toContain("Refusing to overwrite");

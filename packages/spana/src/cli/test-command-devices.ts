@@ -1,8 +1,10 @@
 import { ifDefined } from "../core/compact.js";
 import { createCloudProviderHelper, detectProvider } from "../cloud/provider.js";
+import type { CloudProvider } from "../cloud/provider.js";
 import { type DiscoveredDevice, discoverDevices, findDeviceById } from "../device/discover.js";
 import { formatError } from "../errors.js";
 import { startLocalAppium } from "../runtime/appium-server.js";
+import type { AutoStartedAppium, AutoStartOptions } from "../runtime/appium-server.js";
 import type { RuntimeHandle } from "../runtime/types.js";
 import type { AppiumExecutionConfig, ProvConfig } from "../schemas/config.js";
 import type { Platform } from "../schemas/selector.js";
@@ -10,25 +12,37 @@ import type { TestCommandOptions } from "./test-command-types.js";
 
 export type CloudHelper = Awaited<ReturnType<typeof createCloudProviderHelper>>;
 
+export interface TestCommandDeviceDeps {
+  readonly findDevice?: (deviceId: string) => DiscoveredDevice | null;
+  readonly discoverDevices?: (platforms: Platform[]) => DiscoveredDevice[];
+  readonly detectProvider?: (appiumUrl: string) => CloudProvider | null;
+  readonly startAppium?: (opts: AutoStartOptions) => Promise<AutoStartedAppium>;
+  readonly createCloudHelper?: typeof createCloudProviderHelper;
+  readonly env?: { readonly SPANA_APPIUM_URL?: string | undefined };
+  readonly log?: (line: string) => void;
+}
+
 export async function resolveTargetDevice(
   deviceId: string,
   platforms: Platform[],
   cliPlatforms: Platform[],
+  deps: TestCommandDeviceDeps = {},
 ): Promise<
   { ok: true; device: DiscoveredDevice; platforms: Platform[] } | { ok: false; success: boolean }
 > {
-  const targetDevice = findDeviceById(deviceId);
+  const log = deps.log ?? console.log;
+  const targetDevice = (deps.findDevice ?? findDeviceById)(deviceId);
   if (!targetDevice) {
-    const available = discoverDevices(["web", "android", "ios"]);
-    console.log(`Device "${deviceId}" not found. Available devices:`);
+    const available = (deps.discoverDevices ?? discoverDevices)(["web", "android", "ios"]);
+    log(`Device "${deviceId}" not found. Available devices:`);
     for (const d of available) {
-      console.log(`  ${d.id.padEnd(30)} ${d.platform.padEnd(8)} ${d.type}`);
+      log(`  ${d.id.padEnd(30)} ${d.platform.padEnd(8)} ${d.type}`);
     }
     return { ok: false, success: false };
   }
   const updatedPlatforms = cliPlatforms.length === 0 ? [targetDevice.platform] : [...platforms];
   if (!updatedPlatforms.includes(targetDevice.platform)) {
-    console.log(
+    log(
       `Device "${deviceId}" is ${targetDevice.platform}, but --platform ${updatedPlatforms.join(",")} was specified.`,
     );
     return { ok: false, success: false };
@@ -37,16 +51,19 @@ export async function resolveTargetDevice(
 }
 
 export async function reportToCloudProvider(
-  runtimes: RuntimeHandle[],
+  runtimes: readonly Pick<RuntimeHandle, "metadata">[],
   appiumUrl: string,
   result: { failed: number },
   platforms: Platform[],
+  deps: TestCommandDeviceDeps = {},
 ): Promise<void> {
+  const log = deps.log ?? console.log;
+  const detect = deps.detectProvider ?? detectProvider;
   await Promise.all(
     runtimes.map(async (rt) => {
       const { mode, provider: providerName, sessionId, sessionCaps } = rt.metadata;
       if (mode !== "appium" || !providerName || !sessionId) return;
-      const provider = detectProvider(appiumUrl);
+      const provider = detect(appiumUrl);
       if (!provider) return;
       try {
         const meta: Record<string, string> = {};
@@ -56,7 +73,7 @@ export async function reportToCloudProvider(
           name: `spana ${platforms.join(",")}`,
         });
       } catch (e) {
-        console.log(`Warning: Failed to report to ${providerName}: ${formatError(e)}`);
+        log(`Warning: Failed to report to ${providerName}: ${formatError(e)}`);
       }
     }),
   );
@@ -67,21 +84,24 @@ async function resolveAppiumServerUrl(
   appiumConfig: AppiumExecutionConfig,
   executionMode: string,
   addCleanup: (fn: () => Promise<void> | void) => void,
+  deps: TestCommandDeviceDeps = {},
 ): Promise<string | undefined> {
+  const log = deps.log ?? console.log;
+  const env = deps.env ?? process.env;
   const wantAutoStart =
     executionMode === "appium" && (opts.appiumAutoStart ?? appiumConfig.autoStart ?? false);
-  const configuredUrl = opts.appiumUrl ?? process.env.SPANA_APPIUM_URL ?? appiumConfig.serverUrl;
+  const configuredUrl = opts.appiumUrl ?? env.SPANA_APPIUM_URL ?? appiumConfig.serverUrl;
   if (!wantAutoStart) return configuredUrl;
 
   if (configuredUrl) {
-    console.log(
+    log(
       "Appium auto-start is enabled; ignoring --appium-url / SPANA_APPIUM_URL / execution.appium.serverUrl.",
     );
   }
-  const started = await startLocalAppium({
+  const started = await (deps.startAppium ?? startLocalAppium)({
     ...ifDefined(appiumConfig.autoStartBinary, (defined) => ({ binary: defined })),
     ...ifDefined(appiumConfig.autoStartArgs, (defined) => ({ extraArgs: defined })),
-    log: (line) => console.log(line),
+    log,
   });
   addCleanup(() => started.stop());
   return started.url;
@@ -92,6 +112,7 @@ export async function resolveAppiumSessionSetup(
   config: ProvConfig,
   executionMode: string,
   addCleanup: (fn: () => Promise<void> | void) => void,
+  deps: TestCommandDeviceDeps = {},
 ): Promise<{
   appiumConfig: AppiumExecutionConfig;
   appiumUrl: string | undefined;
@@ -99,12 +120,18 @@ export async function resolveAppiumSessionSetup(
   shouldReportToProvider: boolean;
 }> {
   const appiumConfig = config.execution?.appium ?? {};
-  const appiumUrl = await resolveAppiumServerUrl(opts, appiumConfig, executionMode, addCleanup);
+  const appiumUrl = await resolveAppiumServerUrl(
+    opts,
+    appiumConfig,
+    executionMode,
+    addCleanup,
+    deps,
+  );
   const shouldReportToProvider =
     !opts.noProviderReporting && appiumConfig.reportToProvider !== false;
   const cloudHelper =
     executionMode === "appium" && appiumUrl
-      ? await createCloudProviderHelper(appiumUrl, appiumConfig)
+      ? await (deps.createCloudHelper ?? createCloudProviderHelper)(appiumUrl, appiumConfig)
       : undefined;
   if (cloudHelper) {
     addCleanup(() => cloudHelper.cleanup());

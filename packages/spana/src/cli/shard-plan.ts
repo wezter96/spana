@@ -26,6 +26,7 @@ export async function selectShardFlows<T>(
     timingsFile?: string | undefined;
     getGroup?: (item: T) => string | undefined;
     getIdentity?: (item: T) => string;
+    log?: (line: string) => void;
   },
 ): Promise<ShardSelection<T>> {
   const hints = options.timingsFile ? await readDurationHintsFile(options.timingsFile) : {};
@@ -44,7 +45,9 @@ export async function selectShardFlows<T>(
     );
   }
   if (shard.planOnly) {
-    console.log(JSON.stringify({ planId, counts: plan.map((part) => part.length) }));
+    (options.log ?? console.log)(
+      JSON.stringify({ planId, counts: plan.map((part) => part.length) }),
+    );
   }
   return { selected, planId, hintsSource: hasHints ? "timings-file" : "none" };
 }

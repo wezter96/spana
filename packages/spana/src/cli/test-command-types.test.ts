@@ -1,4 +1,7 @@
-import { describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, test } from "bun:test";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import type { FlowDefinition } from "../api/flow.js";
 import type { TestResult } from "../core/engine.js";
 import { uncheckedCast } from "../core/unchecked-generic.js";
@@ -9,7 +12,10 @@ import {
   emptyTestCommandResult,
   queueClaimOf,
   resolveEffectivePlatforms,
+  resolveExecutionContext,
+  resolveOptionsWithDefaultWorkers,
   resolveProcessPool,
+  parseNumericCliOption,
   resolveRawCliFlowPaths,
   resolveReporterNames,
   summarizeTestResults,
@@ -34,6 +40,54 @@ function result(status: TestResult["status"], name: string, flaky = false): Test
 function flow(name: string, config: FlowDefinition["config"]): FlowDefinition {
   return { name, fn: async () => {}, config };
 }
+
+const controlledEnvKeys = [
+  "SPANA_OUTPUT_DIR",
+  "SPANA_STUDIO_OUTPUT",
+  "SPANA_STUDIO_SHOTS",
+  "SPANA_STUDIO_STEPS",
+  "SPANA_STUDIO_VIDEO",
+  "SPANA_WARM_SCOPE",
+  "SPANA_FTLC",
+  "SPANA_WORKER_PROCESS",
+] as const;
+
+const savedEnv = new Map<string, string | undefined>();
+const tempRoots: string[] = [];
+
+function setEnv(key: (typeof controlledEnvKeys)[number], value: string | undefined): void {
+  if (!savedEnv.has(key)) savedEnv.set(key, process.env[key]);
+  if (value === undefined) delete process.env[key];
+  else process.env[key] = value;
+}
+
+function tempRoot(): string {
+  const root = mkdtempSync(join(tmpdir(), "spana-command-types-"));
+  tempRoots.push(root);
+  return root;
+}
+
+function writeConfig(root: string, source = "export default {};\n"): void {
+  writeFileSync(join(root, "spana.config.ts"), source);
+}
+
+type ExecutionContextResult = Awaited<ReturnType<typeof resolveExecutionContext>>;
+
+function requireContext(
+  contextResult: ExecutionContextResult,
+): Extract<ExecutionContextResult, { ok: true }> {
+  if (!contextResult.ok) throw new Error("Execution context unexpectedly failed");
+  return contextResult;
+}
+
+afterEach(() => {
+  for (const [key, value] of savedEnv) {
+    if (value === undefined) delete process.env[key];
+    else process.env[key] = value;
+  }
+  savedEnv.clear();
+  for (const root of tempRoots.splice(0)) rmSync(root, { recursive: true, force: true });
+});
 
 describe("test command type contracts", () => {
   test("summarizes result counts and success semantics exactly", () => {
@@ -179,6 +233,12 @@ describe("test command type contracts", () => {
       slots: [{ key: "project", max: 2 }],
     });
     expect(claimOf(["missing"])).toEqual({ slots: [{ key: "project", max: 2 }] });
+
+    const firstDuplicate = flow("dup", { locks: ["first"] });
+    const secondDuplicate = flow("dup", { locks: ["second"] });
+    expect(queueClaimOf([firstDuplicate, secondDuplicate], undefined)(["dup", "dup"])).toEqual({
+      locks: ["first", "second"],
+    });
   });
 
   test("resolves worker process pools only for valid non-conflicting multi-process runs", () => {
@@ -202,5 +262,203 @@ describe("test command type contracts", () => {
     ).toBeNull();
     expect(resolveProcessPool(options({ workers: 5, watch: true }), {})).toBeNull();
     expect(resolveProcessPool(options({ workers: 5, device: "one" }), {})).toBeNull();
+  });
+
+  test("parses numeric CLI options without accepting blank strings as zero", () => {
+    expect(parseNumericCliOption(" 4 ")).toBe(4);
+    expect(parseNumericCliOption("")).toBeNaN();
+    expect(parseNumericCliOption("   ")).toBeNaN();
+    expect(parseNumericCliOption("1.5")).toBe(1.5);
+    expect(parseNumericCliOption("Infinity")).toBe(Number.POSITIVE_INFINITY);
+    expect(parseNumericCliOption("not-a-number")).toBeNaN();
+  });
+
+  test("rejects every invalid numeric and conflicting option boundary exactly", () => {
+    const invalidNumeric: Array<readonly [Partial<TestCommandOptions>, string]> = [
+      [{ workers: 0 }, "Invalid --workers value. Use a positive integer."],
+      [{ workers: Number.NaN }, "Invalid --workers value. Use a positive integer."],
+      [{ workers: Number.POSITIVE_INFINITY }, "Invalid --workers value. Use a positive integer."],
+      [{ retries: -1 }, "Invalid --retries value. Use a non-negative integer."],
+      [{ retries: 0.5 }, "Invalid --retries value. Use a non-negative integer."],
+      [{ processes: 0 }, "Invalid --processes value. Use a positive integer."],
+      [
+        { maxContextsPerBrowser: 1.5 },
+        "Invalid --max-contexts-per-browser value. Use a positive integer.",
+      ],
+      [{ bail: 0 }, "Invalid bail config. Use a positive integer."],
+    ];
+    for (const [overrides, message] of invalidNumeric) {
+      expect(validateOptions(options(overrides))).toBe(message);
+    }
+
+    expect(validateOptions(options({ retries: 0 }))).toBeNull();
+    expect(validateOptions(options({ workers: 1, processes: 1, bail: 1 }))).toBeNull();
+    expect(validateOptions(options({ shard: { current: 1, total: 1 } }))).toBeNull();
+    expect(validateOptions(options({ devices: ["one"], device: "one" }))).toBe(
+      "Cannot use --devices with --device. Use --devices for multi-device selection.",
+    );
+    expect(validateOptions(options({ device: "one", workers: 2 }))).toBe(
+      "Cannot use --workers with --device. --device targets a single device.",
+    );
+    expect(validateOptions(options({ watch: true, validateConfigOnly: true }))).toBe(
+      "Cannot use --watch with --validate-config.",
+    );
+  });
+
+  test("resolves execution context config-relative paths and exact CLI override semantics", async () => {
+    const root = tempRoot();
+    writeConfig(
+      root,
+      `export default {
+        artifacts: { outputDir: "artifacts" },
+        execution: { web: { networkCassette: { mode: "auto", match: "**/api/**", dir: "cassettes" } } },
+        replayCache: { dir: "cache" },
+      };\n`,
+    );
+    setEnv("SPANA_WARM_SCOPE", "flow");
+
+    const context = requireContext(
+      await resolveExecutionContext(
+        options({
+          cwd: root,
+          browser: "firefox",
+          headed: true,
+          maxContextsPerBrowser: 3,
+          virtualClock: true,
+          filmstrip: true,
+          resultCache: false,
+          ftlc: true,
+          profile: true,
+          strictCache: true,
+          cacheDir: "cli-cache",
+        }),
+      ),
+    );
+
+    expect(context.context.configDir).toBe(root);
+    expect(context.context.executionMode).toBe("local");
+    expect(context.context.config.artifacts?.outputDir).toBe(join(root, "artifacts"));
+    expect(context.context.config.execution?.web?.networkCassette?.dir).toBe(
+      join(root, "cassettes"),
+    );
+    expect(context.context.config.execution?.web).toMatchObject({
+      browser: "firefox",
+      headless: false,
+      maxContextsPerBrowser: 3,
+      warmBrowserScope: "flow",
+    });
+    expect(context.context.config.defaults?.virtualClock).toBe(true);
+    expect(context.context.config.artifacts?.stepFrames?.enabled).toBe(true);
+    expect(context.context.config.execution?.resultCache?.enabled).toBe(false);
+    expect(context.context.config.execution?.ftlc?.enabled).toBe(true);
+    expect(context.context.config.profiling?.enabled).toBe(true);
+    expect(context.context.config.replayCache).toEqual({ dir: "cli-cache", mode: "strict" });
+  });
+
+  test("applies environment artifact and FTLC overrides exactly", async () => {
+    const root = tempRoot();
+    writeConfig(root);
+    setEnv("SPANA_OUTPUT_DIR", join(root, "env-output"));
+    setEnv("SPANA_FTLC", "0");
+
+    const environment = requireContext(await resolveExecutionContext(options({ cwd: root })));
+    expect(environment.context.config.artifacts?.outputDir).toBe(join(root, "env-output"));
+    expect(environment.context.config.execution?.ftlc?.enabled).toBe(false);
+
+    setEnv("SPANA_OUTPUT_DIR", undefined);
+    setEnv("SPANA_STUDIO_OUTPUT", join(root, "studio-output"));
+    setEnv("SPANA_STUDIO_SHOTS", "1");
+    setEnv("SPANA_STUDIO_STEPS", "1");
+    setEnv("SPANA_STUDIO_VIDEO", "1");
+    const studio = requireContext(await resolveExecutionContext(options({ cwd: root })));
+    expect(studio.context.config.artifacts).toMatchObject({
+      outputDir: join(root, "studio-output"),
+      captureOnSuccess: true,
+      captureOnFailure: true,
+      screenshot: true,
+      captureSteps: true,
+      video: "on",
+    });
+  });
+
+  test("validate-config mode distinguishes missing and valid config files", async () => {
+    const missingRoot = tempRoot();
+    const missing = await resolveExecutionContext(
+      options({ cwd: missingRoot, validateConfigOnly: true }),
+    );
+    expect(missing).toEqual({ ok: false, success: false });
+
+    const validRoot = tempRoot();
+    writeConfig(validRoot);
+    const valid = await resolveExecutionContext(
+      options({ cwd: validRoot, validateConfigOnly: true }),
+    );
+    expect(valid).toEqual({ ok: false, success: true });
+  });
+
+  test("rejects malformed, primitive, and array caps JSON before Appium resolution", async () => {
+    const root = tempRoot();
+    writeConfig(root);
+    for (const capsJson of ["{bad", "null", "[]", "42", '"text"']) {
+      const invalid = await resolveExecutionContext(options({ cwd: root, capsJson }));
+      expect(invalid).toEqual({ ok: false, success: false });
+    }
+
+    const valid = requireContext(
+      await resolveExecutionContext(options({ cwd: root, capsJson: '{"deviceName":"one"}' })),
+    );
+    expect(valid.context.executionMode).toBe("local");
+  });
+
+  test("validates Appium server and device selection contracts", async () => {
+    const root = tempRoot();
+    writeConfig(root);
+    const missingServer = await resolveExecutionContext(options({ cwd: root, driver: "appium" }));
+    expect(missingServer).toEqual({ ok: false, success: false });
+
+    const withDevice = await resolveExecutionContext(
+      options({ cwd: root, driver: "appium", appiumUrl: "http://127.0.0.1:4723", device: "one" }),
+    );
+    expect(withDevice).toEqual({ ok: false, success: false });
+
+    const valid = requireContext(
+      await resolveExecutionContext(
+        options({ cwd: root, driver: "appium", appiumUrl: "http://127.0.0.1:4723" }),
+      ),
+    );
+    expect(valid.context.executionMode).toBe("appium");
+  });
+
+  test("resolves default workers without overriding explicit or device-targeted choices", () => {
+    const explicit = options({ workers: 5 });
+    expect(resolveOptionsWithDefaultWorkers(explicit, {}, "local")).toBe(explicit);
+
+    expect(
+      resolveOptionsWithDefaultWorkers(options(), { defaults: { workers: 3 } }, "local").workers,
+    ).toBe(3);
+    expect(
+      resolveOptionsWithDefaultWorkers(options(), { platforms: ["android"] }, "local").workers,
+    ).toBeUndefined();
+    expect(
+      resolveOptionsWithDefaultWorkers(
+        options({ device: "one" }),
+        { defaults: { workers: 3 } },
+        "local",
+      ).workers,
+    ).toBeUndefined();
+  });
+
+  test("resolves process pools from CLI or config process counts and honors worker isolation", () => {
+    const cliPool = resolveProcessPool(options({ processes: 3 }), {});
+    expect(cliPool?.requestedWorkers).toBe(3);
+    expect(cliPool?.plan.processCount).toBe(3);
+
+    const configPool = resolveProcessPool(options(), { defaults: { processes: 2 } });
+    expect(configPool?.requestedWorkers).toBe(2);
+    expect(configPool?.plan.processCount).toBe(2);
+
+    expect(resolveProcessPool(options({ processes: 2, validateConfigOnly: true }), {})).toBeNull();
+    setEnv("SPANA_WORKER_PROCESS", "1");
+    expect(resolveProcessPool(options({ processes: 2 }), {})).toBeNull();
   });
 });
