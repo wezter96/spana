@@ -28,6 +28,9 @@ function parseBounds(s: string): Element["bounds"] {
   const y1 = parseInt(p1, 10);
   const x2 = parseInt(p2, 10);
   const y2 = parseInt(p3, 10);
+  if (![x1, y1, x2, y2].every(Number.isFinite)) {
+    return { x: 0, y: 0, width: 0, height: 0 };
+  }
   return { x: x1, y: y1, width: x2 - x1, height: y2 - y1 };
 }
 
