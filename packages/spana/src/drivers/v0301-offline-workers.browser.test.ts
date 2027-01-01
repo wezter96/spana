@@ -24,6 +24,8 @@ self.addEventListener("activate", (e) => e.waitUntil(clients.claim()));
 self.addEventListener("fetch", (e) => { if (e.request.url.includes("/api")) e.respondWith(fetch(e.request)); });`;
 const WORKER = `onmessage = () => fetch("/api?w" + Math.random()).then((r) => r.text())
   .then((t) => postMessage(navigator.onLine + ":" + t), () => postMessage(navigator.onLine + ":ERR"));`;
+const LATE_WORKER = `fetch("/api?late").then((r) => r.text())
+  .then((t) => postMessage(navigator.onLine + ":" + t), () => postMessage(navigator.onLine + ":ERR"));`;
 const page = (withSw: boolean) => `<!doctype html><body>offline lab<script>
   window.__ready = ${
     withSw
@@ -45,6 +47,8 @@ let server: http.Server;
 let base = "";
 let browser: DirectCdpBrowserHandle;
 const drivers: RawDriverService[] = [];
+let lateWorkerRequested: (() => void) | undefined;
+let releaseLateWorker: (() => void) | undefined;
 
 beforeAll(async () => {
   server = http.createServer((req, res) => {
@@ -52,6 +56,15 @@ beforeAll(async () => {
     if (url === "/sw.js" || url === "/worker.js") {
       res.writeHead(200, { "content-type": "application/javascript" });
       res.end(url === "/sw.js" ? SW : WORKER);
+    } else if (url === "/late-worker.js") {
+      lateWorkerRequested?.();
+      const gate = new Promise<void>((resolve) => {
+        releaseLateWorker = resolve;
+      });
+      void gate.then(() => {
+        res.writeHead(200, { "content-type": "application/javascript" });
+        res.end(LATE_WORKER);
+      });
     } else if (url === "/plain") {
       res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
       res.end("<!doctype html><body>plain</body>");
@@ -130,6 +143,25 @@ describe("0.30.1: setOffline reaches workers and service workers (Playwright par
       w.onmessage = (e) => r(e.data);
     })`);
     expect(got).toBe("ERR");
+    await app.setOffline(false);
+  });
+
+  test("a worker that attaches while offline cannot fetch before conditions apply", async () => {
+    const { app, driver } = await newApp();
+    if (!driver.beginFlow) throw new Error("expected driver.beginFlow");
+    await runEffectPromise(driver.beginFlow("offline-attaching-worker"));
+    await app.openLink(`${base}/plain`);
+    const requested = new Promise<void>((resolve) => {
+      lateWorkerRequested = resolve;
+    });
+    const probe = app.evaluate<string>(`new Promise((r) => {
+      const w = new Worker("/late-worker.js");
+      w.onmessage = (e) => r(e.data);
+    })`);
+    await requested;
+    await app.setOffline(true);
+    releaseLateWorker?.();
+    expect(await probe).toBe("false:ERR");
     await app.setOffline(false);
   });
 

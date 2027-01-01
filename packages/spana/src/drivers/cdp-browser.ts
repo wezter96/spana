@@ -1065,7 +1065,10 @@ export const makeLightweightCdpDriver = Effect.fn("Spana.makeLightweightCdpDrive
       cdpChannel
         .sendCommand(
           "Target.setAutoAttach",
-          { autoAttach: true, waitForDebuggerOnStart: false, flatten: true },
+          // Pause child targets (iframes and workers) until the attach handler installs the
+          // session's current emulation and scripts, so a worker created around setOffline
+          // cannot run its first fetch before offline/throttle conditions apply.
+          { autoAttach: true, waitForDebuggerOnStart: true, flatten: true },
           sessionId,
         )
         .catch(() => {}),
@@ -1656,16 +1659,18 @@ export const makeLightweightCdpDriver = Effect.fn("Spana.makeLightweightCdpDrive
       // A worker of an offline / throttled page is offline / throttled too, like Playwright's
       // context.setOffline (0.30.1): its own fetches do not go through the page's emulation.
       const conditions = currentNetworkConditions;
-      await Promise.all([
-        cdpChannel.sendCommand("Runtime.enable", {}, childSid).catch(() => {}),
-        conditions ? applyNetworkConditionsToSession(childSid, conditions) : undefined,
-      ]);
-      await cdpChannel.evaluateOnSession(childSid, SPANA_WASM_HOOK_SCRIPT).catch(() => {});
+      if (conditions) await applyNetworkConditionsToSession(childSid, conditions);
+      // A target paused at attach (waitForDebuggerOnStart) must resume before Runtime.enable or
+      // Runtime.evaluate: those wait for a paused worker to run and would deadlock here.
       if (waiting) {
         await cdpChannel
           .sendCommand("Runtime.runIfWaitingForDebugger", {}, childSid)
           .catch(() => {});
       }
+      await Promise.all([
+        cdpChannel.sendCommand("Runtime.enable", {}, childSid).catch(() => {}),
+        cdpChannel.evaluateOnSession(childSid, SPANA_WASM_HOOK_SCRIPT).catch(() => {}),
+      ]);
     })();
   };
 

@@ -11,6 +11,7 @@ import type { ProvConfig } from "../schemas/config.js";
 interface MockCdpParams {
   expression?: string;
   autoAttach?: boolean;
+  waitForDebuggerOnStart?: boolean;
   flatten?: boolean;
   sessionId?: string;
   targetId?: string;
@@ -46,6 +47,9 @@ function parseMockCdpMessage(raw: string): MockCdpMessage {
     if (expression) params.expression = expression;
     const autoAttach = asOptBoolean(rawParams["autoAttach"]);
     if (autoAttach !== undefined) params.autoAttach = autoAttach;
+    const waitForDebuggerOnStart = asOptBoolean(rawParams["waitForDebuggerOnStart"]);
+    if (waitForDebuggerOnStart !== undefined)
+      params.waitForDebuggerOnStart = waitForDebuggerOnStart;
     const flatten = asOptBoolean(rawParams["flatten"]);
     if (flatten !== undefined) params.flatten = flatten;
     const sessionId = asOptString(rawParams["sessionId"]);
@@ -234,6 +238,7 @@ describe("Direct CDP Cross-Origin Iframe (OOPIF) & engine: auto", () => {
         (m) =>
           m.method === "Target.setAutoAttach" &&
           m.params?.autoAttach === true &&
+          m.params.waitForDebuggerOnStart === true &&
           m.params.flatten === true,
       ),
     ).toBe(true);
