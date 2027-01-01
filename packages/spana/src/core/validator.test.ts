@@ -4,7 +4,12 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { globalRegistry } from "../gherkin/registry.js";
-import { validateFlowFile, validateFlows, validateProject } from "./validator.js";
+import {
+  summarizeValidationResults,
+  validateFlowFile,
+  validateFlows,
+  validateProject,
+} from "./validator.js";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 
@@ -43,6 +48,34 @@ describe("validator", () => {
     });
   });
 
+  test("rejects truthy non-string names and missing config objects", async () => {
+    const numericNamePath = writeTempModule(
+      "numeric-name.flow.ts",
+      "export default { name: 42, config: {}, fn: async () => {} };",
+    );
+    const missingConfigPath = writeTempModule(
+      "missing-config.flow.ts",
+      'export default { name: "missing-config", fn: async () => {} };',
+    );
+    const emptyNamePath = writeTempModule(
+      "empty-name.flow.ts",
+      'export default { name: "", config: {}, fn: async () => {} };',
+    );
+
+    expect(await validateFlowFile(numericNamePath)).toEqual({
+      file: numericNamePath,
+      error: "Invalid flow definition: missing name or fn",
+    });
+    expect(await validateFlowFile(missingConfigPath)).toEqual({
+      file: missingConfigPath,
+      error: "Invalid flow definition: missing name or fn",
+    });
+    expect(await validateFlowFile(emptyNamePath)).toEqual({
+      file: emptyNamePath,
+      error: "Invalid flow definition: missing name or fn",
+    });
+  });
+
   test("reports invalid default exports and collects errors across files", async () => {
     const invalidPath = writeTempModule(
       "invalid.flow.ts",
@@ -50,14 +83,32 @@ describe("validator", () => {
     );
     const missingPath = join(tempDir, "does-not-exist.flow.ts");
 
-    const errors = await validateFlows([invalidPath, missingPath]);
+    const validPath = writeTempModule(
+      "filter-valid.flow.ts",
+      'export default { name: "filter-valid", config: {}, fn: async () => {} };',
+    );
 
+    const errors = await validateFlows([invalidPath, missingPath, validPath]);
+
+    expect(errors).toHaveLength(2);
     expect(errors[0]).toEqual({
       file: invalidPath,
       error: "Invalid flow definition: missing name or fn",
     });
     expect(errors[1]?.file).toBe(missingPath);
     expect(errors[1]?.error).toContain("Failed to import");
+  });
+});
+
+describe("summarizeValidationResults", () => {
+  test("counts errors and warnings exactly", () => {
+    expect(
+      summarizeValidationResults([
+        { file: "a", error: "bad" },
+        { file: "b", message: "warn" },
+        { file: "c", error: "bad" },
+      ]),
+    ).toEqual({ errorCount: 2, warningCount: 1 });
   });
 });
 
@@ -81,6 +132,32 @@ describe("validateProject", () => {
     expect(first && "error" in first ? first.error : undefined).toBe(
       "Flow directory does not exist",
     );
+  });
+
+  test("reports malformed loaded flow definitions", async () => {
+    const malformedDir = join(tempDir, "malformed-flows");
+    mkdirSync(malformedDir, { recursive: true });
+    writeFileSync(
+      join(malformedDir, "empty-name.flow.ts"),
+      'export default { name: "", config: {}, fn: async () => {} };',
+    );
+    writeFileSync(
+      join(malformedDir, "missing-fn.flow.ts"),
+      'export default { name: "missing-fn", config: {} };',
+    );
+
+    const errors = await validateProject(malformedDir);
+
+    expect(errors).toEqual([
+      {
+        file: join(malformedDir, "empty-name.flow.ts"),
+        error: `Failed to load: Invalid flow definition in ${join(malformedDir, "empty-name.flow.ts")}`,
+      },
+      {
+        file: join(malformedDir, "missing-fn.flow.ts"),
+        error: `Failed to load: Invalid flow definition in ${join(malformedDir, "missing-fn.flow.ts")}`,
+      },
+    ]);
   });
 
   test("detects duplicate flow names", async () => {
@@ -112,7 +189,7 @@ describe("validateProject", () => {
     mkdirSync(platDir, { recursive: true });
     writeFileSync(
       join(platDir, "plat.flow.ts"),
-      'export default { name: "plat-test", config: { platforms: ["web", "windows"] }, fn: async () => {} };',
+      'export default { name: "plat-test", config: { platforms: ["web", "plan9"] }, fn: async () => {} };',
     );
 
     const errors = await validateProject(platDir);
@@ -120,9 +197,23 @@ describe("validateProject", () => {
 
     expect(platErrors).toHaveLength(1);
     const first = platErrors[0];
-    expect(first && "error" in first ? first.error : undefined).toContain(
-      'Invalid platform "windows"',
+    expect(first && "error" in first ? first.error : undefined).toBe(
+      'Invalid platform "plan9" - must be one of web, android, ios, harmonyos, electron, electrobun, macos, windows, linux, wasm, tvos, android-tv',
     );
+  });
+
+  test("accepts every supported platform value", async () => {
+    const platformDir = join(tempDir, "all-platforms");
+    mkdirSync(platformDir, { recursive: true });
+    writeFileSync(
+      join(platformDir, "platforms.flow.ts"),
+      `export default { name: "all-platforms", config: { platforms: [
+        "web", "android", "ios", "harmonyos", "electron", "electrobun",
+        "macos", "windows", "linux", "wasm", "tvos", "android-tv"
+      ] }, fn: async () => {} };`,
+    );
+
+    expect(await validateProject(platformDir)).toEqual([]);
   });
 
   test("returns no errors for valid flows", async () => {
@@ -140,6 +231,57 @@ describe("validateProject", () => {
     const errors = await validateProject(goodDir);
 
     expect(errors).toHaveLength(0);
+  });
+
+  test("reports project files that fail to import", async () => {
+    const brokenDir = join(tempDir, "broken-import");
+    mkdirSync(brokenDir, { recursive: true });
+    writeFileSync(join(brokenDir, "broken.flow.ts"), "throw new Error('import exploded');");
+
+    const errors = await validateProject(brokenDir);
+
+    expect(errors).toHaveLength(1);
+    const first = errors[0];
+    expect(first && "error" in first ? first.error : undefined).toContain("Failed to load:");
+    expect(first && "error" in first ? first.error : undefined).toContain("import exploded");
+  });
+
+  test("ignores broken step definitions when no feature file uses them", async () => {
+    const plainDir = join(tempDir, "plain-with-broken-steps");
+    mkdirSync(join(plainDir, "steps"), { recursive: true });
+    writeFileSync(
+      join(plainDir, "plain.flow.ts"),
+      'export default { name: "plain", config: {}, fn: async () => {} };',
+    );
+    writeFileSync(join(plainDir, "steps", "broken.steps.ts"), "throw new Error('unused steps');");
+
+    expect(await validateProject(plainDir)).toEqual([]);
+  });
+
+  test("reports broken step definitions before compiling feature files", async () => {
+    const brokenFeatureDir = join(tempDir, "feature-broken-steps");
+    mkdirSync(join(brokenFeatureDir, "steps"), { recursive: true });
+    writeFileSync(
+      join(brokenFeatureDir, "steps", "broken.steps.ts"),
+      "throw new Error('step import exploded');",
+    );
+    writeFileSync(
+      join(brokenFeatureDir, "demo.feature"),
+      "Feature: Broken steps\n  Scenario: Never compiles\n    Given anything\n",
+    );
+    writeFileSync(
+      join(brokenFeatureDir, "plain.flow.ts"),
+      'export default { name: "plain-mixed", config: {}, fn: async () => {} };',
+    );
+
+    const errors = await validateProject(brokenFeatureDir);
+
+    expect(errors).toHaveLength(1);
+    const first = errors[0];
+    expect(first?.file).toBe(brokenFeatureDir);
+    expect(first && "error" in first ? first.error : undefined).toContain(
+      "Failed to load step definitions: step import exploded",
+    );
   });
 
   test("accepts feature files when matching step definitions are present", async () => {
@@ -174,5 +316,7 @@ describe("validateProject", () => {
     const errors = await validateProject(featureDir);
 
     expect(errors).toHaveLength(0);
+    globalRegistry.clear();
+    expect(await validateProject(join(featureDir, "demo.feature"))).toEqual([]);
   });
 });
