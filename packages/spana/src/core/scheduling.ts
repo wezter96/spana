@@ -257,9 +257,14 @@ export function createWorkScheduler<T>(
   const locks = options.locks ?? new ScheduleLocks();
   const window = options.exclusiveWindow ?? "start";
   const chains = new Map<string, Chain>();
-  const pending = buildPendingEntries(units, chains, options.claimOf, options.weightOf);
-  let exclusiveCount = pending.filter((p) => p.claim.exclusive).length;
+  const unordered = buildPendingEntries(units, chains, options.claimOf, options.weightOf);
+  let exclusiveCount = unordered.filter((p) => p.claim.exclusive).length;
   const constrained = exclusiveCount > 0 || chains.size > 0;
+  // Without chains or exclusive units nothing reprioritizes after a lease, so one
+  // stable sort by weight gives the same order pickByPriority would: long units
+  // first, queue ties preserved. Skipping it would waste duration hints in the
+  // common lock-free run.
+  const pending = constrained ? unordered : unordered.toSorted((a, b) => b.weight - a.weight);
   const owner = {};
   let closed = false;
   let bypasses = 0;
