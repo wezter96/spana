@@ -136,7 +136,7 @@ function findSingleSourceInRange(
   for (let i = startIndex; i < segments.length; i++) {
     const seg = segments[i];
     if (!seg || seg[0] >= endOffset) break;
-    if (seg[1] < 0) return undefined;
+    if (seg[1] < 0) continue;
     if (only === undefined) only = seg[1];
     else if (only !== seg[1]) return undefined;
   }

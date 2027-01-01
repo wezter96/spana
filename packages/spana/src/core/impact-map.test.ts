@@ -66,6 +66,31 @@ describe("impact map (0.22 item 8)", () => {
     ]).toEqual([]);
   });
 
+  test("unmapped glue around one mapped source does not hide that source", () => {
+    const script = "abcdefgh\n";
+    const coverage = {
+      url: "http://x/app.js",
+      functions: [{ ranges: [{ startOffset: 0, endOffset: 7, count: 1 }] }],
+    };
+    expect([
+      ...executedSourceIndices(script, coverage, { sources: ["src/a.ts"], mappings: "AAAA,I" }),
+    ]).toEqual([0]);
+  });
+
+  test("a range beginning in unmapped glue uses the sole later mapped source", () => {
+    const script = "abcdefghijkl\n";
+    const coverage = {
+      url: "http://x/app.js",
+      functions: [{ ranges: [{ startOffset: 5, endOffset: 10, count: 1 }] }],
+    };
+    expect([
+      ...executedSourceIndices(script, coverage, {
+        sources: ["src/a.ts"],
+        mappings: "AAAA,I,IAAA",
+      }),
+    ]).toEqual([0]);
+  });
+
   test("a mapped range ending exactly at an unmapped segment keeps its source", () => {
     const script = "abcdefgh\n";
     const coverage = {
