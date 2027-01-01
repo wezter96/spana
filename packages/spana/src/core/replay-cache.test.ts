@@ -584,7 +584,11 @@ describe("Verified Replay Cache (.spana/cache) & --strict-cache", () => {
       mode: "read-write",
     });
     await run.act("submit payment");
-    const wrapped = new Error("wrapper", { cause: new ProviderUnavailableError("offline") });
+    const outage = new AggregateError(
+      [new ProviderUnavailableError("offline"), undefined],
+      "provider aggregate",
+    );
+    const wrapped = new Error("wrapper", { cause: outage });
 
     expect(run.markFailed(wrapped)).toBe(0);
     expect(store.get(key)).not.toBeNull();

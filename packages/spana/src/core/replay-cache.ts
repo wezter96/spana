@@ -414,7 +414,8 @@ export class ProviderUnavailableError extends Error {
 function isProviderUnavailable(error: unknown): boolean {
   const pending: unknown[] = [error];
   const seen = new Set<unknown>();
-  for (let current = pending.pop(); current !== undefined; current = pending.pop()) {
+  while (pending.length > 0) {
+    const current = pending.pop();
     if (seen.has(current)) continue;
     seen.add(current);
     if (current instanceof ProviderUnavailableError) return true;
