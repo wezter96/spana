@@ -389,10 +389,9 @@ export function adbAppState(
 
 // mFocusedApp can still name the last activity while a system dialog or launcher owns input.
 function focusedPackage(output: string): string {
-  const focus =
-    /^\s*mCurrentFocus=(.*)$/m.exec(output)?.[1] ??
-    /^\s*mFocusedApp=(.*)$/m.exec(output)?.[1] ??
-    "";
+  const currentFocus = [...output.matchAll(/^\s*mCurrentFocus=(.*)$/gm)].at(-1)?.[1];
+  const focusedApp = [...output.matchAll(/^\s*mFocusedApp=(.*)$/gm)].at(-1)?.[1];
+  const focus = currentFocus ?? focusedApp ?? "";
   if (
     /Application (?:Not Responding|Error)|AppErrorDialog|AppNotRespondingDialog|DeprecatedTargetSdkVersionDialog/.test(
       focus,

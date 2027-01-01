@@ -12,6 +12,7 @@ import { validateConfig } from "../../schemas/config.js";
 import { executeFlow, type EngineConfig } from "../../core/engine.js";
 import {
   adbAppState,
+  adbForegroundPackage,
   adbKeyboardShown,
   hiddenApiPolicyCommand,
   setAndroidAnimations,
@@ -235,6 +236,29 @@ describe("batched adb calls", () => {
     const { calls, deps } = fakeAdb(output);
     expect(adbAppState("emulator-5554", PKG, deps)).toBe(expected);
     expect(calls).toHaveLength(1);
+  });
+
+  test("adbForegroundPackage reads the current focus that follows a stale LAST ANR block", () => {
+    const dump =
+      "  mCurrentFocus=null\n" +
+      "  mFocusedApp=ActivityRecord{992d6cb u0 com.google.android.apps.nexuslauncher/.NexusLauncherActivity} t8}\n" +
+      "  mCurrentFocus=Window{eeb69bf u0 Application Not Responding: com.google.android.apps.nexuslauncher}\n" +
+      "  mFocusedApp=ActivityRecord{8a9ebdf u0 com.wezter96.spana.testapp/.MainActivity} t18}\n";
+    const { calls, deps } = fakeAdb(dump);
+    expect(adbForegroundPackage("emulator-5554", deps)).toBe("android");
+    expect(calls).toHaveLength(1);
+    const state = fakeAdb(`${dump}__running\n`);
+    expect(adbAppState("emulator-5554", PKG, state.deps)).toBe("background");
+  });
+
+  test("a current null focus stays empty even when mFocusedApp names the app", () => {
+    const dump =
+      `  mCurrentFocus=Window{1 u0 ${PKG}/.MainActivity}\n` +
+      `  mFocusedApp=ActivityRecord{1 u0 ${PKG}/.MainActivity}\n` +
+      "  mCurrentFocus=null\n" +
+      `  mFocusedApp=ActivityRecord{1 u0 ${PKG}/.MainActivity}\n`;
+    const { deps } = fakeAdb(dump);
+    expect(adbForegroundPackage("emulator-5554", deps)).toBe("");
   });
 
   test.each([

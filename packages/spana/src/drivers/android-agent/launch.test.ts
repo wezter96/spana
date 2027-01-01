@@ -92,6 +92,51 @@ describe("Android foreground after clear", () => {
     expect(taps).toEqual([]);
   });
 
+  test("taps Wait and recovers when the window dump includes a stale LAST ANR block", async () => {
+    const commands: string[] = [];
+    const taps: number[][] = [];
+    let dismissed = false;
+    const anr =
+      "  mCurrentFocus=null\n" +
+      "  mFocusedApp=ActivityRecord{992d6cb u0 com.google.android.apps.nexuslauncher/.NexusLauncherActivity} t8}\n" +
+      "  mCurrentFocus=Window{eeb69bf u0 Application Not Responding: com.google.android.apps.nexuslauncher}\n" +
+      "  mFocusedApp=ActivityRecord{8a9ebdf u0 dev.spana.test/.MainActivity} t18}\n";
+    const foreground = `  mCurrentFocus=Window{8a9ebdf u0 ${app}}\n  mFocusedApp=ActivityRecord{8a9ebdf u0 ${app}}\n`;
+    const ui = {
+      hierarchy: async () => ({
+        bounds: { x: 0, y: 0, width: 1080, height: 2400 },
+        children: [
+          {
+            attributes: { package: "android", "resource-id": "android:id/aerr_close" },
+            clickable: true,
+            bounds: { x: 70, y: 1174, width: 940, height: 126 },
+          },
+          {
+            attributes: { package: "android", "resource-id": "android:id/aerr_wait" },
+            clickable: true,
+            bounds: { x: 70, y: 1300, width: 940, height: 126 },
+          },
+        ],
+      }),
+      tap: async (x: number, y: number) => {
+        taps.push([x, y]);
+        dismissed = true;
+      },
+    };
+    const deps = {
+      adbPath: () => "adb",
+      command: (_file: string, args: string[]) => {
+        const command = args.slice(3).join(" ");
+        commands.push(command);
+        if (!command.includes("dumpsys")) return "Success";
+        return dismissed ? foreground : anr;
+      },
+    };
+    await launchWithAdb("emulator-5554", pkg, { clearState: true }, ui, deps);
+    expect(taps).toEqual([[540, 1363]]);
+    expect(commands.filter((cmd) => cmd.includes("am start"))).toHaveLength(1);
+  });
+
   test("does not mistake an unrelated system confirmation for a crash or SDK warning", async () => {
     const { deps, ui, taps } = fixture("android/.Dialog", app);
     const hierarchy = async () => ({
