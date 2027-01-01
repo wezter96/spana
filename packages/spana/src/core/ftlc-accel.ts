@@ -93,6 +93,62 @@ export interface FtlcCdpBatchPlan {
   }>;
 }
 
+function nonNegativeInteger(value: number): boolean {
+  return Number.isSafeInteger(value) && value >= 0;
+}
+
+function nonNegativeNumber(value: number): boolean {
+  return value >= 0;
+}
+
+function validOptional(value: number | undefined, valid: (value: number) => boolean): boolean {
+  return value === undefined || valid(value);
+}
+
+function validCacheCheckResult(result: FtlcCacheCheckResult): boolean {
+  return (
+    validOptional(result.hits, nonNegativeInteger) &&
+    validOptional(result.misses, nonNegativeInteger) &&
+    validOptional(result.total, nonNegativeInteger) &&
+    validOptional(result.uniqueFiles, nonNegativeInteger) &&
+    validOptional(result.elapsedMs, nonNegativeNumber) &&
+    (result.hitIndices?.every(nonNegativeInteger) ?? true) &&
+    (result.missIndices?.every(nonNegativeInteger) ?? true)
+  );
+}
+
+function validCdpBatchResult(result: FtlcCdpBatchResult): boolean {
+  if (!result.results) return false;
+  const counts = [
+    result.passed,
+    result.failed,
+    result.totalFlows,
+    result.totalSteps,
+    result.browsers,
+    result.workers,
+  ];
+  const timings = [
+    result.launchMs,
+    result.runMs,
+    result.wallMs,
+    result.flowsPerSec,
+    result.statesPerSec,
+    result.p50FlowMs,
+    result.p95FlowMs,
+    result.maxFlowMs,
+  ];
+  return (
+    counts.every((value) => validOptional(value, nonNegativeInteger)) &&
+    timings.every((value) => validOptional(value, nonNegativeNumber)) &&
+    result.results.every(
+      (outcome) =>
+        nonNegativeInteger(outcome.id) &&
+        nonNegativeNumber(outcome.durationMs) &&
+        nonNegativeInteger(outcome.steps),
+    )
+  );
+}
+
 const CacheCheckJson = Schema.fromJsonString(CacheCheckResultSchema);
 const CdpBatchJson = Schema.fromJsonString(CdpBatchResultSchema);
 
@@ -142,7 +198,9 @@ export function checkResultCacheWithFtlc(
     });
     if (res.status !== 0 || !res.stdout) return null;
     const decoded = Schema.decodeOption(CacheCheckJson)(res.stdout.trim());
-    return Option.isSome(decoded) && decoded.value.ok ? decoded.value : null;
+    return Option.isSome(decoded) && decoded.value.ok && validCacheCheckResult(decoded.value)
+      ? decoded.value
+      : null;
   } catch (err) {
     if (isRecord(err)) return null;
     return null;
@@ -164,20 +222,22 @@ export async function runCdpBatchWithFtlc(
     const payload = JSON.stringify(plan);
     const res = await new Promise<{ status: number | null; stdout: string }>((done, reject) => {
       const child = spawn(bin, ["cdp-batch", "-"], { stdio: ["pipe", "pipe", "ignore"] });
-      let stdout = "";
+      const stdoutChunks: Buffer[] = [];
       child.stdout.on("data", (chunk: Buffer) => {
-        stdout += chunk.toString("utf8");
+        stdoutChunks.push(chunk);
       });
       child.stdin.on("error", () => {
         // Child may exit early on invalid plan or signal.
       });
       child.once("error", reject);
-      child.once("close", (status) => done({ status, stdout }));
+      child.once("close", (status) =>
+        done({ status, stdout: Buffer.concat(stdoutChunks).toString("utf8") }),
+      );
       child.stdin.end(payload, "utf8");
     });
     if (!res.stdout.trim()) return null;
     const decoded = Schema.decodeOption(CdpBatchJson)(res.stdout.trim());
-    return Option.isSome(decoded) ? decoded.value : null;
+    return Option.isSome(decoded) && validCdpBatchResult(decoded.value) ? decoded.value : null;
   } catch {
     return null;
   }
