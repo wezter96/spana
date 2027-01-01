@@ -100,9 +100,8 @@ function formatPointerAction(action: RecordedAction): string {
   const point = formatCoordinatePoint(action.params);
   if (!point) return `await app.${action.type}();`;
   if (action.type === "tap") return `await app.tapXY(${point});`;
-  if (action.type === "longPress") return `await app.longPressXY(${point});`;
-  return `await app.tapXY(${point});
-  await app.tapXY(${point});`;
+  if (action.type === "doubleTap") return `await app.doubleTapXY(${point});`;
+  return `await app.longPressXY(${point});`;
 }
 
 const ACTION_FORMATTERS = {

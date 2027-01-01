@@ -1,5 +1,5 @@
 import { describe, expect, test, beforeEach } from "bun:test";
-import { createServer } from "node:net";
+import { createServer, type Server } from "node:net";
 import { rejectionOf } from "../testing/rejection-of.js";
 import {
   allocateFreePort,
@@ -9,10 +9,37 @@ import {
   resetAllocator,
 } from "./port-allocator.js";
 
-async function closeServer(server: ReturnType<typeof createServer>): Promise<void> {
+async function closeServer(server: Server): Promise<void> {
   await new Promise<void>((resolve) => {
     server.close(() => resolve());
   });
+}
+
+async function listenOn(port: number): Promise<Server> {
+  const server = createServer();
+  await new Promise<void>((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(port, "127.0.0.1", () => {
+      server.off("error", reject);
+      resolve();
+    });
+  });
+  return server;
+}
+
+async function holdConsecutivePorts(count: number): Promise<{ base: number; servers: Server[] }> {
+  for (let base = 41_000; base + count <= 60_000; base += count) {
+    const servers: Server[] = [];
+    try {
+      for (let offset = 0; offset < count; offset++) {
+        servers.push(await listenOn(base + offset));
+      }
+      return { base, servers };
+    } catch {
+      await Promise.all(servers.map((server) => closeServer(server)));
+    }
+  }
+  throw new Error(`Could not find ${count} consecutive free ports for port-allocator test`);
 }
 
 describe("allocateFreePort", () => {
@@ -21,36 +48,32 @@ describe("allocateFreePort", () => {
   });
 
   test("skips a port another process holds, such as another run's adb forward", async () => {
-    const holder = createServer();
-    const held = await new Promise<number>((resolve) => {
-      holder.listen(0, "127.0.0.1", () => {
-        const addr = holder.address();
-        resolve(addr && typeof addr !== "string" ? addr.port : 0);
-      });
-    });
+    const { base, servers } = await holdConsecutivePorts(2);
+    const [held, freeNeighbor] = servers;
+    // Bind then release the neighbour: held is occupied by this fixture while base + 1 is
+    // proven free at the moment the allocator scans the range.
+    await closeServer(freeNeighbor!);
     try {
-      const allocated = await allocateFreePort(held, 4);
-      expect(allocated).not.toBe(held);
-      expect(allocated).toBeGreaterThan(held);
-      expect(allocated).toBeLessThanOrEqual(held + 3);
+      expect(await allocateFreePort(base, 4)).toBe(base + 1);
     } finally {
-      await closeServer(holder);
+      await closeServer(held!);
     }
   });
 
   test("failed probes do not keep a candidate reserved after the holder closes", async () => {
-    const holder = createServer();
-    const held = await new Promise<number>((resolve) => {
-      holder.listen(0, "127.0.0.1", () => {
-        const addr = holder.address();
-        resolve(addr && typeof addr !== "string" ? addr.port : 0);
-      });
-    });
-
-    expect(await allocateFreePort(held, 2)).toBe(held + 1);
-    await closeServer(holder);
-    resetAllocator();
-    expect(await allocateFreePort(held, 1)).toBe(held);
+    const { base, servers } = await holdConsecutivePorts(2);
+    const [holder, freeNeighbor] = servers;
+    await closeServer(freeNeighbor!);
+    let holderOpen = true;
+    try {
+      expect(await allocateFreePort(base, 2)).toBe(base + 1);
+      await closeServer(holder!);
+      holderOpen = false;
+      resetAllocator();
+      expect(await allocateFreePort(base, 1)).toBe(base);
+    } finally {
+      if (holderOpen) await closeServer(holder!);
+    }
   });
 
   test("never returns port zero or rejects merely because scan candidates are invalid", async () => {

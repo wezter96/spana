@@ -324,4 +324,5 @@ export const CLOSED_PROXY_SYNC_METHODS = new Set<PropertyKey>([
   "frame",
 ]);
 
-export const TAP_LIKE_STEP = /^(tap|tapXY|doubleTap|longPress|longPressXY|mouse\.click)\b/;
+export const TAP_LIKE_STEP =
+  /^(tap|tapXY|doubleTapXY|doubleTap|longPress|longPressXY|mouse\.click)\b/;

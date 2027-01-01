@@ -8,7 +8,13 @@ export interface SelectorWarning {
 }
 
 function isCoordinateTap(step: StepResult): boolean {
-  if (step.command === "tapXY" || step.command === "longPressXY") return true;
+  if (
+    step.command === "tapXY" ||
+    step.command === "doubleTapXY" ||
+    step.command === "longPressXY"
+  ) {
+    return true;
+  }
   return isRecord(step.selector) && "point" in step.selector;
 }
 

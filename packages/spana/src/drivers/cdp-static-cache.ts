@@ -107,12 +107,20 @@ function hasUncacheableResponseHeaders(h: HeaderBag, cc: Map<string, string | tr
 }
 
 function numericCacheDirective(value: string | true | undefined): number {
-  return typeof value === "string" && value.length > 0 ? Number(value) : Number.NaN;
+  if (typeof value !== "string" || value.length === 0) return Number.NaN;
+  const parsed = Number(value);
+  return Number.isFinite(parsed) && Math.abs(parsed) <= Number.MAX_SAFE_INTEGER
+    ? parsed
+    : Number.NaN;
 }
 
 function cacheControlLifetimeMs(cc: Map<string, string | true>, age: number): number | undefined {
   const maxAge = numericCacheDirective(cc.get("max-age"));
-  if (cc.has("max-age")) return maxAge > 0 ? Math.max(0, maxAge - age) * 1000 : 0;
+  if (cc.has("max-age")) {
+    if (!(maxAge > 0)) return 0;
+    const lifetimeMs = (maxAge - age) * 1000;
+    return Number.isFinite(lifetimeMs) ? Math.max(0, lifetimeMs) : 0;
+  }
   return undefined;
 }
 
@@ -120,11 +128,11 @@ function expiresLifetimeMs(h: HeaderBag, now: number, ageSeconds: number): numbe
   if (h["expires"] === undefined) return 0;
   const exp = Date.parse(h["expires"]);
   const rawDate = h["date"];
-  const hasDate = rawDate !== undefined;
-  const date = hasDate ? Date.parse(rawDate) : now;
+  const date = rawDate !== undefined ? Date.parse(rawDate) : now;
   if (!Number.isFinite(exp) || !Number.isFinite(date)) return 0;
-  const freshnessStart = hasDate ? date + ageSeconds * 1000 : date;
-  return exp > freshnessStart ? exp - freshnessStart : 0;
+  const freshnessStart = date + ageSeconds * 1000;
+  const lifetime = exp - freshnessStart;
+  return Number.isFinite(lifetime) && lifetime > 0 ? lifetime : 0;
 }
 
 /**

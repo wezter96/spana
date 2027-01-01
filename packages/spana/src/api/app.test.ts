@@ -438,6 +438,26 @@ describe("promise app", () => {
     expect(events).toContainEqual(["takeScreenshot"]);
   });
 
+  test("doubleTapXY records a coordinate double tap and uses the platform gesture", async () => {
+    const { driver, events } = createDriver(createElement());
+    const withDom = {
+      ...driver,
+      domChannel: uncheckedCast<DomChannel>({ isConnected: () => true }),
+    };
+    const { recorder, stepCalls } = createRecorder();
+    const app = createPromiseApp(withDom, "com.example.app", { parse }, recorder);
+
+    await app.doubleTapXY(7, 9);
+
+    expect(stepCalls).toEqual([
+      {
+        command: "doubleTapXY",
+        opts: { selector: { point: { x: 7, y: 9 } }, captureScreenshot: true },
+      },
+    ]);
+    expect(events).toEqual([["doubleTapAtCoordinate", 7, 9]]);
+  });
+
   test("launch merges default launch options with per-call overrides", async () => {
     const { driver, events } = createDriver(createElement());
     const app = createPromiseApp(driver, "com.example.app", { parse }, undefined, {

@@ -161,7 +161,15 @@ describe("wrapRawPageWithStepRecording boundaries", () => {
 
 describe("TAP_LIKE_STEP boundaries", () => {
   test("matches exactly the tap-like step names", () => {
-    for (const name of ["tap", "tapXY", "doubleTap", "longPress", "longPressXY", "mouse.click"]) {
+    for (const name of [
+      "tap",
+      "tapXY",
+      "doubleTap",
+      "doubleTapXY",
+      "longPress",
+      "longPressXY",
+      "mouse.click",
+    ]) {
       expect(TAP_LIKE_STEP.test(name)).toBe(true);
     }
   });

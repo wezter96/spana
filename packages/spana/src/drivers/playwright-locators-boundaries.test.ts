@@ -4,8 +4,10 @@ import {
   isDomWaitForMatchResult,
   parseDialogType,
   parseDomElementMatches,
+  resolvePlaywrightLocator,
   selectorToFrameCss,
   splitFrameSelector,
+  type PlaywrightLocatorScope,
 } from "./playwright-locators.js";
 import { uncheckedCast } from "../core/unchecked-generic.js";
 
@@ -40,6 +42,29 @@ describe("selectorToFrameCss shape boundaries", () => {
     const label = selectorToFrameCss(sel({ accessibilityLabel: evil }));
     const pairForm = /^\[aria-label="(?:[^"\\]|\\.)*"\], iframe\[title="(?:[^"\\]|\\.)*"\]$/;
     expect(pairForm.test(label)).toBe(true);
+  });
+
+  test("backslashes are escaped before quotes in frame attribute values", () => {
+    expect(selectorToFrameCss(sel({ testID: 'a\\"b' }))).toBe(String.raw`[data-testid="a\\\"b"]`);
+    expect(selectorToFrameCss(sel({ testID: "x\\" }))).toBe(String.raw`[data-testid="x\\"]`);
+    expect(selectorToFrameCss(sel({ accessibilityLabel: 'a\\"b' }))).toBe(
+      String.raw`[aria-label="a\\\"b"], iframe[title="a\\\"b"]`,
+    );
+    expect(selectorToFrameCss(sel({ accessibilityLabel: "x\\" }))).toBe(
+      String.raw`[aria-label="x\\"], iframe[title="x\\"]`,
+    );
+  });
+
+  test("role css fallback escapes backslashes before quotes", () => {
+    const selectors: string[] = [];
+    const scope = uncheckedCast<PlaywrightLocatorScope>({
+      locator: (selector: string) => {
+        selectors.push(selector);
+        return {};
+      },
+    });
+    resolvePlaywrightLocator(scope, { role: 'custom"role\\' });
+    expect(selectors).toEqual([String.raw`[role="custom\"role\\"]`]);
   });
 });
 

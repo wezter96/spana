@@ -233,6 +233,8 @@ export interface PromiseApp<T extends string = string, R extends string = string
   batch(ops: BatchInput<T>, opts?: { timeout?: number }): Promise<void>;
   tap(selector: ExtendedSelector<T>, opts?: WaitOptions): Promise<void>;
   tapXY(x: number, y: number): Promise<void>;
+  /** Double tap at viewport/device coordinates with the platform's double-tap gesture. */
+  doubleTapXY(x: number, y: number): Promise<void>;
   doubleTap(selector: ExtendedSelector<T>, opts?: WaitOptions): Promise<void>;
   longPress(
     selector: ExtendedSelector<T>,

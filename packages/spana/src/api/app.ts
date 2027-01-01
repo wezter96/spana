@@ -477,6 +477,11 @@ export function createPromiseApp<T extends string = string, R extends string = s
         selector: { point: { x, y } },
         captureScreenshot: true,
       }),
+    doubleTapXY: (x, y) =>
+      runStep("doubleTapXY", () => runEffectPromise(coord.doubleTapXY(x, y)), {
+        selector: { point: { x, y } },
+        captureScreenshot: true,
+      }),
     doubleTap: (selector, opts) =>
       runStep("doubleTap", () => runEffectPromise(coord.doubleTap(selector, opts)), {
         selector,

@@ -81,6 +81,13 @@ export default flow("Empty Flow", async ({ app, expect }) => {
     expect(code).toContain(`  await app.doubleTap({ testID: "item" });`);
   });
 
+  test("doubleTap with point params generates a real coordinate double tap", () => {
+    const actions: RecordedAction[] = [makeAction({ type: "doubleTap", params: { x: 25, y: 40 } })];
+    const code = generateFlowCode("DoubleTap point", actions);
+    expect(code).toContain(`  await app.doubleTapXY(25, 40);`);
+    expect(code).not.toContain("app.tapXY(25, 40);\n  await app.tapXY(25, 40);");
+  });
+
   test("longPress with testID selector", () => {
     const actions: RecordedAction[] = [
       makeAction({ type: "longPress", selector: { testID: "item" } }),

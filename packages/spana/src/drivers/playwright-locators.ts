@@ -16,15 +16,19 @@ import {
   type PlaywrightConfig,
 } from "./playwright-launch.js";
 
+function escapeCssAttributeValue(value: string): string {
+  return value.replaceAll("\\", "\\\\").replaceAll('"', '\\"');
+}
+
 export function selectorToFrameCss(frameSel: Selector): string {
   if (typeof frameSel === "string") return frameSel;
   if (typeof frameSel === "object") {
     if ("css" in frameSel && frameSel.css) return frameSel.css;
     if ("testID" in frameSel && frameSel.testID) {
-      return `[data-testid="${frameSel.testID.replaceAll('"', '\\"')}"]`;
+      return `[data-testid="${escapeCssAttributeValue(frameSel.testID)}"]`;
     }
     if ("accessibilityLabel" in frameSel && frameSel.accessibilityLabel) {
-      const label = frameSel.accessibilityLabel.replaceAll('"', '\\"');
+      const label = escapeCssAttributeValue(frameSel.accessibilityLabel);
       return `[aria-label="${label}"], iframe[title="${label}"]`;
     }
   }
@@ -262,7 +266,7 @@ function resolveRoleLocator(
   selector: Extract<NonPointObjectSelector, { role: string }>,
 ): Locator {
   if (!isPlaywrightAriaRole(selector.role)) {
-    return scope.locator(`[role="${selector.role.replaceAll('"', '\\"')}"]`);
+    return scope.locator(`[role="${escapeCssAttributeValue(selector.role)}"]`);
   }
   return scope.getByRole(selector.role, {
     ...ifDefined(selector.name, (v) => ({ name: v })),

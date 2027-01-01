@@ -129,7 +129,11 @@ function fakeRecordingAgent() {
       void events.push(`longPress:${JSON.stringify(selector)}`),
     inputText: async (text: string) => void events.push(`inputText:${text}`),
     tapXY: async (x: number, y: number) => void events.push(`tapXY:${x},${y}`),
+    doubleTapXY: async (x: number, y: number) => void events.push(`doubleTapXY:${x},${y}`),
     longPressXY: async (x: number, y: number) => void events.push(`longPressXY:${x},${y}`),
+    flowApp: async () => ({
+      doubleTapXY: async (x: number, y: number) => void events.push(`doubleTapXY:${x},${y}`),
+    }),
     scroll: async (direction: string) => void events.push(`scroll:${direction}`),
     swipe: async (direction: string) => void events.push(`swipe:${direction}`),
     pressKey: async (key: string) => void events.push(`pressKey:${key}`),
@@ -169,6 +173,16 @@ describe("recording execution contracts", () => {
     const fake = fakeRecordingAgent();
     await executeFake(fake, { platform: "web", actionType: "tap", params: { x: 25, y: 40 } });
     expect(fake.events).toEqual(["tapXY:25,40"]);
+  });
+
+  test("uses a single real double-tap gesture for coordinate doubleTap", async () => {
+    const fake = fakeRecordingAgent();
+    await executeFake(fake, {
+      platform: "web",
+      actionType: "doubleTap",
+      params: { x: 25, y: 40 },
+    });
+    expect(fake.events).toEqual(["doubleTapXY:25,40"]);
   });
 
   test("prefers an explicit selector over point params", async () => {

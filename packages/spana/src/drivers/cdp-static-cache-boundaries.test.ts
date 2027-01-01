@@ -70,6 +70,16 @@ describe("cache-control parsing boundaries", () => {
     expect(life({ "cache-control": "s-maxage=abc, max-age=600" })).toBe(600_000);
   });
 
+  test("non-finite and overflowing max-age values fail closed", () => {
+    expect(life({ "cache-control": "max-age=Infinity" })).toBe(0);
+    expect(life({ "cache-control": "max-age=-Infinity" })).toBe(0);
+    expect(life({ "cache-control": "max-age=NaN" })).toBe(0);
+    expect(life({ "cache-control": "max-age=1e309" })).toBe(0);
+    expect(life({ "cache-control": "max-age=1e306" })).toBe(0);
+    expect(life({ "cache-control": "max-age=9007199254740992" })).toBe(0);
+    expect(life({ "cache-control": "max-age=600", age: "100" })).toBe(500_000);
+  });
+
   test("a bare max-age flag invents no freshness", () => {
     expect(life({ "cache-control": "max-age" })).toBe(0);
     expect(life({ "cache-control": "s-maxage, max-age=600" })).toBe(600_000);
@@ -109,6 +119,13 @@ describe("expires fallback boundaries", () => {
 
   test("missing date header falls back to now", () => {
     expect(life({ expires: "Thu, 01 Jan 2026 01:00:00 GMT" })).toBe(3600_000);
+  });
+
+  test("reported age is still deducted when date falls back to now", () => {
+    const expires = "Thu, 01 Jan 2026 01:00:00 GMT";
+    expect(life({ expires, age: "1800" })).toBe(1800_000);
+    expect(life({ expires, age: "3600" })).toBe(0);
+    expect(life({ expires, age: "99999" })).toBe(0);
   });
 
   test("reported age is deducted from the expires window", () => {

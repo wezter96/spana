@@ -1717,6 +1717,15 @@ export function createCoordinator<T extends string = string, R extends string = 
       options,
     });
 
+  const doubleTapAt = (x: number, y: number): Effect.Effect<void, DriverError> =>
+    driver.domChannel
+      ? driver.doubleTapAtCoordinate(x, y)
+      : Effect.gen(function* () {
+          yield* driver.tapAtCoordinate(x, y);
+          yield* Effect.sleep(Duration.millis(200));
+          yield* driver.tapAtCoordinate(x, y);
+        });
+
   const api = {
     tap: (
       selector: ExtendedSelector,
@@ -1734,21 +1743,17 @@ export function createCoordinator<T extends string = string, R extends string = 
         yield* afterMutation();
       }),
 
+    doubleTapXY: (x: number, y: number): Effect.Effect<void, DriverError> =>
+      Effect.gen(function* () {
+        yield* doubleTapAt(x, y);
+        yield* afterMutation();
+      }),
+
     doubleTap: (
       selector: ExtendedSelector,
       opts?: WaitOptions,
     ): Effect.Effect<void, ElementNotFoundError | WaitTimeoutError | DriverError> =>
-      Effect.asVoid(
-        runGuardedPointerAction(selector, opts, "doubleTap", (x, y) =>
-          driver.domChannel
-            ? driver.doubleTapAtCoordinate(x, y)
-            : Effect.gen(function* () {
-                yield* driver.tapAtCoordinate(x, y);
-                yield* Effect.sleep(Duration.millis(200));
-                yield* driver.tapAtCoordinate(x, y);
-              }),
-        ),
-      ),
+      Effect.asVoid(runGuardedPointerAction(selector, opts, "doubleTap", doubleTapAt)),
 
     longPress: (
       selector: ExtendedSelector,

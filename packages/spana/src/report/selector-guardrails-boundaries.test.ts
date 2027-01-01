@@ -17,9 +17,9 @@ describe("analyzeStepQuality boundaries", () => {
     expect(analyzeStepQuality([])).toEqual([]);
   });
 
-  test("plain tap is not a coordinate tap; tapXY and longPressXY are", () => {
+  test("plain tap is not a coordinate tap; coordinate pointer steps are", () => {
     expect(analyzeStepQuality([step({ command: "tap" })])).toEqual([]);
-    for (const command of ["tapXY", "longPressXY"]) {
+    for (const command of ["tapXY", "doubleTapXY", "longPressXY"]) {
       const warnings = analyzeStepQuality([step({ command })]);
       expect(warnings.map((w) => w.rule)).toEqual(["coordinate-tap"]);
     }

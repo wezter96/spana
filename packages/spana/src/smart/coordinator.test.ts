@@ -11,6 +11,7 @@ import type { Element } from "../schemas/element.js";
 import { DriverError, ElementNotFoundError, TextMismatchError } from "../errors.js";
 import { createCoordinator } from "./coordinator.js";
 import { rejectionOf } from "../testing/rejection-of.js";
+import { uncheckedCast } from "../core/unchecked-generic.js";
 
 const deviceInfo: DeviceInfo = {
   platform: "web",
@@ -125,6 +126,49 @@ describe("coordinator", () => {
     ]);
     expect(doubleTaps).toEqual([]);
     expect(longPresses).toEqual([{ x: 25, y: 40, duration: 1000 }]);
+  });
+
+  test("doubleTapXY performs the double-tap gesture at exact coordinates and settles once", async () => {
+    const events: string[] = [];
+    const { driver } = createDriver([createElement()], {
+      tapAtCoordinate: (x, y) => {
+        events.push(`tap:${x},${y}`);
+        return Effect.void;
+      },
+      doubleTapAtCoordinate: (x, y) => {
+        events.push(`doubleTap:${x},${y}`);
+        return Effect.void;
+      },
+      waitForNativeIdle: () => {
+        events.push("idle");
+        return Effect.void;
+      },
+    });
+    const coordinator = createCoordinator(driver, { parse, waitForIdleTimeout: 10 });
+
+    await runEffectPromise(coordinator.doubleTapXY(7, 9));
+
+    expect(events).toEqual(["tap:7,9", "tap:7,9", "idle"]);
+  });
+
+  test("doubleTapXY uses doubleTapAtCoordinate when a DOM channel is attached", async () => {
+    const events: string[] = [];
+    const { driver } = createDriver([createElement()], {
+      domChannel: uncheckedCast<never>({ isConnected: () => true }),
+      tapAtCoordinate: (x, y) => {
+        events.push(`tap:${x},${y}`);
+        return Effect.void;
+      },
+      doubleTapAtCoordinate: (x, y) => {
+        events.push(`doubleTap:${x},${y}`);
+        return Effect.void;
+      },
+    });
+    const coordinator = createCoordinator(driver, { parse });
+
+    await runEffectPromise(coordinator.doubleTapXY(11, 13));
+
+    expect(events).toEqual(["doubleTap:11,13"]);
   });
 
   test("prefers clickable container coordinates for nested label targets", async () => {

@@ -89,8 +89,8 @@ const ACTION_EXECUTORS: Record<RecordedActionType, ActionExecutor> = {
     }
     const point = pointFromParams(params);
     if (point) {
-      await agentSession.tapXY(point.x, point.y);
-      await agentSession.tapXY(point.x, point.y);
+      const app = await agentSession.flowApp();
+      await app.doubleTapXY(point.x, point.y);
     }
   },
   longPress: async ({ agentSession, selector, params }) => {
