@@ -208,23 +208,34 @@ export async function readDurationHintsFile(filePath: string): Promise<Record<st
  * manifest suitable for cross-machine `--shard` balancing in CI.
  * Merges with any existing hints in `filePath` so multi-shard runs accumulate cleanly.
  */
+function stringifySortedTimings(entries: ReadonlyArray<readonly [string, number]>): string {
+  if (entries.length === 0) return "{}";
+  const lines = entries.map(([name, durationMs]) => `  ${JSON.stringify(name)}: ${durationMs}`);
+  return `{\n${lines.join(",\n")}\n}`;
+}
+
 export async function writeDurationHintsFile(
   filePath: string,
   results: FlowResult[],
   existingHints?: Record<string, number>,
 ): Promise<Record<string, number>> {
   const baseHints = existingHints ?? (await readDurationHintsFile(filePath));
-  const merged = new Map<string, number>(Object.entries(baseHints));
+  const merged = new Map<string, number>();
+  for (const [name, durationMs] of Object.entries(baseHints)) {
+    if (Number.isFinite(durationMs) && durationMs > 0) {
+      merged.set(name, Math.round(durationMs));
+    }
+  }
   for (const r of results) {
     if (typeof r.durationMs === "number" && Number.isFinite(r.durationMs) && r.durationMs > 0) {
-      merged.set(r.name, Math.round(r.durationMs));
+      merged.set(r.name, Math.max(merged.get(r.name) ?? 0, Math.round(r.durationMs)));
     }
   }
   const sortedEntries = [...merged.entries()].toSorted(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
   const sorted = Object.fromEntries(sortedEntries);
   const dir = dirname(filePath);
   if (!existsSync(dir)) mkdirSync(dir, { recursive: true });
-  await writeFile(filePath, `${JSON.stringify(sorted, null, 2)}\n`, "utf8");
+  await writeFile(filePath, `${stringifySortedTimings(sortedEntries)}\n`, "utf8");
   return sorted;
 }
 
