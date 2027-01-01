@@ -140,7 +140,10 @@ export function cacheableLifetimeMs(
   const age = Math.max(0, Number(h["age"]) || 0);
   const ccLifetime = cacheControlLifetimeMs(cc, age);
   if (ccLifetime !== undefined) return ccLifetime;
-  return expiresLifetimeMs(h, now);
+  // `expiresLifetimeMs` measures the original freshness window (Expires - Date), so the age a
+  // shared cache reports still has to come out of it — otherwise a response that already sat
+  // in a downstream cache past its expiry is warmed into fresh contexts.
+  return Math.max(0, expiresLifetimeMs(h, now) - age * 1000);
 }
 
 export type WarmResourceType = (typeof STATIC_CACHE_RESOURCE_TYPES)[number];

@@ -110,6 +110,26 @@ describe("expires fallback boundaries", () => {
   test("missing date header falls back to now", () => {
     expect(life({ expires: "Thu, 01 Jan 2026 01:00:00 GMT" })).toBe(3600_000);
   });
+
+  test("reported age is deducted from the expires window", () => {
+    const exp = {
+      expires: "Thu, 01 Jan 2026 01:00:00 GMT",
+      date: "Thu, 01 Jan 2026 00:00:00 GMT",
+    };
+    expect(life({ ...exp, age: "1800" })).toBe(1800_000);
+    expect(life({ ...exp, age: "3600" })).toBe(0);
+    expect(life({ ...exp, age: "99999" })).toBe(0);
+  });
+
+  test("bare s-maxage falls through to a valid expires window", () => {
+    expect(
+      life({
+        "cache-control": "s-maxage",
+        expires: "Thu, 01 Jan 2026 01:00:00 GMT",
+        date: "Thu, 01 Jan 2026 00:00:00 GMT",
+      }),
+    ).toBe(3600_000);
+  });
 });
 
 describe("warm asset list window math", () => {
