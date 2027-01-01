@@ -200,7 +200,7 @@ describe("portable duration hints", () => {
           { name: "zero", platform: "web", status: "passed", durationMs: 0 },
           { name: "infinite", platform: "web", status: "passed", durationMs: Infinity },
         ],
-        { existing: 4.6, negative: -1, zero: 0, infinite: Infinity, nan: Number.NaN },
+        { existing: 4.6, flow: 100, negative: -1, zero: 0, infinite: Infinity, nan: Number.NaN },
       );
       expect(written).toEqual({ existing: 5, flow: 31 });
       expect(await readDurationHintsFile(filePath)).toEqual({ existing: 5, flow: 31 });

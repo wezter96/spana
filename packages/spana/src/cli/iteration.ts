@@ -226,11 +226,13 @@ export async function writeDurationHintsFile(
       merged.set(name, Math.round(durationMs));
     }
   }
+  const refreshed = new Map<string, number>();
   for (const r of results) {
     if (typeof r.durationMs === "number" && Number.isFinite(r.durationMs) && r.durationMs > 0) {
-      merged.set(r.name, Math.max(merged.get(r.name) ?? 0, Math.round(r.durationMs)));
+      refreshed.set(r.name, Math.max(refreshed.get(r.name) ?? 0, Math.round(r.durationMs)));
     }
   }
+  for (const [name, durationMs] of refreshed) merged.set(name, durationMs);
   const sortedEntries = [...merged.entries()].toSorted(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
   const sorted = Object.fromEntries(sortedEntries);
   const dir = dirname(filePath);
