@@ -1,17 +1,20 @@
 import { Predicate } from "effect";
-export type Platform =
-  | "android"
-  | "ios"
-  | "harmonyos"
-  | "web"
-  | "electron"
-  | "electrobun"
-  | "macos"
-  | "windows"
-  | "linux"
-  | "wasm"
-  | "tvos"
-  | "android-tv";
+export const PLATFORMS = [
+  "web",
+  "android",
+  "ios",
+  "harmonyos",
+  "electron",
+  "electrobun",
+  "macos",
+  "windows",
+  "linux",
+  "wasm",
+  "tvos",
+  "android-tv",
+] as const;
+
+export type Platform = (typeof PLATFORMS)[number];
 
 export type TapMode = "native" | "dom";
 
