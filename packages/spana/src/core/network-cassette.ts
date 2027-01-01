@@ -160,11 +160,16 @@ function indexEntriesByKey(entries: CassetteEntry[]): Map<string, CassetteEntry[
     list.push(e);
     byKey.set(e.key, list);
   }
-  for (const [key, list] of byKey)
-    byKey.set(
-      key,
-      list.toSorted((a, b) => a.n - b.n),
-    );
+  for (const [key, list] of byKey) {
+    const byOccurrence = new Map(list.map((entry) => [entry.n, entry]));
+    const dense: CassetteEntry[] = [];
+    for (let n = 0; ; n += 1) {
+      const entry = byOccurrence.get(n);
+      if (!entry) break;
+      dense.push(entry);
+    }
+    byKey.set(key, dense);
+  }
   return byKey;
 }
 

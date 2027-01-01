@@ -132,8 +132,8 @@ describe("NetworkReplayCache", () => {
   test("rejects corrupt cached entries with impossible or fractional statuses", () => {
     const cacheDir = tempCacheDir();
     const cache = new NetworkReplayCache({ cacheDir });
-    for (const [index, status] of [99, 1000, 200.5].entries()) {
-      const url = `https://api.test/status-${index}`;
+    const writeStatus = (prefix: string, index: number, status: number) => {
+      const url = `https://api.test/${prefix}-${index}`;
       const key = buildNetworkCacheKey("GET", url);
       writeFileSync(
         join(cacheDir, `${key}.json`),
@@ -148,26 +148,12 @@ describe("NetworkReplayCache", () => {
           recordedAt: "2026-01-01T00:00:00.000Z",
         }),
       );
-      expect(cache.get("GET", url)).toBeNull();
-    }
-    for (const [index, status] of [100, 999].entries()) {
-      const url = `https://api.test/boundary-${index}`;
-      const key = buildNetworkCacheKey("GET", url);
-      writeFileSync(
-        join(cacheDir, `${key}.json`),
-        JSON.stringify({
-          version: 1,
-          key,
-          method: "GET",
-          url,
-          status,
-          contentType: "application/json",
-          body: "{}",
-          recordedAt: "2026-01-01T00:00:00.000Z",
-        }),
-      );
-      expect(cache.get("GET", url)?.status).toBe(status);
-    }
+      return url;
+    };
+    for (const [index, status] of [99, 1000, 200.5].entries())
+      expect(cache.get("GET", writeStatus("status", index, status))).toBeNull();
+    for (const [index, status] of [100, 999].entries())
+      expect(cache.get("GET", writeStatus("boundary", index, status))?.status).toBe(status);
   });
 
   test("strict replay misses reject and auto mode fetches through the injected fetch function", async () => {

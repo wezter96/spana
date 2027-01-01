@@ -213,12 +213,12 @@ describe("network cassette contracts", () => {
     }
   });
 
-  test("records binary bodies as base64 and continues direct-CDP routes unchanged", async () => {
+  test("replays binary cassette bodies as base64 without decoding them as text", async () => {
     const root = mkdtempSync(join(tmpdir(), "spana-cassette-test-"));
     try {
       const dir = join(root, "cassettes");
-      const { cassette, handler } = await attach("record", dir);
-      const bytes = new Uint8Array([0, 1, 2, 250, 255]);
+      const bytes = new Uint8Array([0, 1, 250, 255]);
+      const recording = await attach("record", dir);
       const { route, actions } = fakeRoute({
         response: {
           status: 200,
@@ -226,32 +226,8 @@ describe("network cassette contracts", () => {
           bytes,
         },
       });
-
-      await handler(route);
-      expect(actions).toEqual([{ type: "fetch" }, { type: "continue" }]);
-      cassette.save();
-      const [entry] = cassetteJson(dir).entries;
-      expect(entry?.["base64"]).toBe(true);
-      expect(entry?.["body"]).toBe(Buffer.from(bytes).toString("base64"));
-    } finally {
-      rmSync(root, { recursive: true, force: true });
-    }
-  });
-
-  test("replays binary cassette bodies as base64 without decoding them as text", async () => {
-    const root = mkdtempSync(join(tmpdir(), "spana-cassette-test-"));
-    try {
-      const dir = join(root, "cassettes");
-      const bytes = new Uint8Array([0, 1, 250, 255]);
-      const recording = await attach("record", dir);
-      const { route } = fakeRoute({
-        response: {
-          status: 200,
-          headers: { "content-type": "application/octet-stream" },
-          bytes,
-        },
-      });
       await recording.handler(route);
+      expect(actions).toEqual([{ type: "fetch" }, { type: "continue" }]);
       recording.cassette.save();
 
       const replay = await attach("replay", dir);
@@ -326,40 +302,6 @@ describe("network cassette contracts", () => {
     }
   });
 
-  test("replays repeated request keys by occurrence and then reuses the last hit", async () => {
-    const root = mkdtempSync(join(tmpdir(), "spana-cassette-test-"));
-    try {
-      const dir = join(root, "cassettes");
-      const recording = await attach("record", dir);
-      for (const body of ["first", "second"]) {
-        const { route } = fakeRoute({
-          response: {
-            status: 200,
-            headers: { "content-type": "text/plain" },
-            body,
-          },
-        });
-        await recording.handler(route);
-      }
-      recording.cassette.save();
-
-      const replay = await attach("replay", dir);
-      const bodies: string[] = [];
-      for (let i = 0; i < 3; i += 1) {
-        const { route, actions } = fakeRoute({
-          response: { status: 500, headers: {}, body: "unused" },
-        });
-        await replay.handler(route);
-        const fulfill = actions.find((action) => action.type === "fulfill");
-        if (fulfill?.type === "fulfill") bodies.push(fulfill.response.body ?? "");
-      }
-      expect(bodies).toEqual(["first", "second", "second"]);
-      expect(replay.cassette.stats).toEqual({ replayed: 3, recorded: 0, missed: [] });
-    } finally {
-      rmSync(root, { recursive: true, force: true });
-    }
-  });
-
   test("replays out-of-order persisted occurrence entries by their occurrence number", async () => {
     const root = mkdtempSync(join(tmpdir(), "spana-cassette-test-"));
     try {
@@ -375,15 +317,24 @@ describe("network cassette contracts", () => {
       const fileName = cassetteFiles(dir)[0] ?? "";
       const parsed = cassetteJson(dir);
       parsed.entries.reverse();
+      parsed.entries.push({
+        ...uncheckedCast<Record<string, unknown>>(parsed.entries[0]),
+        n: 4294967295,
+        body: "corrupt",
+      });
       writeFileSync(join(dir, fileName), JSON.stringify(parsed), "utf8");
 
       const replay = await attach("replay", dir);
-      const hit = fakeRoute({
-        response: { status: 500, headers: {}, body: "unused" },
-      });
-      await replay.handler(hit.route);
-      const fulfill = hit.actions.find((action) => action.type === "fulfill");
-      expect(fulfill?.type === "fulfill" ? fulfill.response.body : undefined).toBe("first");
+      const bodies: string[] = [];
+      for (let index = 0; index < 3; index += 1) {
+        const hit = fakeRoute({
+          response: { status: 500, headers: {}, body: "unused" },
+        });
+        await replay.handler(hit.route);
+        const fulfill = hit.actions.find((action) => action.type === "fulfill");
+        bodies.push(fulfill?.type === "fulfill" ? (fulfill.response.body ?? "") : "");
+      }
+      expect(bodies).toEqual(["first", "second", "second"]);
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
@@ -506,23 +457,22 @@ describe("network cassette contracts", () => {
       seed.cassette.save();
       const fileName = cassetteFiles(dir)[0] ?? "";
 
-      writeFileSync(join(dir, fileName), "not json", "utf8");
-      const malformed = await attach("auto", dir);
-      const malformedLive = fakeRoute({
-        response: { status: 200, headers: { "content-type": "text/plain" }, body: "live" },
-      });
-      await malformed.handler(malformedLive.route);
-      expect(malformedLive.actions.map((action) => action.type)).toEqual(["fetch", "fulfill"]);
-      expect(malformed.cassette.stats).toEqual({ replayed: 0, recorded: 1, missed: [] });
+      const runLiveAuto = async () => {
+        const auto = await attach("auto", dir);
+        const live = fakeRoute({
+          response: { status: 200, headers: { "content-type": "text/plain" }, body: "live" },
+        });
+        await auto.handler(live.route);
+        expect(live.actions.map((action) => action.type)).toEqual(["fetch", "fulfill"]);
+        expect(auto.cassette.stats).toEqual({ replayed: 0, recorded: 1, missed: [] });
+        return auto;
+      };
 
+      writeFileSync(join(dir, fileName), "not json", "utf8");
+      await runLiveAuto();
       const newer = JSON.stringify({ version: 2, entries: [] });
       writeFileSync(join(dir, fileName), newer, "utf8");
-      const auto = await attach("auto", dir);
-      const live = fakeRoute({
-        response: { status: 200, headers: { "content-type": "text/plain" }, body: "live" },
-      });
-      await auto.handler(live.route);
-      auto.cassette.save();
+      (await runLiveAuto()).cassette.save();
       expect(readFileSync(join(dir, fileName), "utf8")).toBe(newer);
     } finally {
       rmSync(root, { recursive: true, force: true });
