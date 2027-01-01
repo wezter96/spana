@@ -269,17 +269,30 @@ describe("createWorkScheduler", () => {
     expect(leaseOf(s.tryNext()).unit[0]?.id).toBe("e1");
   });
 
-  test("heavier units lease first regardless of queue order", () => {
+  test("unconstrained units lease in queue order even with weights", () => {
+    // Duration ordering happens upstream in buildOrderedWorkUnits: the scheduler's
+    // weights only reprioritize constrained chains. Re-sorting here would trample
+    // the upstream duration-hint order (v016 regression 2.5).
     const weights: Record<string, number> = { light: 1, heavy: 10 };
     const s = scheduler(["light", "heavy"], {
+      weightOf: (unit) => weights[unit[0]?.id ?? ""] ?? 1,
+    });
+    expect(leaseOf(s.tryNext()).unit[0]?.id).toBe("light");
+  });
+
+  test("constrained heavier units lease first regardless of queue order", () => {
+    const weights: Record<string, number> = { light: 1, heavy: 10 };
+    const s = scheduler(["light", "heavy"], {
+      claimOf: (unit) => ({ locks: [unit[0]?.id ?? ""] }),
       weightOf: (unit) => weights[unit[0]?.id ?? ""] ?? 1,
     });
     expect(leaseOf(s.tryNext()).unit[0]?.id).toBe("heavy");
   });
 
-  test("NaN and negative weights lease after positive ones", () => {
+  test("NaN and negative constrained weights lease after positive ones", () => {
     const weights: Record<string, number> = { bad: Number.NaN, neg: -4, good: 1 };
     const s = scheduler(["bad", "neg", "good"], {
+      claimOf: (unit) => ({ locks: [unit[0]?.id ?? ""] }),
       weightOf: (unit) => weights[unit[0]?.id ?? ""] ?? 1,
     });
     expect(leaseOf(s.tryNext()).unit[0]?.id).toBe("good");
