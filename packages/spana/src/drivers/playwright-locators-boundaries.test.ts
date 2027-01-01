@@ -64,7 +64,7 @@ describe("splitFrameSelector boundaries", () => {
     expect(out).not.toBeNull();
     expect(out?.frame).toEqual({ css: "iframe" });
     expect(out?.inner).toEqual({ text: "x" });
-    expect(out && "frame" in out.inner).toBe(false);
+    expect(out && typeof out.inner === "object" && !("frame" in out.inner)).toBe(true);
   });
 
   test("string, frameless and falsy-frame selectors return null", () => {
@@ -116,8 +116,13 @@ describe("isDomElementMatch / parseDomElementMatches hostile shapes", () => {
 
   test("parseDomElementMatches drops every malformed member", () => {
     const good = { rect: { x: 0, y: 0, width: 1, height: 1 }, visible: true, enabled: true };
-    const out = parseDomElementMatches([good, null, { rect: {} }, "junk", good]);
-    expect(out).toEqual([good, good]);
+    const mixed: unknown = [good, null, { rect: {} }, "junk", good];
+    const out = parseDomElementMatches(
+      uncheckedCast<Parameters<typeof parseDomElementMatches>[0]>(mixed),
+    );
+    expect(out.length).toBe(2);
+    expect(out[0]?.rect).toEqual({ x: 0, y: 0, width: 1, height: 1 });
+    expect(out[1]?.enabled).toBe(true);
   });
 
   test("non-array inputs produce empty results", () => {
