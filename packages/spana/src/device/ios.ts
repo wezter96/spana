@@ -60,18 +60,28 @@ function formatSimctlRuntime(runtime: string): string {
   return runtime.replace("com.apple.CoreSimulator.SimRuntime.", "").replaceAll("-", ".");
 }
 
+function isWellFormedDeviceId(value: string | undefined): value is string {
+  return typeof value === "string" && value.length > 0 && value.trim() === value;
+}
+
 function mapSimctlRuntimeDevices(
   runtime: string,
   devices: readonly SimctlDeviceEntry[],
 ): IOSSimulator[] {
   const runtimeName = formatSimctlRuntime(runtime);
-  return devices.map((device) => ({
-    udid: device.udid ?? "",
-    name: device.name ?? "",
-    state: device.state ?? "",
-    runtime: runtimeName,
-    isAvailable: device.isAvailable ?? true,
-  }));
+  return devices.flatMap((device) =>
+    isWellFormedDeviceId(device.udid)
+      ? [
+          {
+            udid: device.udid,
+            name: device.name ?? "",
+            state: device.state ?? "",
+            runtime: runtimeName,
+            isAvailable: device.isAvailable ?? true,
+          },
+        ]
+      : [],
+  );
 }
 
 /** Parse `xcrun simctl list devices -j` output, optionally filtering by runtime prefix (e.g. `"tvOS"`). */
@@ -397,8 +407,10 @@ function toPhysicalDevice(device: DevicectlDeviceEntry): IOSPhysicalDevice | nul
     return null;
   }
 
+  const udid = device.hardwareProperties?.udid ?? device.identifier;
+  if (!isWellFormedDeviceId(udid)) return null;
   return {
-    udid: device.hardwareProperties?.udid ?? device.identifier ?? "",
+    udid,
     name: device.deviceProperties?.name ?? "Unknown",
     connectionType: transport === "wired" ? "USB" : transport,
   };
@@ -571,7 +583,16 @@ export function firstIOSPhysicalDevice(): IOSPhysicalDevice | null {
  *
  * @returns A cleanup function to kill the iproxy process.
  */
+function assertValidNetworkPort(value: number, label: string): void {
+  if (!Number.isInteger(value) || value < 1 || value > 65_535) {
+    throw new RangeError(`${label} must be an integer between 1 and 65535 (got ${value})`);
+  }
+}
+
 export function startIproxy(udid: string, localPort: number, devicePort: number) {
+  if (!udid.trim()) throw new RangeError("iOS device UDID must not be empty");
+  assertValidNetworkPort(localPort, "iproxy localPort");
+  assertValidNetworkPort(devicePort, "iproxy devicePort");
   // Check iproxy is available
   try {
     execFileSync("which", ["iproxy"], { stdio: "ignore" });
@@ -684,25 +705,42 @@ function hasAppOnPhysicalDevice(udid: string, bundleId: string): boolean {
 /** pfctl anchor name used by spana for network rules */
 const SPANA_ANCHOR = "com.spana.network";
 
+export interface NetworkCommandDeps {
+  readonly command?: (file: string, args: string[], input?: string) => unknown;
+}
+
+const defaultNetworkRun = (file: string, args: string[], input?: string): void => {
+  execFileSync(file, args, {
+    input,
+    stdio: input === undefined ? "ignore" : ["pipe", "ignore", "ignore"],
+  });
+};
+
+function runNetworkCommand(
+  file: string,
+  args: string[],
+  deps?: NetworkCommandDeps,
+  input?: string,
+): void {
+  (deps?.command ?? defaultNetworkRun)(file, args, input);
+}
+
 /**
  * Block or unblock all outbound network traffic using pfctl.
  * When enabled, adds a "block out all" rule to the spana anchor.
  * When disabled, flushes all rules from the spana anchor.
  */
-export function pfctlSetOffline(enable: boolean): void {
+export function pfctlSetOffline(enable: boolean, deps?: NetworkCommandDeps): void {
   if (enable) {
-    execFileSync("sudo", ["pfctl", "-a", SPANA_ANCHOR, "-f", "-"], {
-      input: "block out all\n",
-      stdio: ["pipe", "ignore", "ignore"],
-    });
+    runNetworkCommand("sudo", ["pfctl", "-a", SPANA_ANCHOR, "-f", "-"], deps, "block out all\n");
     try {
-      execFileSync("sudo", ["pfctl", "-e"], { stdio: "ignore" });
+      runNetworkCommand("sudo", ["pfctl", "-e"], deps);
     } catch {
       // May already be enabled
     }
   } else {
     try {
-      execFileSync("sudo", ["pfctl", "-a", SPANA_ANCHOR, "-F", "all"], { stdio: "ignore" });
+      runNetworkCommand("sudo", ["pfctl", "-a", SPANA_ANCHOR, "-F", "all"], deps);
     } catch {
       // Ignore errors
     }
@@ -713,20 +751,32 @@ export function pfctlSetOffline(enable: boolean): void {
  * Throttle network using dnctl pipe and pfctl dummynet rules.
  * Configures bandwidth and delay for all outbound traffic.
  */
-export function pfctlSetThrottle(throughputKbps: number, delayMs: number): void {
-  execFileSync(
+export function pfctlSetThrottle(
+  throughputKbps: number,
+  delayMs: number,
+  deps?: NetworkCommandDeps,
+): void {
+  if (!Number.isFinite(throughputKbps) || throughputKbps < 0) {
+    throw new RangeError(
+      `throughputKbps must be a finite non-negative number (got ${throughputKbps})`,
+    );
+  }
+  if (!Number.isFinite(delayMs) || delayMs < 0) {
+    throw new RangeError(`delayMs must be a finite non-negative number (got ${delayMs})`);
+  }
+  runNetworkCommand(
     "sudo",
     ["dnctl", "pipe", "1", "config", "bw", `${throughputKbps}Kbit/s`, "delay", `${delayMs}ms`],
-    {
-      stdio: "ignore",
-    },
+    deps,
   );
-  execFileSync("sudo", ["pfctl", "-a", SPANA_ANCHOR, "-f", "-"], {
-    input: "dummynet out all pipe 1\n",
-    stdio: ["pipe", "ignore", "ignore"],
-  });
+  runNetworkCommand(
+    "sudo",
+    ["pfctl", "-a", SPANA_ANCHOR, "-f", "-"],
+    deps,
+    "dummynet out all pipe 1\n",
+  );
   try {
-    execFileSync("sudo", ["pfctl", "-e"], { stdio: "ignore" });
+    runNetworkCommand("sudo", ["pfctl", "-e"], deps);
   } catch {
     // May already be enabled
   }
@@ -735,14 +785,14 @@ export function pfctlSetThrottle(throughputKbps: number, delayMs: number): void 
 /**
  * Reset all network modifications — flush pfctl anchor rules and dnctl pipes.
  */
-export function pfctlResetNetwork(): void {
+export function pfctlResetNetwork(deps?: NetworkCommandDeps): void {
   try {
-    execFileSync("sudo", ["pfctl", "-a", SPANA_ANCHOR, "-F", "all"], { stdio: "ignore" });
+    runNetworkCommand("sudo", ["pfctl", "-a", SPANA_ANCHOR, "-F", "all"], deps);
   } catch {
     // Ignore errors
   }
   try {
-    execFileSync("sudo", ["dnctl", "-q", "flush"], { stdio: "ignore" });
+    runNetworkCommand("sudo", ["dnctl", "-q", "flush"], deps);
   } catch {
     // Ignore errors
   }

@@ -1,6 +1,8 @@
 import { describe, expect, test } from "bun:test";
 import {
   getSimulatorClipboard,
+  pfctlSetThrottle,
+  startIproxy,
   parseDevicectlPhysicalDevices,
   parseSimctlSimulatorsOutput,
   setSimulatorBattery,
@@ -78,6 +80,18 @@ describe("parseSimctlSimulatorsOutput", () => {
     expect(parseSimctlSimulatorsOutput("{}")).toEqual([]);
     expect(parseSimctlSimulatorsOutput('{"devices":[]}')).toEqual([]);
     expect(parseSimctlSimulatorsOutput('{"devices":{"runtime":"bad"}}')).toEqual([]);
+    expect(
+      parseSimctlSimulatorsOutput(
+        JSON.stringify({
+          devices: {
+            "com.apple.CoreSimulator.SimRuntime.iOS-18-0": [
+              { name: "Missing identifier", state: "Shutdown", isAvailable: true },
+              { udid: "   ", name: "Blank identifier", state: "Shutdown", isAvailable: true },
+            ],
+          },
+        }),
+      ),
+    ).toEqual([]);
   });
 });
 
@@ -127,6 +141,71 @@ describe("parseDevicectlPhysicalDevices", () => {
     ]);
     expect(parseDevicectlPhysicalDevices({})).toEqual([]);
     expect(parseDevicectlPhysicalDevices({ result: {} })).toEqual([]);
+    expect(
+      parseDevicectlPhysicalDevices({
+        result: {
+          devices: [
+            {
+              hardwareProperties: { deviceType: "iPhone" },
+              connectionProperties: { transportType: "wired", tunnelState: "connected" },
+            },
+            {
+              identifier: "   ",
+              hardwareProperties: { deviceType: "iPhone" },
+              connectionProperties: { transportType: "wired", tunnelState: "connected" },
+            },
+          ],
+        },
+      }),
+    ).toEqual([]);
+  });
+});
+
+describe("physical device and host-network input validation", () => {
+  test("rejects invalid iproxy ports and empty device ids before probing host tools", () => {
+    const cases: Array<[string, number, number]> = [
+      ["", 8100, 8100],
+      ["device", Number.NaN, 8100],
+      ["device", 0, 8100],
+      ["device", 65_536, 8100],
+      ["device", 8100.5, 8100],
+      ["device", 8100, Number.POSITIVE_INFINITY],
+      ["device", 8100, -1],
+    ];
+    for (const [udid, localPort, devicePort] of cases) {
+      expect(() => startIproxy(udid, localPort, devicePort)).toThrow(RangeError);
+    }
+  });
+
+  test("accepts zero bandwidth as unlimited while applying latency-only throttling", () => {
+    const { calls, deps } = commandRecorder();
+    pfctlSetThrottle(0, 50, deps);
+    expect(calls).toEqual([
+      {
+        file: "sudo",
+        args: ["dnctl", "pipe", "1", "config", "bw", "0Kbit/s", "delay", "50ms"],
+      },
+      {
+        file: "sudo",
+        args: ["pfctl", "-a", "com.spana.network", "-f", "-"],
+        input: "dummynet out all pipe 1\n",
+      },
+      { file: "sudo", args: ["pfctl", "-e"] },
+    ]);
+  });
+
+  test("rejects non-finite or negative host throttling values before invoking sudo", () => {
+    const cases: Array<[number, number]> = [
+      [Number.NaN, 0],
+      [Number.POSITIVE_INFINITY, 0],
+      [-1, 0],
+      [100, Number.NaN],
+      [100, Number.POSITIVE_INFINITY],
+      [100, -1],
+    ];
+    for (const [throughputKbps, delayMs] of cases) {
+      expect(() => pfctlSetThrottle(throughputKbps, delayMs)).toThrow(RangeError);
+    }
   });
 });
 
