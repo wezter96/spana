@@ -286,3 +286,87 @@ test("mentions @playwright/test", () => {});`;
     expect(migratePlaywrightTestSource(result.code, "checkout.flow.ts").changed).toBe(false);
   });
 });
+
+describe("config literal adversarial boundaries", () => {
+  test("rejects zero ternary fallbacks for non-retries keys but accepts them for retries", () => {
+    const workers = migratePlaywrightConfig(
+      "export default defineConfig({workers: process.env.CI ? 2 : 0})",
+      "playwright.config.ts",
+    );
+    expect(workers.code).not.toContain("workers: process.env.CI");
+    expect(workers.todos.some((t) => t.reason.includes("workers"))).toBe(true);
+
+    const retries = migratePlaywrightConfig(
+      "export default defineConfig({retries: process.env.CI ? 2 : 0})",
+      "playwright.config.ts",
+    );
+    expect(retries.code).toContain("retries: process.env.CI ? 2 : 0");
+  });
+
+  test("accepts numeric separators and rejects non-numeric or zero Number() env defaults", () => {
+    const separators = migratePlaywrightConfig(
+      "export default defineConfig({workers: 1_0, timeout: 15_000})",
+      "playwright.config.ts",
+    );
+    expect(separators.code).toContain("workers: 1_0");
+
+    const zeroDefault = migratePlaywrightConfig(
+      "export default defineConfig({workers: Number(process.env.WORKERS || 0)})",
+      "playwright.config.ts",
+    );
+    expect(zeroDefault.code).not.toContain("Number(process.env.WORKERS");
+    expect(zeroDefault.todos.some((t) => t.reason.includes("workers"))).toBe(true);
+
+    const nonzero = migratePlaywrightConfig(
+      "export default defineConfig({workers: Number(process.env.WORKERS ?? 3)})",
+      "playwright.config.ts",
+    );
+    expect(nonzero.code).toContain("workers: Number(process.env.WORKERS ?? 3)");
+  });
+
+  test("maps CI booleans exactly and rejects dynamic booleans", () => {
+    const ci = migratePlaywrightConfig(
+      "export default defineConfig({use: {headless: process.env.CI}})",
+      "playwright.config.ts",
+    );
+    expect(ci.code).toContain("Boolean(process.env.CI)");
+    const negated = migratePlaywrightConfig(
+      "export default defineConfig({use: {headless: !process.env.CI}})",
+      "playwright.config.ts",
+    );
+    expect(negated.code).toContain("headless: !process.env.CI");
+
+    const dynamic = migratePlaywrightConfig(
+      "export default defineConfig({fullyParallel: isCi()})",
+      "playwright.config.ts",
+    );
+    expect(dynamic.code).not.toContain("isCi()");
+  });
+
+  test("never interpolates template literals or concatenations into migrated strings", () => {
+    const result = migratePlaywrightConfig(
+      'export default defineConfig({use: {baseURL: `http://localhost:${3000}`}, testDir: "./a" + "./b"})',
+      "playwright.config.ts",
+    );
+    expect(result.code).not.toContain("${3000}");
+    expect(result.code).not.toContain('"./a" +');
+    expect(result.todos.length).toBeGreaterThanOrEqual(2);
+  });
+
+  test("reports exact todo line numbers for multiline configs", () => {
+    const result = migratePlaywrightConfig(
+      'const x = 1;\n\n\nexport default defineConfig({\n  testDir: "./tests",\n  reporter: compute(),\n});',
+      "playwright.config.ts",
+    );
+    const reporterTodo = result.todos.find((t) => t.reason.includes("reporter"));
+    expect(reporterTodo?.line).toBe(6);
+  });
+
+  test("warns instead of crashing on non-object and missing defineConfig shapes", () => {
+    const array = migratePlaywrightConfig("export default defineConfig([1, 2])", "pw.config.ts");
+    expect(array.todos.length).toBeGreaterThan(0);
+    const missing = migratePlaywrightConfig("export const x = 1;", "pw.config.ts");
+    expect(missing.todos.some((t) => t.reason.includes("defineConfig"))).toBe(true);
+    expect(migratePlaywrightConfig(missing.code, "pw.config.ts").changed).toBe(false);
+  });
+});
