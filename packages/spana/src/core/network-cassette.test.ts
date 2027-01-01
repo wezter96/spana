@@ -317,16 +317,20 @@ describe("network cassette contracts", () => {
       const fileName = cassetteFiles(dir)[0] ?? "";
       const parsed = cassetteJson(dir);
       parsed.entries.reverse();
-      parsed.entries.push({
-        ...uncheckedCast<Record<string, unknown>>(parsed.entries[0]),
-        n: 4294967295,
-        body: "corrupt",
-      });
+      uncheckedCast<Record<string, unknown>>(parsed.entries[0])["n"] = 2;
+      parsed.entries.push(
+        { ...uncheckedCast<Record<string, unknown>>(parsed.entries[0]), n: 3, body: "third" },
+        {
+          ...uncheckedCast<Record<string, unknown>>(parsed.entries[0]),
+          n: 4294967295,
+          body: "corrupt",
+        },
+      );
       writeFileSync(join(dir, fileName), JSON.stringify(parsed), "utf8");
 
       const replay = await attach("replay", dir);
       const bodies: string[] = [];
-      for (let index = 0; index < 3; index += 1) {
+      for (let index = 0; index < 4; index += 1) {
         const hit = fakeRoute({
           response: { status: 500, headers: {}, body: "unused" },
         });
@@ -334,7 +338,7 @@ describe("network cassette contracts", () => {
         const fulfill = hit.actions.find((action) => action.type === "fulfill");
         bodies.push(fulfill?.type === "fulfill" ? (fulfill.response.body ?? "") : "");
       }
-      expect(bodies).toEqual(["first", "second", "second"]);
+      expect(bodies).toEqual(["first", "third", "second", "third"]);
     } finally {
       rmSync(root, { recursive: true, force: true });
     }

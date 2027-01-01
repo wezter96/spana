@@ -81,7 +81,7 @@ function parseCassetteEntriesFromJson(jsonText: string): {
     const parsed = Schema.decodeUnknownOption(RawCassetteEntrySchema)(item);
     if (Option.isNone(parsed)) continue;
     const entry = parsed.value;
-    if (!Number.isSafeInteger(entry.n) || entry.n < 0) continue;
+    if (!Number.isSafeInteger(entry.n) || entry.n < 0 || entry.n > 4294967294) continue;
     if (!Number.isSafeInteger(entry.status) || entry.status < 100 || entry.status > 999) continue;
     out.push({
       key: normalizePersistedCassetteKey(entry.key),
@@ -160,16 +160,11 @@ function indexEntriesByKey(entries: CassetteEntry[]): Map<string, CassetteEntry[
     list.push(e);
     byKey.set(e.key, list);
   }
-  for (const [key, list] of byKey) {
-    const byOccurrence = new Map(list.map((entry) => [entry.n, entry]));
-    const dense: CassetteEntry[] = [];
-    for (let n = 0; ; n += 1) {
-      const entry = byOccurrence.get(n);
-      if (!entry) break;
-      dense.push(entry);
-    }
-    byKey.set(key, dense);
-  }
+  for (const [key, list] of byKey)
+    byKey.set(
+      key,
+      list.toSorted((a, b) => a.n - b.n),
+    );
   return byKey;
 }
 
