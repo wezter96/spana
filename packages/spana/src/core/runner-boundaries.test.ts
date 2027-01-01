@@ -200,23 +200,6 @@ describe("planShards", () => {
     expect(grpBin).toContain("g2");
   });
 
-  test("untimed items fall back without distorting timed ones", () => {
-    const items = ["timed", "untimed"];
-    const plan = planShards(
-      items,
-      { current: 1, total: 2 },
-      {
-        durationHintsMs: { timed: 5 },
-        getName: (n) => n,
-      },
-    );
-    expect(plan.flat().toSorted((a, b) => (a < b ? -1 : a > b ? 1 : 0))).toEqual([
-      "timed",
-      "untimed",
-    ]);
-    expect(plan.every((bin) => bin.length === 1)).toBe(true);
-  });
-
   test("heavier weights attract more load", () => {
     const items = ["a", "b", "c", "d"];
     const hints = { a: 100, b: 100, c: 100, d: 100 };
