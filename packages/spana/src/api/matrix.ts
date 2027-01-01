@@ -70,7 +70,10 @@ function buildCartesian<A extends MatrixAxes>(
   if (axisKeys.length === 0) return [];
   let rows: Array<Record<string, unknown>> = [{}];
   for (const key of axisKeys) {
-    const vals = axes[key] ?? [];
+    // Duplicate axis values would emit identical flows with colliding names; keep the first.
+    const vals = (axes[key] ?? []).filter(
+      (value, index, values) => indexOfValue(values, value) === index,
+    );
     if (vals.length === 0) return [];
     const next: Array<Record<string, unknown>> = [];
     for (const row of rows) {
