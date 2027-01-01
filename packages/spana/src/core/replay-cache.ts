@@ -412,14 +412,16 @@ export class ProviderUnavailableError extends Error {
 }
 
 function isProviderUnavailable(error: unknown): boolean {
-  if (error instanceof ProviderUnavailableError) return true;
-  if (error instanceof AggregateError) return error.errors.some(isProviderUnavailable);
-  return (
-    error instanceof Error &&
-    error.cause !== undefined &&
-    error.cause !== error &&
-    isProviderUnavailable(error.cause)
-  );
+  const pending: unknown[] = [error];
+  const seen = new Set<unknown>();
+  for (let current = pending.pop(); current !== undefined; current = pending.pop()) {
+    if (seen.has(current)) continue;
+    seen.add(current);
+    if (current instanceof ProviderUnavailableError) return true;
+    if (current instanceof AggregateError) pending.push(...current.errors);
+    if (current instanceof Error && current.cause !== undefined) pending.push(current.cause);
+  }
+  return false;
 }
 
 export class ReplaySession {
@@ -565,16 +567,17 @@ export class ReplaySession {
       ...ifDefined(handoffReason, (value) => ({ handoffReason: value })),
     });
 
+    const cacheable = result.cacheable !== false && result.actions.every(isRecordedAction);
     const outcome: ReplayStepOutcome = {
       goal,
       key,
       status: wasExisting ? "handed-off" : this.mode === "read-write" ? "missed" : "live",
-      writeStatus: this.mode === "off" || result.cacheable === false ? "skipped" : "unconfirmed",
+      writeStatus: this.mode === "off" || !cacheable ? "skipped" : "unconfirmed",
       actionCount: result.actions.length,
     };
     const idx = this.outcomes.push(outcome) - 1;
 
-    if (before && result.cacheable !== false && result.actions.length > 0) {
+    if (before && cacheable && result.actions.length > 0) {
       const completedAt = performance.now();
       const after = await readReplayState(this.app, normalize);
       this.pendingWrites.push({

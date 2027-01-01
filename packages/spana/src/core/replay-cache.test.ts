@@ -3,6 +3,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import {
+  ProviderUnavailableError,
   ReplayCacheStore,
   ReplaySession,
   buildReplayCacheKey,
@@ -304,6 +305,68 @@ describe("Verified Replay Cache (.spana/cache) & --strict-cache", () => {
     expect(store.get(bombKey)).toBeNull();
   });
 
+  test("validates every serializable selector primitive and modifier boundary", () => {
+    const store = makeTempStore();
+    const cases: Array<[string, unknown, boolean]> = [
+      ["accessibilityLabel valid", { accessibilityLabel: "Pay" }, true],
+      ["label valid", { label: "Pay" }, true],
+      ["placeholder valid", { placeholder: "Email" }, true],
+      ["altText valid", { altText: "Logo" }, true],
+      ["title valid", { title: "Pay" }, true],
+      ["css valid", { css: "#pay" }, true],
+      ["css wrong type", { css: 42 }, false],
+      ["system type valid", { type: "button" }, true],
+      ["system type unknown", { type: "image" }, false],
+      ["point valid", { point: { x: 1.5, y: 2 } }, true],
+      ["point non-finite", { point: { x: Number.NaN, y: 2 } }, false],
+      ["relative valid", { selector: { testID: "pay" }, below: { text: "total" } }, true],
+      ["relative malformed anchor", { selector: { testID: "pay" }, below: {} }, false],
+      ["relative malformed root", { selector: 42 }, false],
+      ["within valid", { testID: "pay", within: { css: "form" } }, true],
+      ["within malformed", { testID: "pay", within: {} }, false],
+      ["frame malformed", { testID: "pay", frame: {} }, false],
+      ["has malformed", { testID: "pay", has: {} }, false],
+      ["hasNot malformed", { testID: "pay", hasNot: {} }, false],
+      ["hasText valid", { testID: "pay", hasText: "total" }, true],
+      ["hasText wrong type", { testID: "pay", hasText: 42 }, false],
+      ["hasNotText wrong type", { testID: "pay", hasNotText: 42 }, false],
+      ["role name valid", { role: "button", name: "Pay" }, true],
+      ["role name wrong type", { role: "button", name: 42 }, false],
+      ["nth integer", { testID: "pay", nth: -1 }, true],
+      ["nth fractional", { testID: "pay", nth: 0.5 }, false],
+      ["level fractional", { role: "heading", level: 1.5 }, false],
+      ["boolean modifiers valid", { role: "button", pressed: true, includeHidden: false }, true],
+      ["boolean modifier wrong type", { role: "button", pressed: "true" }, false],
+      ["nested anyOf valid", { anyOf: [{ testID: "pay" }, { allOf: [{ text: "Pay" }] }] }, true],
+      ["nested anyOf malformed", { anyOf: [{ testID: "pay" }, { allOf: [{}] }] }, false],
+    ];
+
+    for (const [index, [name, selector, valid]] of cases.entries()) {
+      const key = buildReplayCacheKey("checkout", "ios", `selector ${index} ${name}`);
+      writeRawCacheJson(store, key, { ...validEntry(key), actions: [{ kind: "tap", selector }] });
+      expect(store.get(key) !== null).toBe(valid);
+    }
+  });
+
+  test("rejects malformed cache metadata boundaries", () => {
+    const store = makeTempStore();
+    const cases: Array<[string, Record<string, unknown>]> = [
+      ["start route", { startRoute: 42 }],
+      ["negative verification", { verificationMs: -1 }],
+      ["infinite verification", { verificationMs: Number.POSITIVE_INFINITY }],
+      ["changed control", { changedControls: ["new-control", 42] }],
+      ["secret ref item", { actions: [{ kind: "inputText", text: "x", secretRefs: [42] }] }],
+      ["numeric goal", { goal: 42 }],
+      ["empty key", { key: "" }],
+    ];
+    for (const [index, [name, patch]] of cases.entries()) {
+      const key = buildReplayCacheKey("checkout", "ios", `metadata ${index} ${name}`);
+      const replacementKey = patch["key"] === "" ? "" : key;
+      writeRawCacheJson(store, key, { ...validEntry(replacementKey), ...patch });
+      expect(store.get(key)).toBeNull();
+    }
+  });
+
   test("strict mode misses rather than replaying a recording for a different goal or flow", async () => {
     const store = makeTempStore();
     const key = buildReplayCacheKey("checkout", "ios", "submit payment");
@@ -344,6 +407,248 @@ describe("Verified Replay Cache (.spana/cache) & --strict-cache", () => {
 
     const outcome = await strictRun.act("  submit payment  ");
     expect(outcome.status).toBe("replayed");
+  });
+
+  test("replays every recorded action kind in order", async () => {
+    const store = makeTempStore();
+    const key = buildReplayCacheKey("checkout", "ios", "submit payment");
+    const actions: RecordedAction[] = [
+      { kind: "tap", selector: { testID: "pay" } },
+      { kind: "doubleTap", selector: { testID: "pay" } },
+      { kind: "longPress", selector: { testID: "pay" } },
+      { kind: "inputText", text: "hello" },
+      { kind: "pressKey", key: "Enter" },
+      { kind: "scroll", direction: "down" },
+      { kind: "scrollUntilVisible", selector: { testID: "pay" } },
+      { kind: "openLink", url: "https://example.com" },
+    ];
+    store.set({ ...validEntry(key), actions });
+    const calls: string[] = [];
+    const app = makeFakePromiseApp({
+      tap: async () => void calls.push("tap"),
+      doubleTap: async () => void calls.push("doubleTap"),
+      longPress: async () => void calls.push("longPress"),
+      inputText: async () => void calls.push("inputText"),
+      pressKey: async () => void calls.push("pressKey"),
+      scroll: async () => void calls.push("scroll"),
+      scrollUntilVisible: async () => void calls.push("scrollUntilVisible"),
+      openLink: async () => void calls.push("openLink"),
+    });
+    const run = new ReplaySession({
+      flowName: "checkout",
+      platform: "ios",
+      app,
+      store,
+      mode: "strict",
+    });
+
+    expect((await run.act("submit payment")).status).toBe("replayed");
+    expect(calls).toEqual([
+      "tap",
+      "doubleTap",
+      "longPress",
+      "inputText",
+      "pressKey",
+      "scroll",
+      "scrollUntilVisible",
+      "openLink",
+    ]);
+  });
+
+  test("tracks exact outcome summaries, snapshot copies, and delete results", async () => {
+    const store = makeTempStore();
+    const run = new ReplaySession({
+      flowName: "checkout",
+      platform: "ios",
+      app: makeFakePromiseApp({}),
+      store,
+      mode: "read-write",
+      executor: {
+        async act() {
+          return { actions: [{ kind: "tap", selector: { testID: "pay-btn" } }] };
+        },
+      },
+    });
+
+    await run.act("submit payment");
+    expect(run.getSummary()).toEqual({
+      replayed: 0,
+      handedOff: 0,
+      missed: 1,
+      saved: 0,
+      evicted: 0,
+      unconfirmed: 1,
+    });
+    expect(run.markVerified("toBeVisible")).toBe(1);
+    expect(run.getSummary()).toEqual({
+      replayed: 0,
+      handedOff: 0,
+      missed: 1,
+      saved: 1,
+      evicted: 0,
+      unconfirmed: 0,
+    });
+    const copy = run.getOutcomes();
+    copy.pop();
+    expect(run.getOutcomes()).toHaveLength(1);
+    const key = buildReplayCacheKey("checkout", "ios", "submit payment");
+    expect(store.delete(key)).toBe(true);
+    expect(store.delete(key)).toBe(false);
+  });
+
+  test("off ignores recordings while refresh re-records them", async () => {
+    const store = makeTempStore();
+    const key = buildReplayCacheKey("checkout", "ios", "submit payment");
+    store.set(validEntry(key));
+    const liveAction: RecordedAction = { kind: "tap", selector: { testID: "live-pay-btn" } };
+    const executor: AgentActExecutor = {
+      async act() {
+        return { actions: [liveAction] };
+      },
+    };
+    const app = makeFakePromiseApp({
+      tap: async () => {
+        throw new Error("cached actions must not replay in off or refresh mode");
+      },
+    });
+
+    const off = new ReplaySession({
+      flowName: "checkout",
+      platform: "ios",
+      app,
+      store,
+      mode: "off",
+      executor,
+    });
+    expect((await off.act("submit payment")).writeStatus).toBe("skipped");
+    expect(store.get(key)?.actions).toEqual(validEntry(key).actions);
+
+    const refresh = new ReplaySession({
+      flowName: "checkout",
+      platform: "ios",
+      app,
+      store,
+      mode: "refresh",
+      executor,
+    });
+    const outcome = await refresh.act("submit payment");
+    expect(outcome.status).toBe("live");
+    expect(outcome.writeStatus).toBe("unconfirmed");
+    expect(refresh.markVerified("toBeVisible")).toBe(1);
+    expect(store.get(key)?.actions).toEqual([liveAction]);
+  });
+
+  test("resolves every cached action before replaying any side effect", async () => {
+    const store = makeTempStore();
+    const key = buildReplayCacheKey("checkout", "ios", "submit payment");
+    store.set({
+      ...validEntry(key),
+      actions: [
+        { kind: "inputText", text: "{{secret:TOKEN}}", secretRefs: ["TOKEN"] },
+        { kind: "pressKey", key: "Enter" },
+      ],
+    });
+    let sideEffects = 0;
+    const app = makeFakePromiseApp({
+      inputText: async () => {
+        sideEffects += 1;
+      },
+      pressKey: async () => {
+        sideEffects += 1;
+      },
+    });
+    const run = new ReplaySession({
+      flowName: "checkout",
+      platform: "ios",
+      app,
+      store,
+      mode: "strict",
+      resolveAction: () => {
+        throw new Error("missing secret TOKEN");
+      },
+    });
+
+    expect(await rejectionOf(run.act("submit payment"))).toContain("missing secret TOKEN");
+    expect(sideEffects).toBe(0);
+  });
+
+  test("markFailed preserves recordings after nested provider unavailability", async () => {
+    const store = makeTempStore();
+    const key = buildReplayCacheKey("checkout", "ios", "submit payment");
+    store.set(validEntry(key));
+    const run = new ReplaySession({
+      flowName: "checkout",
+      platform: "ios",
+      app: makeFakePromiseApp({ tap: async () => {} }),
+      store,
+      mode: "read-write",
+    });
+    await run.act("submit payment");
+    const wrapped = new Error("wrapper", { cause: new ProviderUnavailableError("offline") });
+
+    expect(run.markFailed(wrapped)).toBe(0);
+    expect(store.get(key)).not.toBeNull();
+  });
+
+  test("does not persist regex selectors that JSON cassette entries cannot represent", async () => {
+    const store = makeTempStore();
+    const run = new ReplaySession({
+      flowName: "checkout",
+      platform: "ios",
+      app: makeFakePromiseApp({}),
+      store,
+      mode: "read-write",
+      executor: {
+        async act() {
+          return { actions: [{ kind: "tap", selector: { text: /pay/i } }] };
+        },
+      },
+    });
+
+    const outcome = await run.act("submit payment");
+    expect(outcome.writeStatus).toBe("skipped");
+    expect(run.markVerified("toBeVisible")).toBe(0);
+    expect(store.get(buildReplayCacheKey("checkout", "ios", "submit payment"))).toBeNull();
+
+    const uncacheable = new ReplaySession({
+      flowName: "checkout",
+      platform: "ios",
+      app: makeFakePromiseApp({}),
+      store,
+      mode: "read-write",
+      executor: {
+        async act() {
+          return {
+            actions: [{ kind: "tap", selector: { testID: "pay-btn" } }],
+            cacheable: false,
+          };
+        },
+      },
+    });
+    expect((await uncacheable.act("use one-time payment")).writeStatus).toBe("skipped");
+    expect(uncacheable.markVerified("toBeVisible")).toBe(0);
+    expect(store.get(buildReplayCacheKey("checkout", "ios", "use one-time payment"))).toBeNull();
+  });
+
+  test("markFailed survives cyclic provider-error causes and still evicts stale entries", async () => {
+    const store = makeTempStore();
+    const key = buildReplayCacheKey("checkout", "ios", "submit payment");
+    store.set(validEntry(key));
+    const run = new ReplaySession({
+      flowName: "checkout",
+      platform: "ios",
+      app: makeFakePromiseApp({ tap: async () => {} }),
+      store,
+      mode: "read-write",
+    });
+    await run.act("submit payment");
+    const first = new Error("first");
+    const second = new Error("second");
+    first.cause = second;
+    second.cause = first;
+
+    expect(run.markFailed(first)).toBe(1);
+    expect(store.get(key)).toBeNull();
   });
 
   test("markFailed discards an unverified live recording instead of persisting it", async () => {
