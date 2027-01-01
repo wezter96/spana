@@ -98,7 +98,7 @@ function ui2Effect<A>(label: string, fn: () => Promise<A>): Effect.Effect<A, Dri
 function hasComplexModifiers(modifiers: SelectorModifiers): boolean {
   return Boolean(
     modifiers.within ||
-    modifiers.frame ||
+    modifiers.frame !== undefined ||
     modifiers.has ||
     modifiers.hasNot ||
     modifiers.hasText !== undefined ||

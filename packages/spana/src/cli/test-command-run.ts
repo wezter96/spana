@@ -5,6 +5,7 @@ import type { FlowDefinition } from "../api/flow.js";
 import type { TestResult } from "../core/engine.js";
 import { collectTransitiveImports } from "../core/filters.js";
 import { createFinalizerScope } from "../core/finalizer-scope.js";
+import { waitForLiveProcessesToExit } from "../core/live-processes.js";
 import { checkResultCacheWithFtlc, findFtlcBinary } from "../core/ftlc-accel.js";
 import { orchestrate, type PlatformConfig } from "../core/orchestrator.js";
 import {
@@ -162,7 +163,7 @@ async function updateImpactMapBestEffort(
   }
 }
 
-async function persistSingleProcessArtifacts(params: {
+export async function persistSingleProcessArtifacts(params: {
   opts: TestCommandOptions;
   outputDir: string;
   flowDir: string;
@@ -170,17 +171,20 @@ async function persistSingleProcessArtifacts(params: {
   results: TestResult[];
   selectedLoadedFlows: LoadedFlowSource[];
   resolvedWriteTimingsFile?: string | undefined;
+  interrupted?: boolean;
 }): Promise<void> {
   const sourcePathsByFlowName = new Map(
     params.selectedLoadedFlows.map((loaded) => [loaded.flow.name, loaded.sourcePath]),
   );
-  await writeLastRunStateBestEffort(
-    params.outputDir,
-    params.flowDir,
-    params.platforms,
-    params.results,
-    sourcePathsByFlowName,
-  );
+  if (!params.interrupted) {
+    await writeLastRunStateBestEffort(
+      params.outputDir,
+      params.flowDir,
+      params.platforms,
+      params.results,
+      sourcePathsByFlowName,
+    );
+  }
   // Worker processes record; the parent, which has every result, writes the map once.
   if (params.opts.recordImpact && !process.env.SPANA_WORKER_PROCESS) {
     await updateImpactMapBestEffort(params.results, sourcePathsByFlowName);
@@ -190,26 +194,52 @@ async function persistSingleProcessArtifacts(params: {
   }
 }
 
-function registerSignalCleanup(
+export interface SignalCleanupOptions {
+  readonly exit?: (code: number) => void;
+  readonly timeoutMs?: number;
+}
+
+export function registerSignalCleanup(
   cleanupScope: ReturnType<typeof createFinalizerScope>,
   runtimes: RuntimeHandle[],
-): () => void {
+  cleanupRuntime: (runtime: RuntimeHandle) => Promise<void>,
+  options: SignalCleanupOptions = {},
+): { interrupted: () => boolean; unregister: () => void } {
+  const exit = options.exit ?? ((code: number) => process.exit(code));
+  const timeoutMs = options.timeoutMs ?? 5_000;
+  let interrupted = false;
+  let finished = false;
+  let timeout: ReturnType<typeof setTimeout> | undefined;
+  const finish = () => {
+    if (finished) return;
+    finished = true;
+    if (timeout) clearTimeout(timeout);
+    exit(1);
+  };
   const handleSignal = () => {
-    void cleanupScope.close();
-    for (const rt of runtimes) {
-      try {
-        void rt.cleanup();
-      } catch {
-        /* ignore */
-      }
+    if (interrupted) {
+      finish();
+      return;
     }
-    process.exit(1);
+    interrupted = true;
+    // Do not exit synchronously: later signal listeners still have to signal their children.
+    const runtimeCleanups = runtimes.map(cleanupRuntime);
+    timeout = setTimeout(finish, timeoutMs);
+    void Promise.allSettled([
+      cleanupScope.close(),
+      ...runtimeCleanups,
+      waitForLiveProcessesToExit(),
+    ]).then(finish);
   };
   process.on("SIGINT", handleSignal);
   process.on("SIGTERM", handleSignal);
-  return () => {
-    process.removeListener("SIGINT", handleSignal);
-    process.removeListener("SIGTERM", handleSignal);
+  return {
+    interrupted: () => interrupted,
+    unregister: () => {
+      process.removeListener("SIGINT", handleSignal);
+      process.removeListener("SIGTERM", handleSignal);
+      if (timeout) clearTimeout(timeout);
+    },
   };
 }
 
@@ -779,8 +809,21 @@ async function executeSingleProcessRun(
   console.log(`Running ${flowsToRun.length} flow(s) on ${platforms.join(", ")}...\n`);
 
   const runtimes: RuntimeHandle[] = [];
+  const runtimeCleanups = new Map<RuntimeHandle, Promise<void>>();
+  const cleanupRuntime = (runtime: RuntimeHandle) => {
+    const existing = runtimeCleanups.get(runtime);
+    if (existing) return existing;
+    let cleanup: Promise<void>;
+    try {
+      cleanup = runtime.cleanup();
+    } catch {
+      cleanup = Promise.resolve();
+    }
+    runtimeCleanups.set(runtime, cleanup);
+    return cleanup;
+  };
   const cleanupScope = createFinalizerScope();
-  const unregisterSignals = registerSignalCleanup(cleanupScope, runtimes);
+  const signalCleanup = registerSignalCleanup(cleanupScope, runtimes, cleanupRuntime);
 
   let platformConfigsBuilt = false;
   try {
@@ -827,7 +870,9 @@ async function executeSingleProcessRun(
       durationHintsMs: params.durationHintsMs,
     });
 
-    storePassedCacheResults(resultCache, cacheKeys, result.results);
+    if (!signalCleanup.interrupted()) {
+      storePassedCacheResults(resultCache, cacheKeys, result.results);
+    }
     const allResults =
       cachedResults.length > 0 ? [...cachedResults, ...result.results] : result.results;
     const redactedResults = allResults.map(redactResult);
@@ -849,13 +894,15 @@ async function executeSingleProcessRun(
       results: result.results,
       selectedLoadedFlows: params.selectedLoadedFlows,
       resolvedWriteTimingsFile: params.resolvedWriteTimingsFile,
+      interrupted: signalCleanup.interrupted(),
     });
 
-    if (shouldReportToProvider && appiumUrl) {
+    if (!signalCleanup.interrupted() && shouldReportToProvider && appiumUrl) {
       await reportToCloudProvider(runtimes, appiumUrl, result, platforms);
     }
 
-    const overallSuccess = result.failed === 0 && !webPerfOutcome.budgetFailed;
+    const overallSuccess =
+      result.failed === 0 && !webPerfOutcome.budgetFailed && !signalCleanup.interrupted();
     return {
       success: overallSuccess,
       watchRoots: params.watchRoots,
@@ -863,9 +910,9 @@ async function executeSingleProcessRun(
     };
   } finally {
     if (!platformConfigsBuilt) await closePrelaunchedWeb(params.prelaunchedWeb);
-    await Promise.allSettled(runtimes.map((rt) => rt.cleanup()));
+    await Promise.allSettled(runtimes.map(cleanupRuntime));
     await cleanupScope.close();
-    unregisterSignals();
+    signalCleanup.unregister();
   }
 }
 

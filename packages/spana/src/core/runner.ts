@@ -1,9 +1,12 @@
 import { Predicate } from "effect";
 import type { compileFeature as CompileFeatureFn } from "../gherkin/compiler.js";
+import { clearWorldFactory } from "../gherkin/world.js";
 import { ifTruthy } from "./compact.js";
+import { existsSync } from "node:fs";
 import { readdir, readFile, stat } from "node:fs/promises";
-import { join, resolve } from "node:path";
-import { pathToFileURL } from "node:url";
+import { createRequire } from "node:module";
+import { dirname, join, resolve, sep } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { isRecord } from "./type-guards.js";
 import type { FlowDefinition, FlowSkipCondition } from "../api/flow.js";
 import type { Platform } from "../schemas/selector.js";
@@ -19,7 +22,7 @@ export interface DiscoverOptions {
 }
 
 function compileGrepPattern(pattern: string | RegExp): RegExp {
-  if (Predicate.isRegExp(pattern)) return pattern;
+  if (Predicate.isRegExp(pattern)) return new RegExp(pattern.source, pattern.flags);
   // Support /pattern/flags literal syntax
   const slashMatch = /^\/(.+)\/([dgimsuvy]*)$/.exec(pattern);
   const slashBody = slashMatch?.[1];
@@ -138,8 +141,59 @@ async function loadFeatureFile(filePath: string): Promise<FlowDefinition[]> {
 }
 
 export interface LoadStepFilesOptions {
-  /** When set, bypass the ESM module cache once per key so watch reruns reload step files cleanly. */
+  /** When set, bypass the ESM module cache so watch reruns reload step files cleanly. */
   reloadKey?: string | undefined;
+}
+
+// Bun exposes dynamically imported TS/ESM files in require.cache. Reload through that host cache:
+// ModuleGraph shares parsed dependency code by path, so it cannot pick up edited relative imports.
+const moduleRequire = createRequire(import.meta.url);
+
+function findPackageRoot(startDir: string): string {
+  let dir = startDir;
+  for (;;) {
+    if (existsSync(join(dir, "package.json"))) return dir;
+    const parent = dirname(dir);
+    if (parent === dir) return startDir;
+    dir = parent;
+  }
+}
+
+const runtimePackageRoot = findPackageRoot(fileURLToPath(new URL(".", import.meta.url)));
+const runtimeRoots = [
+  join(runtimePackageRoot, "src") + sep,
+  join(runtimePackageRoot, "dist") + sep,
+];
+let invalidatedReloadKey: string | undefined;
+
+function isUserModuleCachePath(path: string): boolean {
+  return (
+    !path.includes("/node_modules/") &&
+    !path.includes("\\node_modules\\") &&
+    !runtimeRoots.some((root) => path.startsWith(root))
+  );
+}
+
+function invalidateStepModulesForReload(reloadKey: string): void {
+  if (invalidatedReloadKey === reloadKey) return;
+  // Only Bun can evict the helper modules that may register the world. On Node those helpers stay
+  // cached, so clearing the world would drop state the rerun cannot register again.
+  if ("Bun" in globalThis) clearWorldFactory();
+  for (const path of Object.keys(moduleRequire.cache)) {
+    if (isUserModuleCachePath(path)) delete moduleRequire.cache[path];
+  }
+  invalidatedReloadKey = reloadKey;
+}
+
+async function importReloadedStepFile(absolute: string, reloadKey: string): Promise<unknown> {
+  invalidateStepModulesForReload(reloadKey);
+  if ("Bun" in globalThis) {
+    return import(absolute);
+  }
+
+  const fileStat = await stat(absolute);
+  const specifier = `${pathToFileURL(absolute).href}?spana_reload=${encodeURIComponent(reloadKey)}-${fileStat.mtimeMs}-${fileStat.size}`;
+  return import(specifier);
 }
 
 /**
@@ -148,12 +202,10 @@ export interface LoadStepFilesOptions {
  */
 async function loadStepFile(path: string, reloadKey?: string): Promise<void> {
   const absolute = resolve(path);
-  let specifier = absolute;
-  if (reloadKey !== undefined) {
-    const fileStat = await stat(absolute);
-    specifier = `${pathToFileURL(absolute).href}?spana_reload=${encodeURIComponent(reloadKey)}-${fileStat.mtimeMs}-${fileStat.size}`;
-  }
-  const stepModule: unknown = await import(specifier);
+  const stepModule: unknown =
+    reloadKey === undefined
+      ? await import(absolute)
+      : await importReloadedStepFile(absolute, reloadKey);
   if (stepModule === null) {
     throw new Error(`Invalid step module: ${path}`);
   }
@@ -221,7 +273,8 @@ export async function discoverStepFiles(pathOrDir: string): Promise<string[]> {
         subdirs.push(walk(fullPath));
       } else if (
         entry.name.endsWith(".steps.ts") ||
-        (dir.includes("/steps") && entry.name.endsWith(".ts"))
+        ((sep === "\\" ? dir.split(/[\\/]/) : dir.split("/")).includes("steps") &&
+          entry.name.endsWith(".ts"))
       ) {
         results.push(fullPath);
       }
@@ -246,8 +299,12 @@ function matchesGrepFilter(
 ): boolean {
   if (!grepRe && !grepInvertRe) return true;
   const haystack = flowGrepHaystack(flow);
-  if (grepRe && !grepRe.test(haystack)) return false;
-  if (grepInvertRe && grepInvertRe.test(haystack)) return false;
+  const matches = (re: RegExp) => {
+    re.lastIndex = 0;
+    return re.test(haystack);
+  };
+  if (grepRe && !matches(grepRe)) return false;
+  if (grepInvertRe && matches(grepInvertRe)) return false;
   return true;
 }
 

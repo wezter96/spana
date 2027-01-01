@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { afterAll, beforeAll, describe, expect, jest, test } from "bun:test";
 import { execFileSync } from "node:child_process";
 import {
   appendFileSync,
@@ -10,6 +10,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { createFinalizerScope } from "../core/finalizer-scope.js";
 import { uncheckedCast } from "../core/unchecked-generic.js";
 import type { FlowResult } from "../report/types.js";
 import {
@@ -24,6 +25,7 @@ import {
   writeLastRunState,
   type LastRunState,
 } from "./iteration.js";
+import { persistSingleProcessArtifacts, registerSignalCleanup } from "./test-command-run.js";
 
 function flowResult(
   name: string,
@@ -631,5 +633,90 @@ describe("selectChangedFlowPaths", () => {
     expect(
       selectChangedFlowPaths({ flowPaths, changedFiles: ["/repo/steps/steps.ts"], stepPaths: [] }),
     ).toEqual({ mode: "none", reason: "No changed flow files detected.", flowPaths: [] });
+  });
+});
+
+describe("persistSingleProcessArtifacts", () => {
+  test("preserves prior last-run failures when a run is interrupted", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "spana-interrupted-state-"));
+    try {
+      const outputDir = join(dir, "artifacts");
+      const statePath = createLastRunStatePath(outputDir);
+      const prior = buildLastRunState({
+        flowDir: join(dir, "flows"),
+        platforms: ["web"],
+        results: [{ name: "failed-flow", platform: "web", status: "failed", durationMs: 12 }],
+        sourcePathsByFlowName: new Map(),
+      });
+      await writeLastRunState(statePath, prior);
+
+      await persistSingleProcessArtifacts({
+        opts: { platforms: [] },
+        outputDir,
+        flowDir: join(dir, "flows"),
+        platforms: [],
+        results: [],
+        selectedLoadedFlows: [],
+        interrupted: true,
+      });
+
+      expect(readFileSync(statePath, "utf8")).toBe(JSON.stringify(prior, null, 2));
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("registerSignalCleanup", () => {
+  const signalListener = (signal: "SIGTERM" | "SIGINT", before: Set<unknown>) => {
+    const listener = process.listeners(signal).find((candidate) => !before.has(candidate));
+    if (!listener) throw new Error(`missing ${signal} cleanup listener`);
+    return listener;
+  };
+
+  test("falls back to exiting when runtime cleanup never settles", () => {
+    jest.useFakeTimers();
+    const scope = createFinalizerScope();
+    scope.add(() => new Promise<void>(() => {}));
+    const exits: number[] = [];
+    const before = new Set(process.listeners("SIGTERM"));
+    const registered = registerSignalCleanup(scope, [], async () => {}, {
+      exit: (code) => {
+        exits.push(code);
+      },
+      timeoutMs: 20,
+    });
+    try {
+      const listener = signalListener("SIGTERM", before);
+      Reflect.apply(listener, undefined, ["SIGTERM"]);
+      expect(exits).toEqual([]);
+      jest.advanceTimersByTime(20);
+      expect(exits).toEqual([1]);
+    } finally {
+      registered.unregister();
+      jest.useRealTimers();
+    }
+  });
+
+  test("a repeated signal forces exit while cleanup is still pending", () => {
+    const scope = createFinalizerScope();
+    scope.add(() => new Promise<void>(() => {}));
+    const exits: number[] = [];
+    const before = new Set(process.listeners("SIGTERM"));
+    const registered = registerSignalCleanup(scope, [], async () => {}, {
+      exit: (code) => {
+        exits.push(code);
+      },
+      timeoutMs: 60_000,
+    });
+    try {
+      const listener = signalListener("SIGTERM", before);
+      Reflect.apply(listener, undefined, ["SIGTERM"]);
+      expect(exits).toEqual([]);
+      Reflect.apply(listener, undefined, ["SIGTERM"]);
+      expect(exits).toEqual([1]);
+    } finally {
+      registered.unregister();
+    }
   });
 });

@@ -3,7 +3,7 @@ import { describe, expect, it } from "bun:test";
 import { ChildProcess, spawn, type SpawnOptions } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { isRecord } from "./type-guards.js";
 
 function createFakeSpawn(
@@ -402,6 +402,84 @@ describe("worker process command line", () => {
     platforms: ["web" as const],
     workerCount: 8,
   };
+
+  it("forwards multiple tags as one comma-separated filter a worker can parse", () => {
+    const args = buildWorkerCliArgs({ ...input, tags: ["smoke", "regression"] });
+    expect(args.filter((arg) => arg === "--tag")).toHaveLength(1);
+    expect(args[args.indexOf("--tag") + 1]).toBe("smoke,regression");
+  });
+
+  it("forwards the complete worker command line exactly", () => {
+    expect(
+      buildWorkerCliArgs({
+        cliEntrypoint: "cli.js",
+        flowPaths: ["flows/a.flow.ts", "flows/b.flow.ts"],
+        projectName: "shop",
+        platforms: ["web", "android"],
+        workerCount: 3,
+        browser: "chromium",
+        configPath: "spana.config.ts",
+        tags: ["smoke", "regression"],
+        grep: "checkout",
+        grepInvert: "flaky",
+        changedSince: "main",
+        retries: 2,
+        jsCoverage: true,
+        recordImpact: true,
+        trace: true,
+        filmstrip: true,
+        profile: true,
+        headed: true,
+        bail: 4,
+        maxContextsPerBrowser: 5,
+        virtualClock: true,
+        strictCache: true,
+        cacheDir: "cache",
+      }),
+    ).toEqual([
+      "cli.js",
+      "test",
+      "flows/a.flow.ts",
+      "flows/b.flow.ts",
+      "--project",
+      "shop",
+      "--platform",
+      "web,android",
+      "--workers",
+      "3",
+      "--reporter",
+      "json",
+      "--pass-with-no-tests",
+      "--browser",
+      "chromium",
+      "--config",
+      "spana.config.ts",
+      "--tag",
+      "smoke,regression",
+      "--grep",
+      "checkout",
+      "--grep-invert",
+      "flaky",
+      "--changed-since",
+      "main",
+      "--retries",
+      "2",
+      "--js-coverage",
+      "--record-impact",
+      "--trace",
+      "--filmstrip",
+      "--profile",
+      "--headed",
+      "--bail",
+      "4",
+      "--max-contexts-per-browser",
+      "5",
+      "--virtual-clock",
+      "--strict-cache",
+      "--cache-dir",
+      resolve("cache"),
+    ]);
+  });
 
   it("forwards --max-contexts-per-browser and --virtual-clock only when set", () => {
     const args = buildWorkerCliArgs({ ...input, maxContextsPerBrowser: 4, virtualClock: true });
