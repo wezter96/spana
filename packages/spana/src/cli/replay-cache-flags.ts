@@ -25,7 +25,7 @@ export function readReplayCacheFlag(
     flags.noCache = true;
     return 1;
   }
-  if (arg === "--cache-dir" && next) {
+  if (arg === "--cache-dir" && next !== undefined) {
     flags.cacheDir = next;
     return 2;
   }

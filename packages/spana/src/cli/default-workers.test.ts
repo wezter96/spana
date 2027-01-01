@@ -38,3 +38,22 @@ describe("capWorkersAtFlows", () => {
     expect(capWorkersAtFlows(empty, 3).workers).toBeUndefined();
   });
 });
+
+describe("resolveDefaultWorkers adversarial boundaries", () => {
+  test("empty platforms and device lists never auto-parallelize", () => {
+    expect(resolveDefaultWorkers({ ...base, platforms: [] })).toBeUndefined();
+    expect(resolveDefaultWorkers({ ...base, devices: ["iphone"] })).toBeUndefined();
+    expect(resolveDefaultWorkers({ ...base, devices: [] })).toBe(16);
+  });
+
+  test("wasm-only and mixed web+wasm targets auto-parallelize like web", () => {
+    expect(resolveDefaultWorkers({ ...base, platforms: ["wasm"] })).toBe(16);
+    expect(resolveDefaultWorkers({ ...base, platforms: ["web", "wasm"] })).toBe(16);
+  });
+
+  test("worker count halves exactly and drops out below two", () => {
+    expect(resolveDefaultWorkers({ ...base, cores: 4 })).toBe(2);
+    expect(resolveDefaultWorkers({ ...base, cores: 5 })).toBe(2);
+    expect(resolveDefaultWorkers({ ...base, cores: 2 })).toBeUndefined();
+  });
+});
