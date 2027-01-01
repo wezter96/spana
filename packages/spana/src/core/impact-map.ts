@@ -126,8 +126,12 @@ function findSingleSourceInRange(
   startOffset: number,
   endOffset: number,
 ): number | undefined {
+  const firstInside = findFirstSegmentAtOrAfter(segments, startOffset);
+  const firstSegment = segments[firstInside];
+  const startIndex =
+    firstSegment?.[0] === startOffset || firstInside === 0 ? firstInside : firstInside - 1;
   let only: number | undefined;
-  for (let i = findFirstSegmentAtOrAfter(segments, startOffset); i < segments.length; i++) {
+  for (let i = startIndex; i < segments.length; i++) {
     const seg = segments[i];
     if (!seg || seg[0] >= endOffset) break;
     if (only === undefined) only = seg[1];
@@ -226,7 +230,7 @@ function parseSourceMapJson(json: string): SourceMapJson | undefined {
   const parsed = Schema.decodeOption(SourceMapJsonSchema)(json);
   if (Option.isNone(parsed)) return undefined;
   const { sources: rawSources, mappings, sourceRoot: rawSourceRoot } = parsed.value;
-  const sources = rawSources.filter((s): s is string => typeof s === "string");
+  const sources = rawSources.map((source) => (typeof source === "string" ? source : ""));
   const sourceRoot = typeof rawSourceRoot === "string" ? rawSourceRoot : undefined;
   return {
     sources,
