@@ -399,6 +399,10 @@ const DOM_WAIT_FOR_SELECTOR_SCRIPT_FN = `(function(sel, timeoutMs, forAction, fo
     });
   })`;
 
+function finiteMsOr(value: number | undefined, fallback: number): number {
+  return value !== undefined && Number.isFinite(value) ? value : fallback;
+}
+
 function resolveWaitStableFrames(
   opts: DomWaitForSelectorOptions,
   forAction: boolean,
@@ -406,7 +410,7 @@ function resolveWaitStableFrames(
 ): number {
   if (force) return 0;
   // Negative = smart auto-stability (-1), decided in the page per element.
-  if (opts.stableFrames !== undefined) {
+  if (opts.stableFrames !== undefined && Number.isFinite(opts.stableFrames)) {
     return opts.stableFrames < 0 ? -1 : Math.round(opts.stableFrames);
   }
   return forAction ? defaultActionStableFrames() : 0;
@@ -426,11 +430,11 @@ export function buildDomWaitForSelectorScript(
   opts: DomWaitForSelectorOptions = {},
 ): string {
   const serialized = JSON.stringify(serializeSelectorForDom(selector));
-  const timeoutMs = Math.max(10, Math.round(opts.timeoutMs ?? 5000));
+  const timeoutMs = Math.max(10, Math.round(finiteMsOr(opts.timeoutMs, 5000)));
   const forAction = Boolean(opts.forAction);
   const force = Boolean(opts.force);
   const failFastWhenIdle = Boolean(opts.failFastWhenIdle);
-  const idleQuietMs = Math.max(50, Math.round(opts.idleQuietMs ?? 250));
+  const idleQuietMs = Math.max(50, Math.round(finiteMsOr(opts.idleQuietMs, 250)));
   const stableFrames = resolveWaitStableFrames(opts, forAction, force);
   const checkHitTest = resolveWaitCheckHitTest(opts, forAction, force);
   const waitForAppReady = opts.waitForAppReady ?? true;
@@ -450,7 +454,7 @@ export function buildDomWaitForHiddenScript(
   opts: DomWaitForHiddenOptions = {},
 ): string {
   const serialized = JSON.stringify(serializeSelectorForDom(selector));
-  const timeoutMs = Math.max(10, Math.round(opts.timeoutMs ?? 5000));
+  const timeoutMs = Math.max(10, Math.round(finiteMsOr(opts.timeoutMs, 5000)));
 
   return `(function(sel, timeoutMs) {
     ${SHARED_DOM_TRAVERSAL_HELPERS}
@@ -760,7 +764,7 @@ export function buildDomWaitForMatchScript(
 ): string {
   const args = [
     JSON.stringify(serializeSelectorForDom(selector)),
-    String(Math.max(10, Math.round(opts.timeoutMs ?? 5000))),
+    String(Math.max(10, Math.round(finiteMsOr(opts.timeoutMs, 5000)))),
     JSON.stringify(opts.kind),
     jsonOrDefault(opts.expected),
     jsonOrDefault(opts.expectedCount),
@@ -791,10 +795,12 @@ export function buildDomFillScript(
 ): string {
   const serializedSel = JSON.stringify(serializeSelectorForDom(selector));
   const serializedVal = JSON.stringify(value);
-  const timeoutMs = Math.max(10, Math.round(opts.timeoutMs ?? 5000));
+  const timeoutMs = Math.max(10, Math.round(finiteMsOr(opts.timeoutMs, 5000)));
   const checkHitTest = opts.checkHitTest ?? false;
   const verifyDelayMs =
-    opts.verifyDelayMs !== undefined ? Math.max(0, Math.round(opts.verifyDelayMs)) : -1;
+    opts.verifyDelayMs !== undefined && Number.isFinite(opts.verifyDelayMs)
+      ? Math.max(0, Math.round(opts.verifyDelayMs))
+      : -1;
 
   return `(function(sel, val, timeoutMs, checkHitTest, verifyDelayMs) {
     ${SHARED_DOM_TRAVERSAL_HELPERS}
