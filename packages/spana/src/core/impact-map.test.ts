@@ -27,6 +27,15 @@ describe("impact map (0.22 item 8)", () => {
     ]);
   });
 
+  test("decodes explicit unmapped segments as negative sentinels", () => {
+    expect(decodeMappings("AAAA,I")).toEqual([
+      [
+        [0, 0],
+        [4, -1],
+      ],
+    ]);
+  });
+
   test("rejects unterminated and overflowing VLQ mapping fields", () => {
     expect(() => decodeMappings("g")).toThrow("Unterminated");
     expect(() => decodeMappings("////////////A")).toThrow("too large");
@@ -44,6 +53,42 @@ describe("impact map (0.22 item 8)", () => {
     };
     const map = { sources: ["src/a.ts", "src/b.ts"], mappings: "AAAA;ACAA" };
     expect([...executedSourceIndices(script, coverage, map)]).toEqual([0]);
+  });
+
+  test("explicit unmapped segments stay unknown instead of borrowing the prior source", () => {
+    const script = "abcdefgh\n";
+    const coverage = {
+      url: "http://x/app.js",
+      functions: [{ ranges: [{ startOffset: 5, endOffset: 7, count: 1 }] }],
+    };
+    expect([
+      ...executedSourceIndices(script, coverage, { sources: ["src/a.ts"], mappings: "AAAA,I" }),
+    ]).toEqual([]);
+  });
+
+  test("a mapped range ending exactly at an unmapped segment keeps its source", () => {
+    const script = "abcdefgh\n";
+    const coverage = {
+      url: "http://x/app.js",
+      functions: [{ ranges: [{ startOffset: 0, endOffset: 4, count: 1 }] }],
+    };
+    expect([
+      ...executedSourceIndices(script, coverage, { sources: ["src/a.ts"], mappings: "AAAA,I" }),
+    ]).toEqual([0]);
+  });
+
+  test("a range beginning after an unmapped gap uses the later mapped source", () => {
+    const script = "abcdefghijkl\n";
+    const coverage = {
+      url: "http://x/app.js",
+      functions: [{ ranges: [{ startOffset: 9, endOffset: 12, count: 1 }] }],
+    };
+    expect([
+      ...executedSourceIndices(script, coverage, {
+        sources: ["src/a.ts", "src/b.ts"],
+        mappings: "AAAA,I,ICAA",
+      }),
+    ]).toEqual([1]);
   });
 
   test("a range beginning inside a mapping segment uses that segment's source", () => {

@@ -75,6 +75,8 @@ function decodeMappingLine(line: string, state: { sourceIndex: number }): Array<
     if (fields.length >= 4 && srcDelta !== undefined) {
       state.sourceIndex += srcDelta;
       out.push([column, state.sourceIndex]);
+    } else if (fields.length === 1) {
+      out.push([column, -1]);
     }
   }
   return out;
@@ -134,6 +136,7 @@ function findSingleSourceInRange(
   for (let i = startIndex; i < segments.length; i++) {
     const seg = segments[i];
     if (!seg || seg[0] >= endOffset) break;
+    if (seg[1] < 0) return undefined;
     if (only === undefined) only = seg[1];
     else if (only !== seg[1]) return undefined;
   }
