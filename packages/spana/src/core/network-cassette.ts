@@ -49,6 +49,7 @@ interface CassetteFile {
 
 const RawCassetteFileSchema = Schema.fromJsonString(
   Schema.Struct({
+    version: Schema.Literal(1),
     entries: Schema.optional(Schema.Array(Schema.Unknown)),
   }),
 );
@@ -63,11 +64,11 @@ const RawCassetteEntrySchema = Schema.Struct({
 });
 
 function parseCassetteEntriesFromJson(jsonText: string): CassetteEntry[] {
-  const decoded = Schema.decodeSync(RawCassetteFileSchema)(jsonText);
-  if (!decoded.entries) return [];
+  const decoded = Schema.decodeOption(RawCassetteFileSchema)(jsonText);
+  if (Option.isNone(decoded) || !decoded.value.entries) return [];
 
   const out: CassetteEntry[] = [];
-  for (const item of decoded.entries) {
+  for (const item of decoded.value.entries) {
     const parsed = Schema.decodeUnknownOption(RawCassetteEntrySchema)(item);
     if (Option.isNone(parsed)) continue;
     const entry = parsed.value;
@@ -147,9 +148,14 @@ function indexEntriesByKey(entries: CassetteEntry[]): Map<string, CassetteEntry[
   const byKey = new Map<string, CassetteEntry[]>();
   for (const e of entries) {
     const list = byKey.get(e.key) ?? [];
-    list[e.n] = e;
+    list.push(e);
     byKey.set(e.key, list);
   }
+  for (const [key, list] of byKey)
+    byKey.set(
+      key,
+      list.toSorted((a, b) => a.n - b.n),
+    );
   return byKey;
 }
 
@@ -232,7 +238,7 @@ export async function attachNetworkCassette(
     seen.set(key, n + 1);
 
     const list = byKey.get(key);
-    const hit = list?.[n] ?? list?.findLast(Boolean);
+    const hit = list?.findLast((entry) => entry.n === n) ?? list?.at(-1);
     if (hit && config.mode !== "record") {
       stats.replayed++;
       return route.fulfill(toMockResponse(hit));
