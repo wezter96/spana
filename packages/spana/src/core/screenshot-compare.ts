@@ -159,11 +159,26 @@ function compareWithPngJs(
  * when `mode: "layout-tolerant"` is enabled).
  * Returns sizeMismatch if dimensions differ.
  */
+function validateUnitInterval(value: number | undefined, label: string): void {
+  if (value !== undefined && (!Number.isFinite(value) || value < 0 || value > 1)) {
+    throw new RangeError(`${label} must be between 0 and 1, got ${String(value)}`);
+  }
+}
+
 export function compareScreenshots(
   expected: Buffer | Uint8Array,
   actual: Buffer | Uint8Array,
   options?: CompareOptions,
 ): CompareResult {
+  validateUnitInterval(options?.threshold, "threshold");
+  validateUnitInterval(options?.maxDiffPixelRatio, "maxDiffPixelRatio");
+  if (
+    options?.mode !== undefined &&
+    options.mode !== "pixel" &&
+    options.mode !== "layout-tolerant"
+  ) {
+    throw new RangeError(`mode must be "pixel" or "layout-tolerant", got ${String(options.mode)}`);
+  }
   const mode: ScreenshotCompareMode = options?.mode ?? "pixel";
   const threshold = options?.threshold ?? (mode === "layout-tolerant" ? 0.28 : 0.2);
   const maxDiffPixelRatio = options?.maxDiffPixelRatio ?? 0.01;
