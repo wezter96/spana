@@ -102,8 +102,11 @@ function hasUncacheableResponseHeaders(h: HeaderBag, cc: Map<string, string | tr
 }
 
 function cacheControlLifetimeMs(cc: Map<string, string | true>, age: number): number | undefined {
-  const sMaxAge = Number(cc.get("s-maxage"));
-  const maxAge = Number(cc.get("max-age"));
+  // A bare flag (`max-age` without a value) is malformed: treat it as no usable lifetime
+  // rather than Number(true) === 1, which would invent a one-second freshness.
+  const num = (v: string | true | undefined): number => (typeof v === "string" ? Number(v) : NaN);
+  const sMaxAge = num(cc.get("s-maxage"));
+  const maxAge = num(cc.get("max-age"));
   if (cc.has("immutable") && !(cc.has("max-age") && !(maxAge > 0))) {
     const ttl = maxAge > 0 ? maxAge : 365 * 24 * 3600;
     return Math.max(0, ttl - age) * 1000;
@@ -132,7 +135,9 @@ export function cacheableLifetimeMs(
   const h = res.headers;
   const cc = parseCacheControl(h["cache-control"]);
   if (hasUncacheableResponseHeaders(h, cc)) return 0;
-  const age = Number(h["age"]) || 0;
+  // A negative Age is malformed (RFC 9111 Age is non-negative): clamp it rather than letting
+  // it extend freshness beyond what the server granted.
+  const age = Math.max(0, Number(h["age"]) || 0);
   const ccLifetime = cacheControlLifetimeMs(cc, age);
   if (ccLifetime !== undefined) return ccLifetime;
   return expiresLifetimeMs(h, now);
