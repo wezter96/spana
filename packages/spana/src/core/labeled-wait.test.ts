@@ -1,6 +1,12 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, jest, test } from "bun:test";
 import { rejectionOf } from "../testing/rejection-of.js";
 import { timeSink, waitUntil } from "./labeled-wait.js";
+
+async function flushMicrotasks(ticks = 20): Promise<void> {
+  if (ticks <= 0) return;
+  await Promise.resolve();
+  await flushMicrotasks(ticks - 1);
+}
 
 const scopesKey = Symbol.for("spana.timeSinks.scopes");
 
@@ -74,6 +80,66 @@ describe("waitUntil", () => {
     );
     expect(result).toBe(value);
     expect(calls).toBe(1);
+  });
+
+  test("clears the pending timeout when the first value succeeds", async () => {
+    jest.useFakeTimers();
+    try {
+      expect(await waitUntil("ready", () => true, { timeout: 100 })).toBe(true);
+      expect(jest.getTimerCount()).toBe(0);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  test("clears the interrupted poll sleep when the timeout wins", async () => {
+    jest.useFakeTimers();
+    try {
+      const outcome = rejectionOf(
+        waitUntil("backend job", () => false, { timeout: 5, interval: 100 }),
+      );
+      await flushMicrotasks();
+      expect(jest.getTimerCount()).toBe(2);
+      jest.advanceTimersByTime(5);
+      await flushMicrotasks();
+      expect(await outcome).toBe('waitUntil("backend job") timed out after 5ms');
+      expect(jest.getTimerCount()).toBe(0);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  test("splits very large finite timeouts without extending them", async () => {
+    jest.useFakeTimers();
+    try {
+      const timeout = 2_147_483_657;
+      const outcome = rejectionOf(
+        waitUntil("backend job", () => new Promise<boolean>(() => {}), { timeout }),
+      );
+      let settled = false;
+      void outcome.then(
+        () => {
+          settled = true;
+        },
+        () => {
+          settled = true;
+        },
+      );
+      await flushMicrotasks();
+      jest.advanceTimersByTime(2_147_483_647);
+      await flushMicrotasks();
+      expect(jest.getTimerCount()).toBe(1);
+      jest.advanceTimersByTime(9);
+      await flushMicrotasks();
+      expect(settled).toBe(false);
+      jest.advanceTimersByTime(1);
+      await flushMicrotasks();
+      expect(settled).toBe(true);
+      expect(await outcome).toBe('waitUntil("backend job") timed out after 2147483657ms');
+      expect(jest.getTimerCount()).toBe(0);
+    } finally {
+      jest.useRealTimers();
+    }
   });
 
   test("retries falsy results and thrown errors until a truthy result arrives", async () => {
