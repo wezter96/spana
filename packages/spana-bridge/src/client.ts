@@ -577,6 +577,8 @@ function extractDirectText(node: BridgeDomElementLike): string {
 }
 
 function matchesTextNode(node: BridgeDomElementLike, needle: string): boolean {
+  // A page's inline data is not text that it shows.
+  if (/^(?:script|style|noscript)$/i.test(node.tagName ?? "")) return false;
   const trimmed = extractDirectText(node);
   if (trimmed && trimmed.includes(needle)) return true;
   if (node.tagName !== "INPUT") return false;

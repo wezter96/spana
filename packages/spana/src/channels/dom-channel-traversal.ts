@@ -2159,7 +2159,7 @@ export const SHARED_DOM_TRAVERSAL_HELPERS =
     var val = (el.tagName === "INPUT" || el.tagName === "TEXTAREA" || el.tagName === "SELECT")
       ? String(el.value ?? "")
       : undefined;
-    var text = normWs(el.innerText || el.textContent || "") || undefined;
+    var text = normWs(el.innerText || shownTextContent(el)) || undefined;
     var normTextContent = normWs(shownTextContent(el)) || undefined;
     var accName = getAccessibleName(el) || undefined;
     var accDesc = getAccessibleDescription(el) || undefined;
