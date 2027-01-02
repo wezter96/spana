@@ -10,6 +10,8 @@
 - Fixed: a clock stopped in one flow could stay in the next flow with `contextIsolation: "hydrated"`, and `app.clock.install()` there did nothing.
 - Fixed: a stopped `app.clock` also stopped Spana's own waits in the page, and `fastForward()` could end them early.
 - Fixed: `--processes` left a browser per worker process running after the run, and after Ctrl-C or a cancelled CI job. Worker processes now close their browsers. Set `execution.web.warmBrowser: true` or `warmBrowserScope` to keep them.
+- Fixed: `{ text }`, `hasText`, `hasNotText` and `toHaveText` no longer read the contents of an inline `<script>`, `<style>` or `<noscript>`. A page that embeds its data (Next.js, JSON-LD) could pass `expect({ text }).toBeVisible()` for text it never showed. **A test that passed only because of this will now fail.**
+- Faster: waiting for a role and name on a page with thousands of controls no longer slows the page itself. With 2,000 buttons and a page that kept rendering, that render time went from 1523 to 230 ms.
 - **Security:** the URL of the queue that worker processes share now holds a secret of the run, so a page in the browser cannot call it. State that `app.clock` reads back from a page can no longer run as code in the next page.
 - Changed: an error thrown in a page timer under `app.clock` is now an uncaught page error (`app.getJSErrors()`), as with real timers. Before, it was dropped.
 

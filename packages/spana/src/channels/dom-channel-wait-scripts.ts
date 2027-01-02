@@ -361,16 +361,11 @@ const DOM_WAIT_FOR_SELECTOR_SCRIPT_FN = `(function(sel, timeoutMs, forAction, fo
         }
       }
 
-      var scheduled = false;
+      var lookSoon = pacedLook(attempt);
       function scheduleAttempt() {
         if (done || checkingStability) return;
         armIdleTimer();
-        if (scheduled) return;
-        scheduled = true;
-        Promise.resolve().then(function() {
-          scheduled = false;
-          attempt();
-        });
+        lookSoon();
       }
 
       timeoutTimer = spanaNative().setTimeout(function() {
@@ -379,7 +374,7 @@ const DOM_WAIT_FOR_SELECTOR_SCRIPT_FN = `(function(sel, timeoutMs, forAction, fo
         finish(finalHit ? (forAction ? [finalHit.match] : finalHit) : []);
       }, timeoutMs);
 
-      fallbackInterval = spanaNative().setInterval(attempt, forAction ? 40 : 120);
+      fallbackInterval = spanaNative().setInterval(lookSoon, forAction ? 40 : 120);
 
       if (typeof MutationObserver !== "undefined") {
         var root = document.documentElement || document.body || document;
@@ -482,9 +477,7 @@ export function buildDomWaitForHiddenScript(
         resolve(val);
       }
 
-      function onChange() {
-        if (isHiddenNow()) finish(true);
-      }
+      var onChange = pacedLook(function() { if (!done && isHiddenNow()) finish(true); });
 
       timeoutTimer = spanaNative().setTimeout(function() {
         finish(isHiddenNow());
@@ -688,7 +681,6 @@ const DOM_WAIT_FOR_MATCH_SCRIPT_FN = `(function(sel, timeoutMs, kind, expected, 
       var observer = null;
       var timeoutTimer = null;
       var fallbackInterval = null;
-      var scheduled = false;
 
       function finish(res) {
         if (done) return;
@@ -708,16 +700,11 @@ const DOM_WAIT_FOR_MATCH_SCRIPT_FN = `(function(sel, timeoutMs, kind, expected, 
         resolve(res);
       }
 
-      function onChange() {
-        if (done || scheduled) return;
-        scheduled = true;
-        Promise.resolve().then(function() {
-          scheduled = false;
-          if (done) return;
-          var res = evaluateMatch();
-          if (res) finish(res);
-        });
-      }
+      var onChange = pacedLook(function() {
+        if (done) return;
+        var res = evaluateMatch();
+        if (res) finish(res);
+      });
 
       timeoutTimer = spanaNative().setTimeout(function() {
         var finalRes = evaluateMatch();
@@ -962,7 +949,6 @@ export function buildDomFillScript(
       var observer = null;
       var timeoutTimer = null;
       var fallbackInterval = null;
-      var scheduled = false;
       var filling = false;
 
       function finish(ok) {
@@ -974,19 +960,14 @@ export function buildDomFillScript(
         resolve(ok);
       }
 
-      function onChange() {
-        if (done || scheduled || filling) return;
-        scheduled = true;
-        Promise.resolve().then(function() {
-          scheduled = false;
-          if (done || filling) return;
-          var target = findEditableNow();
-          if (!target) return;
-          if (target.isContentEditable) { finish(false); return; }
-          filling = true;
-          verifyAndRetryFill(3, target).then(function(ok) { finish(ok); });
-        });
-      }
+      var onChange = pacedLook(function() {
+        if (done || filling) return;
+        var target = findEditableNow();
+        if (!target) return;
+        if (target.isContentEditable) { finish(false); return; }
+        filling = true;
+        verifyAndRetryFill(3, target).then(function(ok) { finish(ok); });
+      });
 
       timeoutTimer = spanaNative().setTimeout(function() {
         if (filling) return;

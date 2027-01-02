@@ -59,3 +59,23 @@ Do not repeat these without a new Blood Browser version or a much smaller page s
 In the Playwright image `/tmp/node-compile-cache` belongs to root. Run as another user, Node then
 silently has no compile cache, which costs Spana about 60 ms per run. Set `TMPDIR` to a folder the
 user can write.
+
+## What we took from `collective-sw/bloodwright` 0.1.2 (2027-01-02)
+
+Bloodwright spaces out its looks at a page by what each look costs. Spana looked again after every DOM
+change, so an open wait could starve an app that keeps rendering. Now a look of 1 ms or more first
+leaves the page twice its own time. The same work showed that the first `el.labels` of every button
+walks the whole document, so a role lookup reads the labels once instead.
+
+400 renders of a page with 2,000 rows while `expect({ role, name }).toBeVisible()` waits for the last
+one. Medians of 5 alternating runs on a Ryzen 9 9950X3D, Chromium:
+
+| Rows           | No wait | Before              | After              |
+| -------------- | ------: | ------------------- | ------------------ |
+| Plain buttons  |  134 ms | 1523 ms, 72 ms late | 230 ms, 2 ms late  |
+| Buttons + icon |  134 ms | 1949 ms, 90 ms late | 209 ms, 13 ms late |
+
+`testID`, `text` and `tap` waits did not change. Small pages do not get faster from this.
+
+Not taken: its one-frame rest check. Spana already waits zero frames when nothing moves, and two when
+something may: an animation library can stand still in its first frame.

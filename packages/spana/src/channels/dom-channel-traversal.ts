@@ -539,7 +539,7 @@ export const SHARED_DOM_TRAVERSAL_HELPERS =
     }
     return null;
   }
-  function getAccessibleName(el) {
+  function getAccessibleName(el, unlabelled) {
     if (!el) return "";
     var doc = el.ownerDocument || document;
     var labelledBy = el.getAttribute && el.getAttribute("aria-labelledby");
@@ -570,7 +570,7 @@ export const SHARED_DOM_TRAVERSAL_HELPERS =
       tag === "METER" || tag === "PROGRESS" || tag === "OUTPUT" || tag === "BUTTON" ||
       tag === "TEXTAREA" || tag === "SELECT" ||
       (tag === "INPUT" && !{ button: 1, submit: 1, reset: 1, hidden: 1 }[inType]);
-    if (!hasLabelledByRefs && namedByLabels && el.labels && el.labels.length) {
+    if (!unlabelled && !hasLabelledByRefs && namedByLabels && el.labels && el.labels.length) {
       var lparts = [];
       for (var li = 0; li < el.labels.length; li++) {
         var lt = visibleTextOf(el.labels[li], false, el);
@@ -953,15 +953,58 @@ export const SHARED_DOM_TRAVERSAL_HELPERS =
     complementary: 'aside, [role]',
     separator: 'hr, [role]',
   };
+  // True when an element with nothing but text in it cannot have a name that matches: its name is
+  // that text, or empty. Saves the style and visibility work for every other row of a long list.
+  // The caller has checked that no <label> names it.
+  function plainNameMisses(el, compiledName) {
+    if ((el.children && el.children.length > 0) || el.shadowRoot || !/^(?:button|a|h[1-6]|li|td|th|div|span|summary)$/i.test(el.tagName)) return false;
+    if (el.hasAttribute("aria-label") || el.hasAttribute("aria-labelledby") || el.hasAttribute("title")) return false;
+    return !matchCompiledSpec("", compiledName) && !matchCompiledSpec(normWs(el.textContent || ""), compiledName);
+  }
+  // Calls look() after the page changed. A cheap look runs at once; a costly one first leaves the
+  // page twice the time it took, so our own scans cannot starve an app that keeps rendering. The
+  // last change is never dropped: it waits for the look that is already planned.
+  function pacedLook(look) {
+    var planned = false;
+    var cost = 0;
+    var ended = 0;
+    function run() {
+      planned = false;
+      var began = spanaNative().performance.now();
+      try { look(); } finally {
+        ended = spanaNative().performance.now();
+        cost = ended - began;
+      }
+    }
+    return function() {
+      if (planned) return;
+      planned = true;
+      var pause = cost < 1 ? 0 : ended + 2 * cost - spanaNative().performance.now();
+      if (pause > 0) spanaNative().setTimeout(run, pause);
+      else Promise.resolve().then(run);
+    };
+  }
+  // The first el.labels of every control walks the whole document (2,000 buttons: 70 ms), so read
+  // the labels once from their own side.
+  function controlsWithLabel(root) {
+    var tree = root.getRootNode ? root.getRootNode() : root;
+    var labels = tree.querySelectorAll ? tree.querySelectorAll("label") : [];
+    var controls = new Set();
+    for (var i = 0; i < labels.length; i++) if (labels[i].control) controls.add(labels[i].control);
+    return controls;
+  }
   function findRoleInRoot(root, roleLower, nameSpec, exact, ctx, pushHit, includeHidden, level, pressed, stateSel) {
     if (!root || !root.querySelectorAll) return;
     var preSelector = ROLE_CSS_PREFILTER[roleLower] || "*";
     var candidates = root.querySelectorAll(preSelector);
     var compiledName = (nameSpec !== undefined && nameSpec !== null) ? compileSpec(nameSpec, Boolean(exact)) : null;
     var targetLevel = (level !== undefined && level !== null) ? Number(level) : null;
+    var labelledControls = compiledName !== null && candidates.length > 0 ? controlsWithLabel(root) : null;
     for (var i = 0; i < candidates.length; i++) {
       var el = candidates[i];
       if (getImplicitRole(el) !== roleLower) continue;
+      var unlabelled = labelledControls !== null && !labelledControls.has(el);
+      if (unlabelled && plainNameMisses(el, compiledName)) continue;
       if (!includeHidden && isAriaHidden(el)) continue;
       if (targetLevel !== null && headingLevelOf(el) !== targetLevel) continue;
       if (pressed !== undefined && pressed !== null) {
@@ -970,7 +1013,7 @@ export const SHARED_DOM_TRAVERSAL_HELPERS =
       }
       if (stateSel && !roleStatesMatch(el, roleLower, stateSel)) continue;
       if (compiledName !== null) {
-        var accName = getAccessibleName(el);
+        var accName = getAccessibleName(el, unlabelled);
         if (!matchCompiledSpec(accName, compiledName)) continue;
       }
       pushHit(el, ctx);
