@@ -50,11 +50,84 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  android-build:
-    name: Android — build framework-app APK (cached)
+  scope:
+    name: Select conformance platforms
     if: >-
       github.event_name != 'pull_request' ||
       contains(github.event.pull_request.labels.*.name, 'run-conformance')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      android: ${{ steps.pick.outputs.android }}
+      ios: ${{ steps.pick.outputs.ios }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+      - id: pick
+        shell: bash
+        env:
+          EVENT: ${{ github.event_name }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.sha }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          base=""
+          if [ "$EVENT" = "pull_request" ]; then
+            base="$PR_BASE"
+          elif [ "$EVENT" = "push" ]; then
+            # Diff against the newest passing ancestor run on main so replaced pending runs or failed runs never hide changes.
+            runs="$(timeout 15s gh api "repos/$GITHUB_REPOSITORY/actions/workflows/driver-conformance.yml/runs?branch=main&status=success&event=push&per_page=20"               --jq '.workflow_runs[] | select(.conclusion == "success" and .head_branch == "main" and .event == "push") | .head_sha' 2>/dev/null || true)"
+            for sha in $runs; do
+              if [[ "$sha" =~ ^[0-9a-f]{40}$ ]] && [ "$sha" != "$HEAD_SHA" ] && git merge-base --is-ancestor "$sha" "$HEAD_SHA" 2>/dev/null; then
+                base="$sha"
+                break
+              fi
+            done
+          fi
+          if [[ ! "$base" =~ ^[0-9a-f]{40}$ ]] || [[ "$base" =~ ^0+$ ]] || ! git merge-base --is-ancestor "$base" "$HEAD_SHA" 2>/dev/null; then
+            echo "no verified base; running both platforms"
+            echo "android=true" >> "$GITHUB_OUTPUT"
+            echo "ios=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          files="$(git diff --name-only --no-renames "$base" "$HEAD_SHA" 2>/dev/null || true)"
+          if [ -z "$files" ]; then
+            echo "android=true" >> "$GITHUB_OUTPUT"
+            echo "ios=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          need_android=false
+          need_ios=false
+          shared=false
+          while IFS= read -r f; do
+            case "$f" in
+              packages/spana/src/device/android.ts|packages/spana/android-agent/*|packages/spana/drivers/android/*|apps/native/android/*)
+                need_android=true ;;
+              packages/spana/src/device/ios.ts|packages/spana/drivers/ios/*|apps/native/ios/*)
+                need_ios=true ;;
+              *)
+                shared=true ;;
+            esac
+          done <<< "$files"
+          if [ "$shared" = "true" ]; then
+            android=true
+            ios=true
+          else
+            android="$need_android"
+            ios="$need_ios"
+          fi
+          echo "changed platforms: android=$android ios=$ios"
+          echo "android=$android" >> "$GITHUB_OUTPUT"
+          echo "ios=$ios" >> "$GITHUB_OUTPUT"
+
+  android-build:
+    name: Android — build framework-app APK (cached)
+    needs: scope
+    if: needs.scope.outputs.android == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -196,9 +269,8 @@ jobs:
   # acquisitions. Run both transports on the runner that built the fixture.
   ios:
     name: iOS — conformance (direct and Appium)
-    if: >-
-      github.event_name != 'pull_request' ||
-      contains(github.event.pull_request.labels.*.name, 'run-conformance')
+    needs: scope
+    if: needs.scope.outputs.ios == 'true'
     runs-on: macos-15
     timeout-minutes: 140
     steps:
