@@ -780,6 +780,21 @@ export const SHARED_DOM_TRAVERSAL_HELPERS =
       } catch (e) {}
     }
   }
+  // textContent without what the browser never shows: a page that embeds its data in an inline
+  // <script> (Next.js, JSON-LD) must not count as showing that text (Playwright's elementText).
+  function shownTextContent(el) {
+    var full = el.textContent || "";
+    if (!full || !el.querySelector || !el.querySelector("script, style, noscript")) return full;
+    return textWithoutScripts(el);
+  }
+  function textWithoutScripts(node) {
+    var out = "";
+    for (var c = node.firstChild; c; c = c.nextSibling) {
+      if (c.nodeType === 3) out += c.nodeValue;
+      else if (c.nodeType === 1 && !/^(?:script|style|noscript)$/i.test(c.tagName)) out += textWithoutScripts(c);
+    }
+    return out;
+  }
   function findTextInRoot(root, needle, exact, ctx, pushHit) {
     if (!root) return;
     var isRegex = Boolean(needle && typeof needle === "object" && typeof needle.__spanaRegex === "string");
@@ -839,7 +854,8 @@ export const SHARED_DOM_TRAVERSAL_HELPERS =
       }
       if (childMatched) return true;
 
-      if (normText && matchCompiledSpec(normText, compiledNeedle)) {
+      var shown = normWs(shownTextContent(node));
+      if (shown && matchCompiledSpec(shown, compiledNeedle)) {
         pushHit(node, ctx);
         return true;
       }
@@ -980,7 +996,7 @@ export const SHARED_DOM_TRAVERSAL_HELPERS =
     if (sel.hasText !== undefined) {
       var compiledHasText = compileSpec(sel.hasText, false);
       filtered = filtered.filter(function(h) {
-        var normTc = normWs(h.el.textContent || "");
+        var normTc = normWs(shownTextContent(h.el));
         if (matchCompiledSpec(normTc, compiledHasText)) return true;
         var innerT = normWs(h.el.innerText || "");
         if (matchCompiledSpec(innerT, compiledHasText)) return true;
@@ -991,7 +1007,7 @@ export const SHARED_DOM_TRAVERSAL_HELPERS =
     if (sel.hasNotText !== undefined) {
       var compiledHasNotText = compileSpec(sel.hasNotText, false);
       filtered = filtered.filter(function(h) {
-        var normTc = normWs(h.el.textContent || "");
+        var normTc = normWs(shownTextContent(h.el));
         if (matchCompiledSpec(normTc, compiledHasNotText)) return false;
         var innerT = normWs(h.el.innerText || "");
         if (matchCompiledSpec(innerT, compiledHasNotText)) return false;
@@ -2050,7 +2066,7 @@ export const SHARED_DOM_TRAVERSAL_HELPERS =
     if (!hit.wasmNode) {
       if (kind === "enabled") return { visible: isHitVisible(hit), enabled: isHitEnabled(hit) };
       if (kind === "text" || kind === "containsText" || kind === "matchesText") {
-        return { visible: isHitVisible(hit), textContent: normWs(hit.el.textContent || "") };
+        return { visible: isHitVisible(hit), textContent: normWs(shownTextContent(hit.el)) };
       }
     }
     return toMatch(hit);
@@ -2101,7 +2117,7 @@ export const SHARED_DOM_TRAVERSAL_HELPERS =
       ? String(el.value ?? "")
       : undefined;
     var text = normWs(el.innerText || el.textContent || "") || undefined;
-    var normTextContent = normWs(el.textContent || "") || undefined;
+    var normTextContent = normWs(shownTextContent(el)) || undefined;
     var accName = getAccessibleName(el) || undefined;
     var accDesc = getAccessibleDescription(el) || undefined;
     var role = getImplicitRole(el) || undefined;
